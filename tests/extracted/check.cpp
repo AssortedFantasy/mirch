@@ -124,6 +124,19 @@ int main(int argc,char** argv) {
             return 1;
         }
     }
+    // A transient has no compression error left at infinite age.
+    // Do not forget an independent uncertainty passed to finish().
+    for (double error:{0.,1e-12,1e-30}) {
+        Spectrum step, early, late;
+        step.add(1,1);
+        step.add(2,-1);
+        assert(step.finish(0,error));
+        early.advance(&step,1,.5L);
+        late.advance(&step,1,.5L,100);
+        assert(!early.within(1e-15));
+        assert(late.within(1e-31)==(error==0));
+    }
+
     // Two floating capacitor islands. Only y0, y2 and y4 change
     // a stored voltage. Reversing the plates leaves this unchanged.
     for (int reverse=0; reverse<2; ++reverse) {

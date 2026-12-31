@@ -195,8 +195,10 @@ struct Projection {
             for (int j=0; j<=i; ++j) h[j][i]=h[i][j]=dot(z,basis[j]);
             trace+=h[i][i];
         }
+        // Bound the off-diagonal Frobenius norm at the scale of
+        // epsilon times the trace, even as the order grows.
         if (!(trace>0) || !std::isfinite(trace) ||
-            !diagonalize(h,transform,std::numeric_limits<double>::epsilon()*trace)) return false;
+            !diagonalize(h,transform,std::numeric_limits<double>::epsilon()*trace/m)) return false;
         for (int i=0; i<m; ++i) tau.push_back(std::max(0.,h[i][i]));
         return true;
     }

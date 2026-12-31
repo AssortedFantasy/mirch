@@ -750,16 +750,16 @@ struct Modes : rc::Metric {
             for (auto [start,end,id,scale]:segments) {
                 if (start>=last) break;
                 Real width=Real(end)-start;
-                state.advance(id<0 ? nullptr : &changes[id],scale*width,width);
-                // Recover the exact static baseline on a plateau. Only
-                // the decaying terms depend on the route taken to it.
-                if (id<0) state.constant=dc(pins,p,start);
-                if (id>=0) {
+                if (id<0) {
+                    // Only the decaying terms depend on the route to
+                    // this plateau. Recover its exact static baseline.
+                    state.advance(nullptr,0,width);
+                    state.constant=dc(pins,p,start);
+                } else {
                     const auto& err=blocks[dual ? p : id].error;
                     Real factor=(dual ? inputs.gains[id] : gain)*std::abs(scale);
-                    // Apply a tighter estimate only if every remaining
-                    // observation starts after this entire ramp. Earlier
-                    // observations are already complete at this point.
+                    // Take a late-time bound only if every remaining
+                    // observation opens after this entire ramp.
                     double first=c.opt.stop;
                     for (size_t j:indices) {
                         auto& q=c.queries[j];
@@ -767,6 +767,7 @@ struct Modes : rc::Metric {
                             if (q.at>start) first=std::min(first,q.at);
                         } else if (q.to>=start) first=std::min(first,q.from);
                     }
+                    state.advance(&changes[id],scale*width,width,Real(first)-end);
                     Real bound=err.after(width,Real(first)-end);
                     // Take the smaller of the cumulative segment
                     // estimates and the bound for the whole schedule.

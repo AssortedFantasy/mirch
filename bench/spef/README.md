@@ -641,63 +641,7 @@ no capacitor. Diagonalize the pair `(C,G)` and integrate every input
 ramp analytically. Check differential samples at and between corners,
 including against a moving pad.
 
-Two changes make this family less expensive to solve.
-
-- A difficult shifted solve can factor `G + C/s` directly. Try this
-  after 20 iterations with diagonal-capacitance preconditioning. Keep
-  both plates, reuse the symbolic fill and retain the iterative path
-  when the union graph is too dense.
-- A vector in `ker C` is constant on each floating capacitor island.
-  With `L` expanding island voltages, the Gram matrix of these static
-  directions in the resistive metric is `Lᵀ G L`. This is just a
-  [contracted resistor graph](../../src/extraction/rc_metric.hpp).
-  Project these directions out while building the basis. Keep the
-  instantaneous response and check residuals on **all** original nodes.
-
-On Linux x86-64, `a77dd79` used SDIRK2 on 18 of 108 cases. With these
-changes all 108 used projection. The largest difference from the dense
-reference among 7,344 samples was 0.89 pV. These cases have 53, 151 and
-271 internal nodes. Use `--first`, `--seeds` and `--sizes` to change
-the population, and `--keep out/decks` to save the actual inputs.
-
-To measure the cost of retaining the modes, save a hot
-[175 × 175 grid](grid.py) with `--save out/grid` and time
-`out/mirch run out/grid/grid.cir --extract --json` separately. On Linux
-x86-64, rotating the projected basis in tiles, releasing shifted factors
-after the last projection and retaining just the requested voltages
-reduced peak RSS from 316 MiB (`6e4eca4`) to 221 MiB. The five results
-were identical. The full residual still uses every node.
-
-The lifted eigenvectors are only approximately orthogonal. A second
-projection of the missing forcing kept all 448 cases below on the
-continuous RC paths (largest sample difference 2.72 pV on Linux
-x86-64). Three had fallen back to SDIRK2 on `cff3891`. With the second
-set of sizes and seeds, a further 320 cases differed by at most 3.03 pV.
-Both tests use the same full residual limits.
-
-```sh
-export OPENBLAS_NUM_THREADS=1
-python3 bench/spef/irregular.py --first 9 --seeds 28 --sizes 52 135 260 401 --jobs 8
-python3 bench/spef/irregular.py --first 71 --seeds 16 --sizes 49 109 257 384 513 --jobs 8
-```
-
-On targets where `long double` has only 53 significant bits,
-[check the residual](../../src/extraction/rc_metric.hpp) with two
-binary64 words. Retain the low part through the subtraction of
-`tau u` and through the plate correction. The residual still tests
-the lifted modes against the original capacitors. A differential
-sensor across a bare resistor can have **no** dynamic response. Try
-the static solution in that direction and charge all the missing
-forcing to its error allowance. The [regression](../../tests/extracted/forest.py)
-checks 184.5 mV across a 123 Ω current sensor while its supply moves.
-
-In a Linux x86-64 build with the RC module compiled using binary64
-in place of extended precision, 82 of the initial 108 cases used
-time integration on `888e624`. With the second word, direct reciprocity
-and the static sensor check, all 840 cases in the following sweep
-used continuous responses. The largest difference was 1.90 pV.
-The substitution leaves the host ABI unchanged.
-
-```sh
-OPENBLAS_NUM_THREADS=1 python3 bench/spef/irregular.py --sizes 52 53 135 211 271 --seeds 42 --jobs 8
-```
+[Accuracy and memory experiments](irregular.md) cover floating islands,
+shifted solves, receiver projections and the 53-bit arithmetic check.
+On the 1,576-case sweep, the largest difference across 107,168 voltage
+samples was 0.26 pV on Linux x86-64.

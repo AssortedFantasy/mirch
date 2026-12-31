@@ -40,7 +40,7 @@ class Spectrum {
     struct Pole { Real rate, weight, ramp=0; };
     std::map<int,Octave> bins;
     vector<Pole> poles;
-    Real norm = 0;
+    Real norm = 0, independent_error = 0;
     Real guard = 0, slope_guard = 0, slope_decay = 0, peak_limit = infinity;
     Real shortest = 0, duration = 0, rise = 0;
 
@@ -96,6 +96,7 @@ public:
             }
             shortest = 0.5L/b.lo;
         }
+        independent_error = error;
         guard = 2e-13L * norm + error;
         slope_guard = slope_error;
         return std::isfinite(norm) && std::abs(value(0) - initial) <= guard;
@@ -104,7 +105,7 @@ public:
     // Propagate every compressed pole across the previous source
     // segment, then blend in the next drive increment. The time average
     // of a uniformly accurate step approximation has the same bound.
-    void advance(const Spectrum* change,Real scale,Real width) {
+    void advance(const Spectrum* change,Real scale,Real width,Real age=0) {
         constant+=rise;
         for (auto& p:poles) {
             Real x=p.rate*duration;
@@ -120,7 +121,21 @@ public:
         rise=0;
         if (!change) return;
         rise=scale*change->constant;
-        guard+=std::abs(scale)*change->guard;
+        Real allowance=change->guard;
+        if (age>0) {
+            // All remaining queries open at least age after the ramp.
+            // Both a physical pole and its interpolant in octave b
+            // decay at least as fast as exp(-b.lo*t). Each of the N
+            // interpolation weights is bounded by 2 per unit mass.
+            // Apply this only to the compression part of the guard.
+            Real tail=2e-13L*std::abs(change->constant);
+            for (const auto& [_,b]:change->bins) {
+                Real decay=std::exp(-std::min(Real(500),age*b.lo));
+                tail+=(2*N+2)*b.norm*decay;
+            }
+            allowance=std::min(allowance,change->independent_error+tail);
+        }
+        guard+=std::abs(scale)*allowance;
         slope_guard+=std::abs(scale)*change->slope_guard;
         for (auto& [e,z]:change->bins) {
             auto& b=bins[e];
