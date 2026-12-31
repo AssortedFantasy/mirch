@@ -53,6 +53,8 @@ string RunRecord::encode(const InputSpec& spec, const BoundCase& bound, const Re
         for (size_t i=0; i<a.size(); ++i) out << (i ? "," : "") << json(a[i]);
         out << ']';
     };
+    if (spec.seed || !spec.sampling.empty())
+        out << ",\"sampling\":" << json(spec.sampling.empty() ? "native" : spec.sampling);
     if (spec.seed) out << ",\"seed\":" << *spec.seed;
     array("races",race_names);
     if (!analysis.empty()) array("analysis",analysis);

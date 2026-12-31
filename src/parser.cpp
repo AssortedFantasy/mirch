@@ -104,6 +104,7 @@ struct Deck : Elements {
     StepPlan steps;
     Functions functions;
     std::unordered_set<string> includes;
+    string required_sampling;
 
     Deck(const string& path, bool legacy, Purpose purpose = Purpose::Simulation,
          const string& section = {}, const Deck* snapshot = nullptr)
@@ -233,6 +234,16 @@ struct Deck : Elements {
                     devices.push_back(line);
                 } else {
                     auto keyword = lower(in.word());
+                    if (keyword == ".require_sampling") {
+                        if (nesting || branches.open() || parallel)
+                            fail("put .require_sampling at library or deck scope", "E_STOCHASTIC");
+                        auto policy = lower(in.name());
+                        if ((policy != "native" && policy != "ngspice47") ||
+                            (!required_sampling.empty() && policy != required_sampling))
+                            fail("unknown or conflicting sampling policy " + policy, "E_STOCHASTIC");
+                        required_sampling = policy;
+                        return;
+                    }
                     // Include recursion uses this same mode. Never read a circuit
                     // as a library by discarding its devices or analyses.
                     if (purpose == Purpose::Models && keyword != ".param" && keyword != ".func" && keyword != ".model" &&
@@ -714,7 +725,7 @@ struct Observations {
 // Keep the geometry index with its stable card addresses. Remember every
 // resolved model input so a device-only edit can skip all card parsing.
 struct CardTable {
-    statistics::Seed sample = statistics::seed;
+    statistics::Sample sample = statistics::current;
     std::unordered_map<CardKey, std::pair<Kind, Model>, CardKeyHash> cards;
     std::unordered_map<const Model*, PassiveGeometry> geometries;
 #ifdef MIRCH_BSIM4
@@ -769,6 +780,18 @@ struct CardBinding {
         return {deck.functions, [this](View token, int depth) { return value(token, depth); }};
     }
 
+    View distribution(const string& name) const {
+        if (!statistics::current.ngspice47) return {};
+        auto it = params.find(name);
+        if (it==params.end() || it->second.state==Param::Ready || overrides.contains(name)) return {};
+        auto expr=it->second.expression;
+        if (!statistics::per_use(expr)) return {};
+        if ((expr.starts_with('{') && expr.ends_with('}')) ||
+            (expr.starts_with('\'') && expr.ends_with('\'')))
+            return expr.substr(1,expr.size()-2);
+        return expr;
+    }
+
     double calculate(View expr, int depth) {
         if (outer)
             return outer->scalar(expr, [&](const string& key) { return value("{" + key + "}", depth); }, depth);
@@ -821,15 +844,21 @@ struct CardBinding {
         if (p.state == Param::Ready) return p.value;
         if (p.state == Param::Unsampled)
             fail("local parameter " + name + " requires --seed N", "E_STOCHASTIC");
-        if (outer) return outer->constant(name);
+        if (outer && !statistics::per_use(p.expression)) return outer->constant(name);
         if (depth >= 128) fail("parameter nesting exceeds 128", "E_PARAM");
         p.state = Param::Active;
         try {
             // Overrides are applied by replace() only after the
             // definition itself evaluates; an override never masks a
             // binding error in the definition.
-            statistics::Site distribution({}, name);
+            const bool draw = statistics::per_use(p.expression) && !overrides.contains(name);
+            statistics::Site distribution({}, name, 'p', draw);
             p.value = replace(name, value(p.expression, depth + 1));
+            if (draw) {
+                p.direct = false;
+                p.state = Param::Unseen;
+                return p.value;
+            }
         } catch (const Error& e) {
             p.state = Param::Unseen;
             throw Error(e.code, p.line.origin() + " parameter " + name + " " + e.what() + p.line.file->parent);
@@ -1158,6 +1187,9 @@ struct CardBinding {
     // Conditions outside definitions select the input to hierarchy indexing.
     // Keep lines inside active definitions intact for per-call selection.
     void select_elements() {
+        if (!deck.required_sampling.empty() &&
+            deck.required_sampling != (statistics::current.ngspice47 ? "ngspice47" : "native"))
+            fail("library requires --sampling " + deck.required_sampling, "E_STOCHASTIC");
         if (!deck.global_choices) return;
         selected.models = deck.models;
         selected.bin_rules = deck.bin_rules;
@@ -1249,7 +1281,11 @@ struct CardBinding {
                            [&](const string& key) { return params.contains(key); });
         for (auto& param : params) {
             try {
-                resolve(param.first);
+                // An expanded draw may require a geometry parameter which
+                // exists only at its use. Validate the grammar here.
+                auto draw = distribution(param.first);
+                if (!draw.empty()) syntax_check(draw,legacy,function_scope());
+                else resolve(param.first);
             } catch (const Error& e) {
                 // Actual reads resolve these under the requested seed. The
                 // arithmetic parser checks syntax before reporting this code.
@@ -2250,6 +2286,7 @@ struct Binding : CardBinding {
             auto flat = expand(elements.devices, generated, overrides,
                                {[&](View token) { return value(token); },
                                 [&](const string& name) { return params.contains(name); },
+                                [&](const string& name) { return distribution(name); },
                                 function_scope(), elements.global_nodes},
                                groups, queries, aliases, models, behaviors, deck.legacy, deck.stitches);
             for (const auto& line : models)
@@ -2382,12 +2419,15 @@ struct ModelLibrary::Data {
     }
 
     // Bind local cards from the captured bytes for this occurrence only.
-    // A local parameter may shadow a global, but cannot alter a global
-    // card or make a global parameter expression capture a local name.
-    Data(const ModelLibrary& owner, const vector<input::Line>& cards, const LocalValues& values)
+    // Local names cannot change an already bound global card. Per-use
+    // expressions still need the local geometry while binding this card.
+    Data(const ModelLibrary& owner, const vector<input::Line>& cards, const LocalValues& values,
+         const LocalExpressions& expressions)
         : tree(owner.data->tree), source(*tree), binding(source, {}) {
         binding.params = owner.data->binding.params;
         binding.outer = &owner;
+        for (const auto& [key, expr] : expressions)
+            binding.params.insert_or_assign(key, Param{cards.front(),expr});
         for (const auto& [key, value] : values)
             binding.params.insert_or_assign(key, Param{cards.front(), {},
                 value ? Param::Ready : Param::Unsampled, value.value_or(0.)});
@@ -2395,6 +2435,7 @@ struct ModelLibrary::Data {
         for (const auto& line : cards)
             line.parse([&](input::Cursor& in) { binding.model(in, line, &locations); });
         binding.outer = nullptr;
+        for (const auto& [key, _] : expressions) binding.params.erase(key);
     }
 
     [[noreturn]] void missing(const string& name) const {
@@ -2422,10 +2463,22 @@ double ModelLibrary::scalar(std::string_view expr,
         return constant(name(token));
     }};
     static const input::Functions empty;
-    input::FunctionScope occurrence{empty, [&](input::View token, int) {
-        return lookup(name(token));
+    input::FunctionScope occurrence{empty, [&](input::View token, int nesting) {
+        auto key = name(token);
+        auto draw = data->binding.distribution(key);
+        if (draw.empty()) return lookup(key);
+        if (nesting >= 128) throw Error("E_PARAM","cyclic or too deeply nested draw " + key);
+        return input::expression(draw, occurrence, false, nesting+1);
     }, &library};
     return input::expression(expr, occurrence, false, depth);
+}
+
+void ModelLibrary::check_local(const string& name, std::string_view expr) const {
+    if (!data->binding.distribution(name).empty())
+        throw Error("E_STOCHASTIC","local parameter " + name +
+                    " shadows a per-use distribution. Rename one declaration.");
+    if (input::statistics::per_use(expr))
+        input::syntax_check(expr,false,{data->source.functions,{}});
 }
 
 double ModelLibrary::constant(const string& name) const {
@@ -2434,7 +2487,11 @@ double ModelLibrary::constant(const string& name) const {
     if (it->second.state == Param::Ready) return it->second.value;
     // Evaluate a deferred global using its own library environment. Preserve the
     // immutable snapshot and keep caller-local names out of global expressions.
-    input::statistics::Binding request(data->binding.local.sample);
+    // A checked wrapper may call a global distribution from a local
+    // model or device. Preserve that occurrence's site and call counter.
+    std::optional<input::statistics::Binding> request;
+    if (!input::statistics::per_use(it->second.expression))
+        request.emplace(data->binding.local.sample);
     input::statistics::Namespace library(data->source.files.front().path);
     CardBinding sample(data->source, {});
     sample.params = data->binding.params;
@@ -2442,11 +2499,11 @@ double ModelLibrary::constant(const string& name) const {
 }
 
 std::shared_ptr<const ModelLibrary> ModelLibrary::local(const string& cell,
-        const LocalValues& parameters) const {
+        const LocalValues& parameters, const LocalExpressions& expressions) const {
     auto it = data->scoped.find(input::lower(cell));
     if (it == data->scoped.end()) return {};
     return std::shared_ptr<const ModelLibrary>(new ModelLibrary(
-        std::make_unique<Data>(*this, it->second, parameters)));
+        std::make_unique<Data>(*this, it->second, parameters, expressions)));
 }
 
 bool ModelLibrary::contains(const string& name) const {
@@ -2465,7 +2522,7 @@ ModelLibrary::~ModelLibrary() = default;
 void ModelLibrary::visit_sources(const InputVisitor& visit) const {
     for (const auto& file : data->source.files) visit(file.path, file.contents);
 }
-bool ModelLibrary::same_sample() const { return data->binding.local.sample == input::statistics::seed; }
+bool ModelLibrary::same_sample() const { return data->binding.local.sample == input::statistics::current; }
 bool ModelLibrary::unchanged() const { return data->source.unchanged(); }
 
 int ModelLibrary::level(const string& name) const {
@@ -2577,7 +2634,7 @@ Circuit& PreparedDeck::bind(const Overrides& set, const vector<string>& extra, P
     data->aliases.clear();
     data->params.clear();
     Binding binding(data->source, set);
-    if (data->table && data->table->sample == input::statistics::seed)
+    if (data->table && data->table->sample == input::statistics::current)
         binding.table = data->table.get();
     if (data->questions.empty() && extra.empty()) {
         data->circuit = binding.build(data->source.queries, data->keep);

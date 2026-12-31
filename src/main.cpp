@@ -413,10 +413,11 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
                 analysis.assign(args.begin()+i,args.end());
                 break;
             }
-            if (startup.batch && i && (arg=="--ask" || arg=="--experiment" || arg=="--seed")) {
+            if (startup.batch && i && (arg=="--ask" || arg=="--experiment" || arg=="--seed" || arg=="--sampling")) {
                 if (i+1 == args.size() || args[i+1].empty())
                     throw Error("E_OPTION",arg+" requires a value in this case.");
                 if (arg=="--ask") input.asks.push_back(args[++i]);
+                else if (arg=="--sampling") input.set_sampling(args[++i]);
                 else if (arg=="--seed") input.set_seed(args[++i]);
                 else {
                     if (selected) throw Error("E_OPTION","Choose one experiment per case.");

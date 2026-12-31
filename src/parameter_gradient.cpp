@@ -176,7 +176,7 @@ bool parameter_gradient(const InputSpec& in, BoundCase& data, const string& id, 
                         bool no_geometry, const string& elaboration, const string* stream_record, Sensitivity* result) {
     // Each perturbed elaboration must see the nominal sample, even after
     // the binding that constructed the center circuit has gone out of scope.
-    const input::statistics::Binding sample(in.seed);
+    const input::statistics::Binding sample(in.seed, in.sampling == "ngspice47");
     auto& deck = *data.parameter_deck();
     const auto& p = data.parameter();
     const auto& name = p.name;

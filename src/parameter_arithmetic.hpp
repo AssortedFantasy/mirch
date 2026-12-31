@@ -97,7 +97,7 @@ inline void declare_function(Functions& functions, const Line& line, Cursor& in)
         fail("duplicate function " + name, "E_DUPLICATE");
 }
 
-// Bodies see the parameter and function bindings where they were defined.
+// Native bodies use definition scope. Expanded calls use the caller's scope.
 // A new instance supplies its own read callback, even for the same body.
 struct FunctionScope {
     const Functions& definitions;
@@ -127,6 +127,7 @@ struct ParameterArithmetic {
     const ScalarFunction* definition = nullptr;
     const vector<double>* arguments = nullptr;
     const ParameterArithmetic* caller = nullptr;
+    const vector<View>* actuals = nullptr;
 
     bool eat(View op) {
         if (in.empty() || !in.text.starts_with(op)) return false;
@@ -164,9 +165,9 @@ struct ParameterArithmetic {
         };
         if (name == "limit") {
             // ngspice 47 samples using the first and last arguments.
-            if (evaluation.legacy && args.size() == 3)
-                fail("ambiguous three-argument limit in --legacy. Use clamp(x,a,b) for clipping "
-                     "or limit(nominal,variation) for sampling", "E_SYNTAX");
+            if ((evaluation.legacy || statistics::current.ngspice47) && args.size() == 3)
+                fail("ambiguous three-argument limit in --legacy or --sampling ngspice47. "
+                     "Use clamp(x,a,b) for clipping or limit(nominal,variation) for sampling", "E_SYNTAX");
             if (args.size() != 2 && args.size() != 3)
                 fail("use limit(nominal,variation) for sampling or limit(x,a,b) for clipping", "E_SYNTAX");
             return;
@@ -283,19 +284,26 @@ struct ParameterArithmetic {
             in.require(')');
             return x;
         }
+        // ngspice expands .func arguments by occurrence. Capture the
+        // caller expression so two uses of a draw stay independent and
+        // an unused branch does not force a sample.
+        const FunctionScope* env = &scope;
+        while (env && !env->definitions.contains(name)) env = env->parent;
+        bool defer = env && !syntax_only && statistics::current.ngspice47;
+        vector<View> actual;
         vector<double> args;
         if (!in.eat(')')) {
             for (;;) {
-                args.push_back(conditional(depth + 1));
+                auto start = in.text;
+                args.push_back(branch(!defer,[&]{ return conditional(depth + 1); }));
+                if (defer) actual.push_back(start.substr(0,start.size()-in.text.size()));
                 if (in.eat(',')) continue;
                 in.require(')');
                 break;
             }
         }
-        for (auto env = &scope; env; env = env->parent) {
-            auto it = env->definitions.find(name);
-            if (it == env->definitions.end()) continue;
-            const auto& fn = it->second;
+        if (env) {
+            const auto& fn = env->definitions.at(name);
             try {
                 if (args.size() != fn.formals.size())
                     fail("expects " + std::to_string(fn.formals.size()) +
@@ -308,7 +316,9 @@ struct ParameterArithmetic {
                 // Even a small acyclic set of functions can expand exponentially.
                 if (!syntax_only && ++evaluation.calls > 65536)
                     fail("more than 65536 function calls in one expression", "E_PARAM");
-                ParameterArithmetic body{{fn.body}, *env, evaluation, syntax_only, &fn, &args, this};
+                ParameterArithmetic body{{fn.body}, defer ? scope : *env, evaluation, syntax_only,
+                                         &fn, &args, this};
+                if (defer) body.actuals = &actual;
                 double result = body.finish(depth + 1);
                 if (check) check->done.insert(&fn);
                 return result;
@@ -438,8 +448,14 @@ struct ParameterArithmetic {
         return sum(depth, [&](const string& name) {
             if (definition) {
                 auto key = lower(name);
-                for (size_t i = 0; i < definition->formals.size(); ++i)
-                    if (definition->formals[i] == key) return syntax_only ? 0 : (*arguments)[i];
+                for (size_t i = 0; i < definition->formals.size(); ++i) {
+                    if (definition->formals[i] != key) continue;
+                    if (syntax_only) return 0.;
+                    if (!actuals) return (*arguments)[i];
+                    auto argument = *caller;
+                    argument.in = Cursor{(*actuals)[i]};
+                    return argument.finish(depth+1);
+                }
                 if (evaluation.validation && !evaluation.validation->declared(key))
                     fail("undefined parameter " + key, "E_PARAM");
             }

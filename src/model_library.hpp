@@ -34,13 +34,17 @@ public:
     // Borrowed definitions retain the actual included file and line.
     const vector<input::Line>& definitions() const;
     double constant(const string& name) const;
+    void check_local(const string& name, std::string_view expr) const;
     // Device expressions use the occurrence's arguments. A library
-    // function body resolves free names in its own defining environment.
+    // function normally resolves free names in its defining environment.
+    // In ngspice47 mode its body expands in the occurrence instead.
     double scalar(std::string_view expression,
                   const std::function<double(const string&)>& lookup, int depth = 0) const;
     // An unsampled parameter still shadows a global with the same name.
     using LocalValues = std::map<string,std::optional<double>>;
-    std::shared_ptr<const ModelLibrary> local(const string& cell, const LocalValues& parameters) const;
+    using LocalExpressions = std::map<string,std::string_view>;
+    std::shared_ptr<const ModelLibrary> local(const string& cell, const LocalValues& parameters,
+                                              const LocalExpressions& expressions) const;
     bool contains(const string& name) const;
     bool depends_on(const string& parameter) const;
     // Select within a captured tree, without consulting live files.

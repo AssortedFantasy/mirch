@@ -119,11 +119,14 @@ def verify_request(row, path, args, experiment):
     fields = iter(args)
     asks, edits, analysis = [], [], []
     seed = None
+    sampling = "native"
     for field in fields:
         if field == "--ask":
             asks.append(next(fields))
         elif field == "--experiment":
             experiment = next(fields)
+        elif field == "--sampling":
+            sampling = next(fields)
         elif field == "--seed":
             seed = int(next(fields))
         elif field in ("--noise", "--ports", "--bias", "--sensitivity", "--ac", "--dc", "--stb", "--pss"):
@@ -131,6 +134,8 @@ def verify_request(row, path, args, experiment):
             break
         else:
             edits.append(field)
+    if sampling != bound.get("sampling", "native"):
+        raise WorkerError("worker recorded a different sampling policy")
     if seed != bound.get("seed") or seed is not None and type(bound["seed"]) is not int:
         raise WorkerError("worker recorded a different statistical seed")
     if bound.get("analysis", []) != analysis:

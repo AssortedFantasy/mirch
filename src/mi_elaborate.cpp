@@ -104,6 +104,11 @@ struct Slot {
     const Param* declaration;
     std::optional<Pending> supplied;
     bool resolving = false;
+
+    bool per_use() const {
+        return !supplied && declaration->expr.kind == Expr::Kind::Spice &&
+               input::statistics::per_use(declaration->expr.text);
+    }
 };
 
 struct Scope {
@@ -288,6 +293,28 @@ struct Elaboration {
             auto slot = scope.slots.find(key);
             if (slot == scope.slots.end())
                 return scope.file().wrappers->library->constant(key);
+            if (slot->second.per_use() && !design.parameters.contains(scope.prefix + key) &&
+                !overrides.contains(scope.prefix + key)) {
+                // Keep the consuming property's random counter. An ordinary
+                // alias goes through resolve() and captures its scalar once.
+                auto& s = slot->second;
+                auto& p = *s.declaration;
+                if (s.resolving || depth >= 128)
+                    fail(p.source, "cyclic or too deeply nested parameter " + key, "E_PARAM");
+                s.resolving = true;
+                Pending sample;
+                try {
+                    sample = spice(scope, p.expr, p.source, depth+1);
+                } catch (...) {
+                    s.resolving = false;
+                    throw;
+                }
+                s.resolving = false;
+                if (!design.edit.name.empty())
+                    fail(p.source, "use a fixed sample edit for a per-use expression", "E_SENSITIVITY");
+                b.dependencies.insert(b.dependencies.end(), sample.dependencies.begin(), sample.dependencies.end());
+                return double(sample.value.wide / unit(p.expr).wide);
+            }
             const auto& value = resolve(scope,key,slot->second,depth).value;
             string path = scope.prefix + key;
             b.dependencies.push_back(path);
@@ -319,7 +346,7 @@ struct Elaboration {
         if (e.kind == Expr::Kind::Spice) {
             // Fully qualified paths include every outer component and are case sensitive.
             // Nested parameter resolution must not inherit the referencing site's key.
-            input::statistics::Binding request(input::statistics::seed);
+            input::statistics::Binding request(input::statistics::current);
             input::statistics::Namespace instance(path);
             input::statistics::Site distribution({}, "value", 'c');
             return spice(scope,e,decl,depth);
@@ -889,7 +916,16 @@ struct Elaboration {
             for (auto& [key, slot] : scope.slots) resolve(scope, key, slot);
         } else {
             ModelLibrary::LocalValues values;
+            ModelLibrary::LocalExpressions expressions;
+            if (input::statistics::current.ngspice47)
+                for (const auto& [key,slot] : scope.slots)
+                    scope.file().wrappers->library->check_local(key,slot.declaration->expr.text);
             for (auto& [key,slot] : scope.slots) {
+                if (slot.per_use() && !overrides.contains(scope.prefix + key) &&
+                    !design.parameters.contains(scope.prefix + key)) {
+                    expressions.emplace(key,slot.declaration->expr.text);
+                    continue;
+                }
                 // Like native .param, keep an unused random definition
                 // dormant. The expression reader has checked its syntax.
                 // An actual device or local card read must still fail.
@@ -897,7 +933,7 @@ struct Elaboration {
                 try {
                     bound = &resolve(scope,key,slot);
                 } catch (const Error& e) {
-                    if (e.code != "E_STOCHASTIC" || input::statistics::seed || slot.supplied ||
+                    if (e.code != "E_STOCHASTIC" || input::statistics::current.seed || slot.supplied ||
                         overrides.contains(scope.prefix + key) || design.edit.name == scope.prefix + key) throw;
                     values.emplace(key,std::nullopt);
                     continue;
@@ -913,7 +949,7 @@ struct Elaboration {
                 values.emplace(key,raw);
             }
             input::statistics::Namespace instance(scope.prefix);
-            scope.local = scope.file().wrappers->library->local(scope.wrapper->name,values);
+            scope.local = scope.file().wrappers->library->local(scope.wrapper->name,values,expressions);
             if (scope.local && !design.edit.name.empty())
                 for (const auto& [key,_] : values)
                     if (design.direction.contains(scope.prefix + key) && scope.local->depends_on(key))

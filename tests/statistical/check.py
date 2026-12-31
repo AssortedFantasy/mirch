@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from scope import qualify
+
 EXE = Path(sys.argv[1]).resolve()
 
 PAIR = """.param lot=AGAUSS(2,6,3) alias={lot}
@@ -178,6 +180,31 @@ ib = dc.i(other.p)
         assert len({v[k] for k in ("l", "r", "ld", "rd")}) == 4
         assert .4 < v["lot"] < .6
         assert v["ia"] == v["ib"] and abs(v["ia"] + 100e-6*(1-v["lot"])**2) < 1e-16
+    rows = (f"n {typed} --seed 1\na - --seed 1 --sampling ngspice47\n"
+            "b - --seed 2 --sampling ngspice47\nc - --seed 1 --sampling ngspice47\n"
+            "d - --seed 1 --sampling native\n")
+    n, x, y, z, last = call("--stream", "--reuse", "--record", rows=rows)
+    assert values(n) == values(last) == values(a)
+    assert values(x) == values(z) != values(y)
+    assert x["record"]["request"]["sampling"] == "ngspice47"
+    assert n["record"]["request"]["sampling"] == "native"
+    assert len({values(x)[k] for k in ("l","lc","r","rc")}) == 4
+    # Expanding the draw at the local card captures its basis=5.
+    assert values(x)["ia"] == values(x)["ib"] == 0
+    assert .4 < values(x)["lot"] < .6
+    # A local .model reads its own instance's expression and holds it
+    # across all devices attached to that card.
+    original = lib.read_text()
+    lib.write_text(original.replace("vto=shared", "vto={0.5+z}"))
+    local = values(call(typed, "--seed", "42", "--sampling", "ngspice47"))
+    assert local["ia"] != local["ib"]
+    assert all(-36e-6 < local[k] < -16e-6 for k in ("ia", "ib"))
+    lib.write_text(original.replace("vto=shared", "vto={shared}").replace("basis=5 ", "basis=.6 "))
+    local = values(call(typed, "--seed", "42", "--sampling", "ngspice47"))
+    assert local["ia"] != local["ib"]
+    assert all(-20e-6 < local[k] < -12e-6 for k in ("ia", "ib"))
+    lib.write_text(original)
+
     # Remove the earlier-sorted alias that triggered recursive resolution.
     # A caller-dependent key would silently reseed the local parameter.
     lib.write_text(lib.read_text().replace(" alias=z", "").replace("0 alias", "0 z"))
@@ -213,6 +240,78 @@ M1 p p 0 0 n w=1u l=1u
     assert call(typed,invalid=True)["error"]["code"] == "E_PARAM"
 
 
+def policy(deck):
+    # Cold, cached and frozen reads. A policy switch alone must evict
+    # the old AC linearization and model bindings.
+    lib = deck.with_suffix(".lib")
+    lib.write_text(".lib mismatch\n.param z=aunif(1k,100)\n.endl\n"
+                   ".lib unused\n.param z=1\n.param z=2\n.endl\n")
+    deck.write_text(f""".lib "{lib.name}" mismatch
+Vin x 0 ac 1
+R1 x out {{z}}
+R2 out 0 {{z}}
+.ac freq=1k
+.measure gain v(out) real
+""")
+    rows = (f"n {deck} --seed 1\na - --seed 1 --sampling ngspice47 ac.freq=2k\n"
+            "b - --seed 2 --sampling ngspice47 ac.freq=3k\n"
+            "c - --seed 1 --sampling ngspice47 ac.freq=4k\nd - --seed 1\n")
+    n,a,b,c,d = map(values,call("--stream", "--reuse", rows=rows))
+    assert n == d == {"gain":.5} and a == c != b and a != n
+    assert a == values(call(deck, "--seed", "1", "--sampling", "ngspice47"))
+    deck.write_text(deck.read_text().replace("mismatch","unused"))
+    assert call(deck, "--sampling", "ngspice47", invalid=True)["error"]["code"] == "E_DUPLICATE"
+
+    deck.write_text(""".param z={0 ? agauss(1,.1,1) : 2}
+V1 in 0 {z}
+.op
+.measure v v(in)
+""")
+    assert values(call(deck, "--sampling", "ngspice47")) == {"v":2}
+    deck.write_text(""".param z=agauss(0,1,1)
+V1 in 0 {z}
+R1 in out 1k
+C1 out 0 1p
+.tran to=2n
+.measure early v(out) at=0
+.measure late v(out) at=2n
+""")
+    row = values(call(deck, "--sampling", "ngspice47", "--seed", "7"))
+    assert math.isclose(row["early"],row["late"],rel_tol=1e-12) and row["early"] != 0
+
+
+    # Sweep coordinates change a source, never the sampled DC offset.
+    deck.write_text(""".param z=aunif(0,.1)
+V1 in 0 0
+V2 out in {z}
+.dc V1 0 1 .25
+.measure delta v(out,in)
+""")
+    sweep = call(deck, "--sampling", "ngspice47", "--seed", "7")
+    offsets = [v["results"]["delta"]["value"] for v in sweep["sweep"]["points"]]
+    assert len(offsets) == 5 and max(offsets)-min(offsets) < 1e-15
+    deck.write_text(deck.read_text().replace(".dc V1 0 1 .25", ".step param supply list 0 1\n.op")
+                    .replace("in 0 0", "in 0 {supply}"))
+    steps = subprocess.check_output([EXE,"step",deck,"--seed","7","--sampling","ngspice47","--record"],
+                                    text=True, timeout=10)
+    results = list(map(json.loads,steps.splitlines()))
+    assert len(results)==2
+    for sample in results:
+        assert sample["record"]["request"]["sampling"] == "ngspice47"
+        assert math.isclose(values(sample)["delta"],offsets[0],abs_tol=1e-15)
+
+    deck.write_text(""".param z=aunif(0,.1)
+.subckt device p
+.param z=1
+V1 p 0 {z}
+.ends
+Xa a device
+.op
+""")
+    err = call(deck, "--sampling", "ngspice47", "--seed", "1", invalid=True)
+    assert err["error"]["code"] == "E_STOCHASTIC" and "shadows" in err["error"]["message"]
+
+
 def diagnostics(deck):
     for expr, code in [
         ("agauss(0,1)", "E_PARAM"), ("unif(0,1,2)", "E_SYNTAX"),
@@ -223,7 +322,7 @@ def diagnostics(deck):
         deck.write_text(f".param bad={expr}\nV1 a 0 {{bad}}\n.op\n")
         row = call(deck, "--seed", "1", invalid=True)
         assert row["error"]["code"] == code, (expr, row)
-    for flags in ["--seed -1", "--seed 1.2", "--seed 18446744073709551616",
+    for flags in ["--sampling other", "--sampling native --sampling ngspice47", "--seed -1", "--seed 1.2", "--seed 18446744073709551616",
                   "--seed 1 --seed 2", "--seed"]:
         p = subprocess.run([EXE, deck, *flags.split()], capture_output=True, timeout=5)
         assert p.returncode == 2 and b"E_OPTION" in p.stderr, (flags, p.stderr)
@@ -231,9 +330,11 @@ def diagnostics(deck):
 
 with tempfile.TemporaryDirectory() as folder:
     deck = Path(folder)/"pair.cir"
+    qualify(EXE, Path(folder))
     laws(deck)
     inactive(deck)
     frozen(deck)
     wrappers(deck)
     dormant_wrapper(deck)
+    policy(deck)
     diagnostics(deck)

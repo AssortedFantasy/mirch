@@ -14,10 +14,17 @@ void InputSpec::set_seed(std::string_view text) {
     seed = value;
 }
 
+void InputSpec::set_sampling(std::string_view rule) {
+    if (!sampling.empty() || (rule != "native" && rule != "ngspice47"))
+        throw Error("E_OPTION", "Supply --sampling once with native or ngspice47.");
+    sampling = rule;
+}
+
 bool InputSpec::option(int argc, char** argv, int& i) {
     std::string_view arg = argv[i];
     if (arg == "--mi") typed = true;
     else if (arg == "--legacy") legacy = true;
+    else if (arg == "--sampling" && i+1 < argc) set_sampling(argv[++i]);
     else if (arg == "--seed" && i+1 < argc) set_seed(argv[++i]);
     else if (arg == "--experiment" && i+1 < argc) experiment = argv[++i];
     else if (arg == "--ask" && i+1 < argc) asks.emplace_back(argv[++i]);
@@ -39,7 +46,7 @@ void InputSpec::argument(const string& arg) {
 
 BoundCase::BoundCase(const InputSpec& in, Session* session, const string& wrt)
     : session_(session), legacy_(in.legacy) {
-    const input::statistics::Binding sample(in.seed);
+    const input::statistics::Binding sample(in.seed, in.sampling == "ngspice47");
     const bool checked = in.typed || in.path.ends_with(".mi")
         || (session && in.path == "-" && session->typed_snapshot());
     // Before loading a replacement, a malformed named request must

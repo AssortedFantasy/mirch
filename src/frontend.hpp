@@ -18,6 +18,8 @@ struct InputSpec {
     vector<string> asks;
     std::optional<std::uint64_t> seed;
 
+    string sampling;
+    void set_sampling(std::string_view);
     void set_seed(std::string_view);
 
     // Consume a common option at i (including its operand), or return false.

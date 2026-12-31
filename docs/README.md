@@ -12,6 +12,7 @@ first. [Build and run a filter](../README.md#build-and-run) or
 | Read a SPICE file | [Native syntax](native.md) · [ngspice import](../tools/import_spice/README.md) · [hierarchy](hierarchy.md) |
 | Specify units or reuse a design | [Checked .mi language](language.md) · [model imports](language.md#reuse-model-cards) |
 | Pick a device or process | [Device cards and behavioral sources](devices.md) · [compact builds](models.md) · [PDKs](pdk.md) |
+| Check process spread or mismatch | [Sampling scope](native.md#choosing-the-sampling-scope) · [Seeded studies](stream.md#repeat-a-statistical-sample) |
 | Choose the initial state | [DC bias](bias.md) · [transient controls](transient.md) · [DC sweeps](native.md#dc-source-sweeps) |
 | Measure a waveform or frequency response | [Probes, windows and status](measure.md) · [trace files](trace.md) · [plot](plot.md) · [VCD](../tools/vcd.md) |
 | Check an amplifier or oscillator | [Loop gain and margins](stability.md) · [PSS, PAC and noise folding](shooting.md) · [HB](native.md#more-cards) |

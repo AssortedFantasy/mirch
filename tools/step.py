@@ -29,6 +29,7 @@ def options(argv):
     parser.add_argument("--generic", action="store_true")
     parser.add_argument("--osdi", action="append", default=[], metavar="MODULE")
     parser.add_argument("--seed", metavar="N", action=Once)
+    parser.add_argument("--sampling", choices=("native", "ngspice47"), action=Once)
     parser.add_argument("--threads", metavar="N", action=Once, help="limit compact-model threads")
     parser.add_argument("--json", action="store_true", help="one JSON line per case, including failures")
     parser.add_argument("--record", action="store_true", help="include the solver record in JSON output")
@@ -142,6 +143,8 @@ def run(args):
     for module in args.osdi:
         options.extend(["--osdi", module])
     fixed = list(args.edits)
+    if args.sampling:
+        fixed.extend(["--sampling", args.sampling])
     if args.seed is not None:
         fixed.extend(["--seed", args.seed])
     for ask in args.ask:

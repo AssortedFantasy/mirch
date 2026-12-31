@@ -23,6 +23,7 @@ struct FunctionScope;
 struct GlobalScope {
     std::function<double(View)> read;
     std::function<bool(const string&)> declared;
+    std::function<View(const string&)> distribution;
     const FunctionScope& functions;
     const std::unordered_set<string>& nodes;
 };

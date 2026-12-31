@@ -166,7 +166,9 @@ to see the original file, line and instance path.
   and scalar functions. Keep `.func` declarations outside the arms.
   To sample a selector, declare a named parameter such as
   `.param draw='aunif(0,1)'`, use `.if (draw > 0)` and supply
-  `--seed 3`. Every read of `draw` in this scope sees the same value.
+  `--seed 3`. With native sampling every read of `draw` in this scope
+  sees the same value. With [per-use sampling](native.md#choosing-the-sampling-scope)
+  add `.param held={draw}` and test `.if (held > 0)`.
 - Select devices, X calls, `.param` and `.model` cards. At top level
   you can also select whole `.subckt` definitions and `.bins` rules.
   Keep includes, private definitions, groups, analyses and measurements

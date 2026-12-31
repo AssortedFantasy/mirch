@@ -93,7 +93,9 @@ CIR
 Expect about 693 ns. Add R1.r=2k after the lone dash to double it.
 Line one is part of the circuit. Use --legacy for a SPICE title.
 On stdin, use absolute paths in .include and .lib.
-Use --seed N for a repeatable sample of statistical parameters (e.g. agauss).
+Use --seed N for repeatable statistical samples. --sampling native (default)
+holds named draws. --sampling ngspice47 draws at each use of a .param
+containing a distribution. An alias captures one draw in its own scope.
 For ngspice syntax, start with mirch import DECK to see what translates.
 Add --ask 'i(V1) at=1u' --ask 'v(out) at=1u' to sample current and voltage.
 The probe text names each answer. To pick a name, use --ask 'load v(out) at=1u'.
@@ -125,6 +127,8 @@ again -
 CASES
 
 Read one JSON reply per line. Check solve first, then each result status.
+Use --seed N and --sampling native|ngspice47 before the analysis selector.
+Changing either rebinds the captured sources under --reuse.
 An incomplete measurement can coexist with a successful solve. After EOF
 the exit code is nonzero if any request failed or was incomplete.
 After the edits, append --bias [DEVICE], --ports --port POS,NEG,Z ...

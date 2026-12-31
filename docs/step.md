@@ -47,6 +47,7 @@ so the expected tap voltage is 1050/2050 V, about 0.512195 V.
   `.step param temp` alone varies an ordinary parameter.
 * Pass other fixed edits on the command line. Use `--ask` for another
   measurement or `--seed N` for the same statistical draw at each point.
+  Add `--sampling ngspice47` for [per-use distributions](native.md#choosing-the-sampling-scope).
   A single `run`, `check` or `inspect` accepts any explicit values for
   all axes, including points between samples. Omitting one is an error.
 

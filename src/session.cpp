@@ -119,7 +119,7 @@ struct Sweep {
 } // namespace
 
 struct Session::Typed {
-    input::statistics::Seed sample = input::statistics::seed;
+    input::statistics::Sample sample = input::statistics::current;
     string path, contents, experiment;
     mi::Program program;
     mi::Imports captured;
@@ -149,7 +149,7 @@ struct Session::Typed {
 };
 
 struct Session::Data {
-    input::statistics::Seed sample = input::statistics::seed;
+    input::statistics::Sample sample = input::statistics::current;
     string path;
     bool legacy;
     PreparedDeck deck;
@@ -330,11 +330,11 @@ void Session::open_native(const string& path, bool legacy) {
         data = std::make_unique<Data>(path, legacy);
         action = "read";
     }
-    if (data->sample != input::statistics::seed) {
+    if (data->sample != input::statistics::current) {
         // Keep the exact source bytes, never the previous sampled circuit.
         data->sweep.reset();
         data->clear();
-        data->sample = input::statistics::seed;
+        data->sample = input::statistics::current;
     }
 }
 
@@ -483,7 +483,7 @@ mi::Design& Session::load_mi(const string& path, const Overrides& set, const str
             while (input.read(block.data(), block.size()) || input.gcount())
                 contents.append(block.data(), input.gcount());
             if (input.bad() || !input.eof()) throw Error("E_IO", "cannot read " + path);
-            if (!typed || typed->sample != input::statistics::seed || typed->path != path ||
+            if (!typed || typed->sample != input::statistics::current || typed->path != path ||
                 typed->contents != contents ||
                 !typed->same_sections(set) || !typed->program.imports.unchanged()) {
                 mi::Imports previous;
@@ -502,12 +502,12 @@ mi::Design& Session::load_mi(const string& path, const Overrides& set, const str
         }
     }
     if (!typed) throw Error("E_SNAPSHOT", "No checked design is loaded. Supply a path first.");
-    if (typed->sample != input::statistics::seed || typed->experiment != experiment ||
+    if (typed->sample != input::statistics::current || typed->experiment != experiment ||
         !typed->same_sections(set)) {
         // A section or experiment switch must not reopen any source.
         auto next = mi::parse_program(typed->path, typed->contents, experiment, &typed->captured, set);
         typed->sweep.reset();
-        typed->sample = input::statistics::seed;
+        typed->sample = input::statistics::current;
         typed->experiment = experiment;
         typed->program = std::move(next);
     }

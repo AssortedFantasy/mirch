@@ -127,6 +127,19 @@ struct Scope {
     double eval(View expr, int depth = 0) {
         if (arithmetic_token(expr, [&](const string& name) { return declared(name); }))
             return expression(expr.substr(1, expr.size() - 2), functions, legacy, depth);
+        if (statistics::current.ngspice47 && def) {
+            // Direct distribution parameters expand where they are used.
+            // In particular, geometry can come from this wrapper's formals.
+            auto key = expr.starts_with('{') && expr.ends_with('}') ?
+                       expr.substr(1,expr.size()-2) : expr;
+            if (is_identifier(key)) {
+                auto draw = global.distribution(lower(key));
+                if (!draw.empty()) {
+                    if (depth >= 128) fail("cyclic or too deeply nested draw " + string(key),"E_PARAM");
+                    return expression(draw,functions,legacy,depth+1);
+                }
+            }
+        }
         if (expr.starts_with('{') && expr.ends_with('}')) {
             auto it = params.find(lower(expr.substr(1, expr.size() - 2)));
             if (it != params.end()) return resolve(it->first, it->second, depth);
@@ -301,8 +314,14 @@ struct Scope {
         if (depth >= 128) fail("parameter nesting exceeds 128", "E_PARAM");
         p.state = Parameter::Active;
         try {
-            statistics::Site distribution(path, name);
+            const bool draw = statistics::per_use(p.expr) &&
+                              (overrides.empty() || !overrides.contains(lower(path) + name));
+            statistics::Site distribution(path, name, 'p', draw);
             p.value = eval(p.expr, depth + 1);
+            if (draw) {
+                p.state = Parameter::Fresh;
+                return p.value;
+            }
         } catch (const Error& e) {
             p.state = Parameter::Fresh;
             if (defer_stochastic && e.code == "E_STOCHASTIC") return 0;
@@ -575,6 +594,10 @@ struct Expansion {
             }
             vector<Line> selected, cards;
             if (def.conditional) child.select(selected, cards);
+            if (statistics::current.ngspice47) for (const auto& [key,_] : child.params)
+                if (!parent.global.distribution(key).empty())
+                    fail("local parameter " + key + " shadows a per-use distribution. Rename one declaration.",
+                         "E_STOCHASTIC");
             validate_functions(child.functions, child.legacy,
                                [&](const string& key) { return child.declared(key); });
             {

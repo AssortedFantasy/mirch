@@ -297,9 +297,10 @@ for clipping in that mode.
 
 Declare `.func name(a,b) {expression}` globally, in an included model
 library or inside a [subcircuit](hierarchy.md#names-and-scope). Calls can
-precede declarations. Arguments evaluate once in the caller. The body
+precede declarations. By default arguments evaluate once in the caller. The body
 sees its own arguments first, then the parameters and functions of the
-defining instance. A global function always sees global bindings.
+defining instance. A global function sees global bindings unless
+[expanded at the call site](#choosing-the-sampling-scope).
 Function names are case insensitive. Local helpers can shadow outer
 functions. Conditional and distribution names are reserved. Duplicate
 arguments, wrong arity, missing free names and recursive calls are errors.
@@ -355,7 +356,7 @@ absolute variations a, fractional variations r, and positive sigma counts
 k. Three-argument `limit(x,a,b)` clips without consuming a sample.
 Other recognized distributions such as `bif` are unsupported.
 
-A named parameter captures its draw once. Local parameters, formal defaults
+With the default `--sampling native`, a named parameter captures its draw once. Local parameters, formal defaults
 and X assignments use the instance path. Direct calls in model or device
 fields belong to that named card. Native names ignore case. A checked
 model import also uses the library path to distinguish independent libraries.
@@ -369,6 +370,76 @@ order across definitions do not affect it. Changing the active calls
 within one expression can change subsequent draws there. The generator
 uses 64-bit mixing and Box–Muller normal variates. Preserve the executable,
 inputs and seed for replay. Other simulators use different sequences.
+
+#### Choosing the sampling scope
+
+Use `--sampling ngspice47` for SPICE libraries that expand a distribution
+at each use. This applies to native decks and SPICE declarations imported
+by a checked experiment. Supply `--seed N` as usual. Omitting the policy
+selects `native`, including under `--legacy`.
+
+```sh
+out/mirch --sampling ngspice47 --seed 17 --record - <<'CIR'
+.param draw=agauss(0,5m,1)
+.subckt sensor a b
+.param offset={draw}
+V1 a 0 {offset}
+V2 b 0 {offset}
+.ends
+Xa a b sensor
+Xb c d sensor
+.op
+.measure within v(a,b)
+.measure across v(a,c)
+CIR
+```
+
+The two readings inside each sensor are identical. Across sensors the
+difference has standard deviation √2 × 5 mV. Repeat with `--sampling native`
+and the difference is always zero. Moving the call directly into the
+definition of `offset` changes the result again.
+
+| How a quantity is declared | `native` | `ngspice47` |
+|---|---|---|
+| Top-level `.param draw=agauss(...)` | One draw for the deck | Each use draws again |
+| Local `.param` or formal default containing a distribution | One per instance | Each use draws again |
+| `.param held={draw}` or a longer alias chain | Reuses the named value | Captures once where the alias binds |
+| X argument `offset={draw}` | Reuses the named value | Captures once per assignment |
+| `.func f(x) {agauss(x,...)}` | One draw per call | One draw per expanded call |
+| `.param held=f(1)` | One per defining scope | One per defining scope |
+| Call directly in a model or device field | One per bound field | One per bound field |
+
+For shared process variation in compatibility mode, capture the draw in
+a global alias. For mismatch, capture it in a local alias. A per-use
+expression resolves geometry at the use site. Function arguments expand
+at each reference, so `diff(x) {x-x}` applied to a draw can yield a
+nonzero result. An inactive branch consumes no sample. Once bound,
+device and model values stay fixed through Newton iterations, time steps,
+linearization and source sweeps. Devices using the same model card share
+its sampled fields. Multiplicity and finger count do not create new
+draws. Use separate instances for independent mismatch.
+
+This policy covers scalar sampling within Mirch's supported syntax.
+Conflicting declarations, a local name hiding a global per-use draw
+and ambiguous three-argument `limit` are rejected. Use `clamp` to clip.
+For a random topology selector, capture a scalar alias before `.if`.
+A per-use expression has no single editable derivative coordinate.
+[Local PDK profiles](pdk.md#keep-a-local-process-with-your-project) can
+require a policy. [Recorded studies](stream.md#repeat-a-statistical-sample)
+retain it alongside the seed.
+
+Run the [scope comparison](../tests/statistical/scope.py) with
+`python3 tests/statistical/scope.py out/mirch "$NGSPICE"` using ngspice 47.
+Two matched sensors share a 3 mV standard deviation process shift and
+each has 4 mV independent mismatch. Their predicted correlation is
+9/25. At differential gain 10, the predicted output standard deviation
+is 56.57 mV. With seeds 0 through 2047, Mirch gave 56.16 mV and 781
+outputs outside ±50 mV. In native mode this particular wrapper cancels
+both contributions. The script also runs 512 independent reference
+trials, checks six standard errors around the predictions and tests
+the halving of mismatch as area quadruples. See the
+[public GF180 qualification](../bench/gf180/README.md#does-mismatch-shrink-as-the-square-root-of-area)
+for a real statistical library.
 
 ## Run and inspect a deck
 
