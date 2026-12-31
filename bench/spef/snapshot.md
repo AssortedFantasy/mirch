@@ -43,6 +43,42 @@ reads **all 646 receivers** at that same instant. It also distinguishes
 quiet pins from those on actively driven nets. Use `--at-ps` to look
 earlier or later. A single snapshot cannot bound a peak between samples.
 
+## Where did the charge go?
+
+A high receiver voltage alone cannot tell us which coupling matters.
+Use the same witness to measure current in the original SPEF direction
+and to sum the charge delivered to a net. Both options work without
+SciPy. Add `--dense` to check every wire and the rate of energy storage.
+
+```sh
+python3 bench/spef/snapshot.py out/spef/gcd.spef.gz out/all-pins/schedule.json \
+  --limit-v .15 --charge-net _116_ --wires-csv out/segments.csv > out/balance.json
+```
+
+For net `_116_` at the witness, 72 neighbors delivered **23.448 fC**.
+The quiet driver drained 6.373 fC. Grounded wire capacitance held
+6.442 fC and receiver loads held 10.633 fC. Net `_153_` alone delivered
+2.761 fC through 13 couplings. At 51 ps, 64 neighbors had taken charge
+*out* of the victim. Repeat with `--at-ps 51` to see the reversal.
+
+Every node starts at zero in this experiment. For a coupling between
+the victim at $v_i$ and a neighbor at $v_j$, the charge delivered
+into the victim by time $t$ is $C(v_j(t)-v_i(t))$. Count each physical
+pair once. Both plates of a capacitor inside the victim cancel. Sum
+these transfers and independently integrate the signed series driver
+current on a continuous trajectory. Their sum must match the charge on
+the grounded wire and receiver capacitors. This accounting describes
+one realized schedule. Removing a capacitor would change the solution.
+
+`--wires-csv` ties signed current and $I^2R$ loss to each positive
+resistor by net, source line, record index and original endpoints.
+An ideal short has no resistive loss. Across the whole GCD circuit,
+15.918 mW supplied at that instant splits into 3.838 mW of driver
+loss, 0.421 mW of wire loss and 11.659 mW going into storage.
+`--dense` checks the last quantity against $v^T C v'$ from an independent
+modal derivative. These are instantaneous powers in the synthetic
+experiment. Reliability limits require additional process and geometry data.
+
 ## How the shared calculation works
 
 For many staggered launches and many observations at a few common

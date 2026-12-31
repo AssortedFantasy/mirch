@@ -1,4 +1,5 @@
 """Exercise the SPEF reader, native export, pin bindings and electrical behavior."""
+import csv
 import gzip
 import io
 import json
@@ -318,6 +319,43 @@ lone = source+"""*D_NET z 0:1:2
 """
 rejects("top/rx:Z' has no RC element", lambda: parse(lone, corner="min").extract().stitch())
 assert "Xtop.Xrx.Z" in parse(lone, corner="typ").extract().stitch().deck
+
+# Uniform and differential modes see 103 and 203 fF, respectively.
+# Read the current in each SPEF record in its original orientation
+# and repeat from the other side of the same mirrored capacitor.
+with tempfile.TemporaryDirectory() as directory:
+    folder = Path(directory)
+    db = folder/"pair.spefi"
+    invoke("spef", example/"pair.spef", "--index", db)
+    schedule = folder/"schedule.json"
+    schedule.write_text(json.dumps({"aggressors": {"V1": "lane[1]"},
+                                    "independent": {"witness": {"time": 116e-12, "delays": {"V1": 0}}}}))
+
+    def launched(tau):
+        return 1+tau/10*math.expm1(-10/tau)*math.exp(-96/tau)
+
+    common, differential = launched(154.5), launched(304.5)
+    pins = ((common-differential)/2, (common+differential)/2)
+    amps = [-pins[0]/1500, (1-pins[1])/1500]
+    for k, path in enumerate((example/"pair.spef", db)):
+        output = folder/f"segments{k}.csv"
+        run = subprocess.run([sys.executable, ROOT/"bench/spef/snapshot.py", path, schedule,
+                              "--binary", exe, "--wires-csv", output, "--charge-net", f"lane[{k}]"],
+                             check=True, text=True, capture_output=True, timeout=15)
+        report = json.loads(run.stdout)
+        assert math.isclose(report["wire_loss_W"], 1000*sum(i*i for i in amps), rel_tol=1e-9)
+        assert math.isclose(report["supplied_W"], amps[1], rel_tol=1e-9)
+        charge = report["charge"]
+        assert len(charge["neighbors"]) == 1
+        transfer = (1-2*k)*50e-15*differential
+        assert math.isclose(charge["from_neighbors_C"], transfer, rel_tol=1e-9)
+        assert math.isclose(charge["from_driver_C"], pins[k]*103e-15-transfer, rel_tol=1e-9)
+        with output.open(newline="") as stream:
+            wires = list(csv.DictReader(stream))
+        assert len(wires) == 2
+        for i, wire in enumerate(wires):
+            assert wire["net"] == f"lane[{i}]"
+            assert math.isclose(float(wire["current_A"]), amps[i], rel_tol=1e-9)
 
 snapshot.check(example, (source, one, parallel, both), invoke, rejects)
 compact.check(example, parse, solve, invoke, rejects)

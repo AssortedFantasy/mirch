@@ -385,6 +385,10 @@ is the pad's only load. Try `--ask 'charge i(Xbus.R42) integral'` for
 the charge in coulombs. Only the original include preserves the names
 and currents of individual resistors.
 
+To [account for charge on a particular net](../bench/spef/snapshot.md#where-did-the-charge-go),
+replay the skew witness with `snapshot.py --charge-net`. Add `--wires-csv`
+for signed currents and resistive losses keyed by SPEF line.
+
 On irregular RC trees and meshes you can measure a resistor or a
 ground-referenced voltage source driving only resistors. A source
 measurement collects **all** its branches, including shunts and other
