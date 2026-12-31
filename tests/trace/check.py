@@ -163,12 +163,25 @@ with tempfile.TemporaryDirectory() as tmp:
     sparse = root/"sparse.csv"
     data = record(pair, "--trace", sparse, "--trace-points", "5", *flags, "--record")
     assert data["record"]["request"]["trace_points"] == 5
-    assert data["stats"]["method"] == "rc-forest" and data["stats"]["steps"] == 0
+    assert data["stats"]["method"] == "coupled-pwl" and data["stats"]["steps"] == 0
     assert data["results"]["unsafe"]["status"] == "ok"
     assert max(float(y) for t, z, y in rows(sparse)[1:]) < .12 < data["results"]["bump"]["value"]
     assert data["results"] == record(pair, "--extract")["results"]
     assert abs(data["stats"]["extremum_at"]["bump"]-149.130061111e-12) < 1e-18
     assert "at 149.1301 ps" in subprocess.check_output([sys.argv[1], "run", pair, "--extract"], text=True)
+
+    # The settled measurement must coexist with the supply current.
+    path = root/"supply.csv"
+    report = record(pair, "--ask", "supply i(Vb) min", "--trace", path,
+                    "--trace-points", "1001", "--trace-probe", "supply")
+    assert report["stats"]["extremum_at"]["supply"] == 10e-12+1e-12
+    assert report["results"]["clear"] == data["results"]["clear"]
+    for t, i in rows(path)[1:]:
+        age = 1e12*float(t)-10
+        width = min(1., max(0., age))
+        expected = sum(tau*math.expm1(-width/tau)*math.exp((width-age)/tau)
+                       for tau in (100, 200))/2000
+        assert abs(float(i)-expected) < 1e-15
 
     # Ramp the neighboring wire. Common and differential modes have
     # 100 ps and 200 ps time constants. Include the corner and both

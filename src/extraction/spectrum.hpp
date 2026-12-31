@@ -339,6 +339,7 @@ public:
         result = Result{unit(q)};
         const bool edge = q.metric == Metric::Rise || q.metric == Metric::Fall;
         const Real sign = q.metric == Metric::Fall || q.metric == Metric::Min ? -1 : 1;
+        if (q.metric==Metric::Settled) return held(q,result,0,q.from,q.to,false);
         if (q.metric == Metric::Value) result.value = value(q.at);
         else if (q.metric == Metric::Integral) {
             if (q.to > q.from) result.value = value(q.from, Real(q.to)-q.from);

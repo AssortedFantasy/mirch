@@ -360,7 +360,9 @@ tell you how precisely the peak was timed. To plot that interval, use a
 [read it into NumPy](../lib/README.md#in-memory-waveforms).
 
 For receiver timing, add `.measure ready v(y) settled lower=.5`
-beside the first rise. Both methods search for the last entry that
+beside the first rise. On a regular array this can accompany a supply
+current measurement such as `--ask 'supply i(Vb) min'` in the quiet-wire
+example. The RC methods search for the last entry that
 holds through the end of the window. A pulse entirely between input
 knots can invalidate an early arrival. A grazing contact may return
 `uncertain_settling` instead of a timestamp.

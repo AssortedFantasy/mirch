@@ -498,10 +498,10 @@ bool extracted(const Circuit& c, Results& results, Stats& stats, bool requested,
                         " zero-volt branches for voltage measurements.";
         return true;
     }
+    if (grid(c,results,stats,samples)) return true;
     if (std::any_of(c.queries.begin(),c.queries.end(),[](const Query& q) {
         return q.metric==Metric::Settled;
-    })) return extraction::forest(c,results,stats,true,samples);
-    if (grid(c, results, stats,samples)) return true;
+    })) requested=true;
     if (!c.opt.given) return extraction::forest(c,results,stats,requested,samples);
     try {
         return extraction::reduction::reduce(c, results, stats,samples);

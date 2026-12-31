@@ -46,6 +46,23 @@ integrates the voltage at the witness using the general solver with
 | IHP I²C | `_0317_` | 35 | 90.169 mV | 102.808 mV | 30.9 nV |
 | IHP I²C | `reset` | 19 | 55.706 mV | 59.423 mV | 10.9 nV |
 
+## Inspect the violating pulse
+
+```sh
+for run in quiet replay
+do
+  out/mirch run out/gcd-window/$run.cir --trace out/gcd-window/$run.npy \
+    --trace-points 40001 --trace-probe peak
+done
+out/mirch plot out/gcd-window/quiet.npy out/gcd-window/replay.npy -o out/gcd-window/glitch.html
+```
+
+On the GCD example each row covers another 10 fs of simulated time.
+The first trace stays below 125 mV. In the second, 1,531 rows exceed
+the limit, from 98.44 through 113.74 ps. The continuous maximum is
+at 103.229 ps. These are [samples of the projected trajectory](../../docs/trace.md#sample-a-passive-rc-waveform).
+The skew search uses its own error analysis.
+
 The requested interval width was 100 nV. The last column compares two
 numerical evaluations of the chosen schedule. The separate trapezoidal
 integration has its own timestep error and can lie outside the interval.

@@ -586,7 +586,11 @@ Cm y z 50f
 .measure touch v(z) settled upper={peak:.17g}
 .measure recovered v(z) settled lower=.04 upper=.1 to=350p
 """
-    row = solve(glitch, success=False)
+    uniform = solve(glitch+".measure supply i(Va) min\n", success=False)
+    assert uniform["stats"]["method"] == "coupled-pwl"
+    check(uniform["results"], "ready", "s", when, 1e-20)
+    assert uniform["results"]["touch"]["status"] == "uncertain_settling"
+    row = solve(glitch.replace("Ra a y 1k", "Ra a tee 700\nRa2 tee y 300"), success=False)
     assert row["stats"]["method"] == "rc-forest"
     result = row["results"]
     check(result, "ready", "s", when, 1e-20)
