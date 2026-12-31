@@ -326,6 +326,20 @@ by fourth-order Runge–Kutta, halving the step to check convergence.
   855.912714 µs. Trap gives 699.746462 and 855.922226 µs. This
   checks accumulated phase over six cycles only.
 
+### Prescribed voltages and alternating current
+
+A VCVS whose input difference is fixed by independent voltage sources
+also prescribes its output difference. Once grounded, that output
+cannot regenerate through a change in its load current. Exclude the
+corresponding KCL from the extra feedback predictor. Keep separate
+tests on any sensed current and on unconstrained voltages.
+
+Run `python3 tests/bdf/check.py out/mirch`. A reduction of Zepto
+Z1-19(a) drives a capacitor at 40% of the input voltage. The load
+voltage must be 28% of the input with either VCVS orientation. On
+`d643c49` the reduction exhausted trap retries and the mixed circuit
+stalled at 80.315 ns. The latter now reaches 100 ns in 1,823 steps.
+
 ### Trapezoidal current recovery
 
 An alternating trapezoidal current can persist when shortening the

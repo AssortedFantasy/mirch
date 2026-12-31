@@ -2365,6 +2365,17 @@ public:
             NodeGroups ideal(c.nodes+1);
             for (const auto& d : c.devices) if (d.kind==Kind::V)
                 ideal.join(d.pin[0]+1,d.pin[1]+1);
+            // A VCVS sensing an independent voltage fixes its output
+            // difference too. Its load current can contain alternating
+            // trap displacement even when this voltage is exact. Classify
+            // the inputs first so device order cannot affect the result.
+            vector<std::pair<int,int>> driven;
+            for (auto d : voltage) if (d->kind==Kind::E) {
+                auto [p,n,u,v]=d->pin;
+                if (d->value==0 || ideal.find(u+1)==ideal.find(v+1))
+                    driven.emplace_back(p+1,n+1);
+            }
+            for (auto [p,n] : driven) ideal.join(p,n);
             // A series ammeter leaves the variable part of every
             // voltage on its supernode tied to the same feed current.
             vector<bool> monitored(c.nodes+1), guarded(c.nodes+1);

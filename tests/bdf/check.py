@@ -39,6 +39,22 @@ def check(row, key, expected, budget):
         raise AssertionError(f"{key} got {actual:.17g}, expected {expected:.17g} ± {budget}")
 
 
+# E1 enforces b = 0.4 a. The alternating current of a forced
+# capacitor has no path back to either voltage or to the G output.
+# KCL gives y = b - 0.2 (a-b) regardless of the shunt capacitance.
+prescribed = """V1 a 0 sin(.8 1.5 20Meg)
+E1 b 0 a 0 .4
+G1 y 0 a b .2m
+R1 y b 1k
+C1 b 0 .5p
+.tran to=100n rtol=1e-5 atol=1e-8 maxsteps=5000 method=trap
+.measure out v(y) at=94n
+"""
+for stage in ("E1 b 0 a 0 .4", "E1 0 b 0 a .4"):
+    row = run(prescribed.replace("E1 b 0 a 0 .4", stage), method="trap")
+    check(row, "out", .28*(.8+1.5*math.sin(2*math.pi*20e6*94e-9)), 2e-6)
+
+
 # A source-referenced MOS1 drives a coupled winding and a charged diode bridge.
 def charged_bridge(method="auto", coupling=.99, snubber=False, reverse=False, rtol=1e-5, atol=1e-9,
                    modulation=0, pmos=False):
