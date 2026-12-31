@@ -15,6 +15,21 @@ out/mirch --profile tests/transient/ring.cir tran.method=bdf
 python3 tests/bdf/check.py out/mirch
 ```
 
+### Contact currents in passive RC
+
+A contact can carry current even when both endpoints round to the same
+voltage. In fixed RC networks with independent sources, BDF and trap use
+the low words of unlifted contact voltages in conduction, the KCL scale,
+the current defect and sampled readings. They interpolate a requested
+drop directly. Subtracting two absolute voltage columns in a saved trace
+cannot recover this detail. Ask for the difference directly, for example
+`v(tap,gate)` or `i(Rvia)`.
+
+The [parallel-contact test](check.py) compares the two branch currents
+with the odd-mode response of a capacitively coupled pair. It also checks
+KCL at every recorded sample and power on a reversed branch. See the
+[extracted networks](../../bench/spef/README.md) for an end-to-end replay.
+
 ### Scheduled samples
 
 When an untraced transient asks only for point samples, BDF and trap

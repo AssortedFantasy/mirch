@@ -217,6 +217,7 @@ COMPONENTS = {
     "step_budget": "bdf transient profile",
     "winding_kcl": "dc bdf transient magnetics switch",
     "step_curvature prescribed_bridge": "switch diode transient behavior",
+    "rc_contact": "bdf bdf_quality current dc spef",
     "bsim_stall contact_scale": "bdf bdf_quality transient model_library mi_device",
     "feed feed_internal feed_replay feed_sweep feed_tape": "feed bench/cell gradients/digital",
     "initial_tangent": "gradients/analog transient",

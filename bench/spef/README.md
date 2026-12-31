@@ -84,9 +84,13 @@ BDF is eligible after structural methods decline on passive RC with
 resistively isolated PULSE or PWL voltage drive, grounded voltage sources,
 positive shunts at both ends of every coupling capacitor and ordinary
 DC initialization. The last two files have no mutual capacitance.
-Forcing BDF on MockArray at `tran.rtol=1e-7 tran.atol=1e-10` gave
-`E_NEWTON` near 28.96 ps. The corresponding Element trial exceeded
-155 s. Both have 1 mΩ contacts. Both complete on the default path.
+On `264b6fe`, forcing BDF on MockArray at `tran.rtol=1e-7 tran.atol=1e-10`
+gave `E_NEWTON` near 28.96 ps. The corresponding Element trial exceeded
+155 s. Keeping both words of each node voltage for contact currents as
+well as capacitors took 734 and 695 steps respectively. Compared to
+the trapezoidal run above, the maximum difference on the same receiver
+sample was 0.006 fs. These are synthetic loads. Two integrators agreeing
+on a receiver says nothing about an unmeasured receiver on the same net.
 
 ## Independent prediction
 

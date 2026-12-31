@@ -1671,3 +1671,61 @@ for method in ("bdf", "trap"):
     check(run(knee, option, method=method), "supply", -1.06, 1e-10)
     quiet = knee.replace("Rfeed d 0 1\n", "")
     assert run(quiet, option, status="failed", method=method) == "E_STEP"
+
+# Each line sees 10 fF to ground and 2 * 5 fF of mutual capacitance
+# in the odd mode. The parallel contacts cannot both be lifted to MNA
+# currents. At 220 ps their drop is about 2.6 fV on a 1 V rail.
+contacts = """Va sa 0 pulse(0 1 10p 10p 10p 2n 5n)
+Vb sb 0 pulse(1 0 10p 10p 10p 2n 5n)
+Ra sa ta 500
+Rb sb tb 500
+Rca ta a 1.5m
+Rpa a ta 3m
+Rcb tb b 1.5m
+Rpb b tb 3m
+Ca a 0 10f
+Cb b 0 10f
+Cab a b 5f
+.tran to=250p rtol=1e-7 atol=1e-10 maxsteps=6000 method=bdf
+.measure con i(Rca) at=220p
+.measure par i(Rpa) at=220p
+.measure feed i(Ra) at=220p
+.measure drop v(a,ta) at=220p
+.measure loss p(Rpa) at=220p
+"""
+tau = 500.001 * 20e-15
+tail_current = 20e-15/10e-12 * -math.expm1(-10e-12/tau) * math.exp(-200e-12/tau)
+with tempfile.TemporaryDirectory() as directory:
+    trace = Path(directory) / "contact.csv"
+    names = ["con", "par", "feed", "drop", "loss"]
+    row = run(contacts, "--trace", trace, *(a for n in names for a in ("--trace-probe", n)))
+    check(row, "feed", tail_current, 3e-14)
+    series = row["results"]["feed"]["value"]
+    check(row, "con", 2*series/3, 1e-18)
+    check(row, "par", -series/3, 1e-18)
+    check(row, "drop", -series*1e-3, 1e-21)
+    check(row, "loss", series**2 * 1e-3/3, 1e-32)
+    with trace.open() as samples:
+        rows = csv.reader(samples)
+        next(rows)
+        for values in rows:
+            t, con, par, feed, drop, loss = map(float, values)
+            assert abs(feed-(con-par)) < 1e-17, values
+            assert math.isclose(drop, 3e-3*par, rel_tol=1e-13), values
+            assert math.isclose(loss, drop*par, rel_tol=1e-13), values
+    check(run(contacts, "tran.method=trap", method="trap"), "feed", tail_current, 6e-14)
+    check(run(contacts, "tran.atol=1e-12", "tran.rtol=1e-9"), "feed", tail_current, 1e-15)
+
+# Retain a nonzero DC bias drop smaller than half an ulp at both pins.
+leak = """V1 s 0 1
+Ra s tap 500
+Rvia tap a 10u
+Rleak a 0 300G
+C1 a 0 10f
+.tran to=10p method=bdf rtol=1e-7 atol=1e-10
+.measure first i(Rvia) at=0
+.measure last i(Rvia) at=10p
+"""
+row = run(leak)
+for key in ("first", "last"):
+    check(row, key, 1/(300e9+500+1e-5), 1e-16)

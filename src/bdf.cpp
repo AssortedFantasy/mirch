@@ -34,6 +34,7 @@
 #include "sine.hpp"
 #include "transient_feedback.hpp"
 #include "contact_scale.hpp"
+#include "rc_contact.hpp"
 #include "feedback_graph.hpp"
 #include "bias_hold.hpp"
 
@@ -666,10 +667,42 @@ struct Observations {
         }
     }
 
+    // A small contact drop must survive not only Newton, but the
+    // current defect, point measurements and dense trace interpolation.
+    // Interpolate the drop, never two separately rounded node voltages.
+    struct Drop {
+        size_t query;
+        int p,n;
+        double at(const Vec& x, const Vec& tail) const {
+            return (x[p]-x[n])+(tail[p]-tail[n]);
+        }
+    };
+    vector<Drop> drops;
+    bool rc = false;
+
+    bool wire(const Query& q) const {
+        return rc && q.device_current>=0 && RcContact::eligible(c.devices[q.device_current]);
+    }
+
+    void sample_drops(Meter& meter, const Vec& x, const Vec& tail,
+                      const std::deque<Point>& past, const Formula* f=nullptr, double u=1) const {
+        for (auto d : drops) {
+            double v=d.at(x,tail), y=v;
+            if (f) for (int j=0; j<f->k; ++j)
+                y+=f->weight(j,u)*(d.at(past[j].x,past[j].tail)-v);
+            meter.contact_drop(d.query,y);
+        }
+    }
+
     void schedule(const Meter& meter) {
         for (size_t i=0; i<c.queries.size(); ++i) {
             const auto& q=c.queries[i];
-            if (q.metric==Metric::Value && q.device_current<0 && q.at>0 && !meter.lifted(i))
+            if (wire(q)) {
+                const auto& d=c.devices[q.device_current];
+                drops.push_back({i,d.pin[0],d.pin[1]});
+            } else if (rc && !q.current && q.index>=0 && q.negative>=0 && !meter.lifted(i))
+                drops.push_back({i,q.index,q.negative});
+            if (q.metric==Metric::Value && (q.device_current<0 || wire(q)) && q.at>0 && !meter.lifted(i))
                 strobes.push_back({i});
         }
         // A projected terminal and a series ammeter see the same
@@ -689,20 +722,29 @@ struct Observations {
     // even on an exactly cubic branch. Keep the same grid for reductions
     // and traces, and the incoming value when a probe coincides with a jump.
     void points(const Formula& f, const std::deque<Point>& past, double end,
-                const Vec& x, const vector<MosState>& pins) {
+                const Vec& x, const Vec& tail, const vector<MosState>& pins) {
         while (next<strobes.size()) {
             auto& s=strobes[next];
             const auto& q=c.queries[s.query];
             if (q.at>end) break;
             double u=(q.at-past[0].t)/f.h;
-            auto at = [&](const Vec& state, const vector<MosState>& mos) {
-                return s.mos<0 ? read(state,q) : mos[s.mos].current(0);
+            auto at = [&](const Vec& state, const Vec& low, const vector<MosState>& mos) {
+                if (s.mos>=0) return mos[s.mos].current(0);
+                if (wire(q)) {
+                    const auto& d=c.devices[q.device_current];
+                    return Drop{s.query,d.pin[0],d.pin[1]}.at(state,low);
+                }
+                return read(state,q)+(rc && !q.current ? read(low,q) : 0);
             };
-            double y=at(x,pins);
+            double y=at(x,tail,pins);
             s.value=y;
             if (q.at<end) for (int i=0; i<f.k; ++i)
-                s.value+=f.weight(i,u)*(at(past[i].x,past[i].mos)-y);
-            if (s.mos<0) s.value+=c.offset(q.index,q.negative);
+                s.value+=f.weight(i,u)*(at(past[i].x,past[i].tail,past[i].mos)-y);
+            if (wire(q)) {
+                double v=s.value;
+                s.value=v/c.devices[q.device_current].value/q.current_copies;
+                if (q.power) s.value*=v+c.power_offset(q.device_current);
+            } else if (s.mos<0) s.value+=c.offset(q.index,q.negative);
             else s.value/=q.current_copies;
             if (!std::isfinite(s.value)) throw Error("E_TRACE","Nonfinite sample for "+q.name);
             ++next;
@@ -723,7 +765,7 @@ struct Observations {
         return out;
     }
 
-    vector<Port> values(double t, const Vec& x, const System& sys, const vector<MosState>& mos) const {
+    vector<Port> values(double t, const Vec& x, const Vec& tail, const System& sys, const vector<MosState>& mos) const {
         if (signals.empty()) return {};
         vector<Port> out;
         out.reserve(signals.size());
@@ -733,6 +775,10 @@ struct Observations {
                 // Control interpolation of conduction separately from
                 // potentially discontinuous charge rates.
                 out.push_back({mos[m.mos].point.f[0]/q.current_copies,0});
+            } else if (wire(q)) {
+                const auto& d=c.devices[q.device_current];
+                double v=Drop{m.query,d.pin[0],d.pin[1]}.at(x,tail);
+                out.push_back({v/d.value/q.current_copies,0});
             } else if (!m.sign && !m.capacitors.empty()) out.push_back({0,0});
             else if (!m.sign && q.power) {
                 auto current = q;
@@ -1050,6 +1096,7 @@ class BDF {
     NodalLinear linear;
     System sys, clipped;
     Vec tail, low;
+    vector<RcContact> contacts;
     bool refined_start = false;
     std::deque<Point> past;
     Vec trial_rate, accepted_rate;
@@ -1203,6 +1250,7 @@ class BDF {
         if (direct) direct->evaluate_direct(x,t,t,sys,&currents,true,balance.get(),true);
         else plan->evaluate(x,t,t,sys,&currents,balance.get(),predict ? &sys : nullptr);
         if (balance) balance->finish_nodes(sys.f);
+        for (auto& wire : contacts) wire.refine(x,tail,sys.f,currents);
         for (const auto& r : behavior_rates) {
             double rate = r.at(t,departing);
             sys.f[r.row] -= rate;
@@ -1437,7 +1485,7 @@ class BDF {
         throw Error("E_STEP",method_label()+" nonlinear jump did not converge at "+number(t)+" s.");
     }
 
-    double restart(double t, double& edge, Switches* switches) {
+    double restart(double t, double& edge, Switches* switches, Meter& meter) {
         bool switched = switches && switches->advance(t,edge);
         if (switched) {
             // The private R stamp is frozen within a step. Rebind both
@@ -1468,6 +1516,7 @@ class BDF {
             changed = true;
         }
         if (changed) {
+            observations.sample_drops(meter,x,tail,past);
             if (mos.empty()) jump(t,x);
             else pending_jump = true;
             evaluate(t,false,true);
@@ -2221,7 +2270,7 @@ class BDF {
         Vec departing=x, arriving;
         if (project_probe(end,span,&incoming) &&
             std::equal(x.begin(),x.begin()+c.nodes,departing.begin())) {
-            auto readings=observations.values(end,x,sys,{});
+            auto readings=observations.values(end,x,tail,sys,{});
             bool alternating;
             double smooth=observations.defect(f,past,readings,alternating);
             if (smooth<=1) {
@@ -2278,7 +2327,7 @@ class BDF {
         if (std::exchange(pending_jump,false)) jump(a.t,a.x);
     }
 
-    void interpolate(const Formula& f, double end, const vector<MosState>& values) {
+    void interpolate(const Formula& f, double end, const vector<MosState>& values, Meter& meter) {
         auto currents_at = [&](double u) {
             for (size_t m=0; m<values.size(); ++m) {
                 MosPoint::Pins value;
@@ -2299,9 +2348,11 @@ class BDF {
             last = t;
             interpolate_at(f,(t-past[0].t)/f.h);
             currents_at((t-past[0].t)/f.h);
+            observations.sample_drops(meter,x,tail,past,&f,(t-past[0].t)/f.h);
             sample(t,dense);
         }
         currents_at(1);
+        observations.sample_drops(meter,x,tail,past);
         sample(end,x);
     }
 
@@ -2510,7 +2561,12 @@ public:
                     mos.projected(*observations.transistors[i],points[i].point.f);
             }
         }
+        if (!switches && RcContact::network(c)) {
+            for (const auto& d : c.devices) if (RcContact::eligible(d)) contacts.emplace_back(d);
+            observations.rc=!contacts.empty();
+        }
         observations.schedule(meter);
+        observations.sample_drops(meter,x,tail,past);
         sample(0,x);
         double t=0, edge=boundary(t);
         const bool mos_converter = !trap && !switches && (!channels.empty() || compact) &&
@@ -2553,9 +2609,9 @@ public:
             for (const auto& d : c.devices) if (junction_diode(d) && junction_storage(d))
                 junction[d.physics_start]=true;
         }
-        double launch=restart(t,edge,switches);
+        double launch=restart(t,edge,switches,meter);
         auto initial_mos=observations.terminals(x,tail);
-        past.push_front({0,x,sys.q,tail,observations.values(0,x,sys,initial_mos),flow(),std::move(initial_mos)});
+        past.push_front({0,x,sys.q,tail,observations.values(0,x,tail,sys,initial_mos),flow(),std::move(initial_mos)});
         // Carry constant X and Q through the ordinary probe, clipping
         // and measurement paths. End the hold at the first changing
         // drive, even if the resulting perturbation is sub-tolerance.
@@ -2710,7 +2766,7 @@ public:
             }
             if (error<=1 && !holding && corners.prescribed_rate()) check_prescribed(end,*corners.prescribed_rate());
             auto pins=observations.terminals(x,tail);
-            auto readings=observations.values(end,x,sys,pins);
+            auto readings=observations.values(end,x,tail,sys,pins);
             bool alternating;
             double probe_error=observations.defect(f,past,readings,alternating,corners.prescribed_rate()!=nullptr);
             Vec arrival;
@@ -2741,7 +2797,7 @@ public:
             if (can_project && (instantaneous || probe_error>1) && error<=1 && f.trapezoid &&
                 project_probe(end,projection_span)) {
                 pins=observations.terminals(x,tail);
-                readings=observations.values(end,x,sys,pins);
+                readings=observations.values(end,x,tail,sys,pins);
                 probe_error=observations.defect(f,past,readings,alternating);
                 if (probe_error>1 && short_step)
                     arrival=reversal_limit(end,projection_span,f,probe_error);
@@ -2758,7 +2814,7 @@ public:
                     corners.project(end,arrival,sys,stats,&incoming);
                     x.swap(arrival);
                     evaluate(end);
-                    auto left=observations.values(end,x,sys,pins);
+                    auto left=observations.values(end,x,tail,sys,pins);
                     probe_error=observations.defect(f,past,left,alternating,true);
                     x.swap(arrival);
                     evaluate(end);
@@ -2951,9 +3007,12 @@ public:
                 // on the device probe as on a series ammeter.
                 for (size_t m=0; m<pins.size(); ++m) pins[m].rate=past[0].mos[m].rate;
             }
-            observations.points(f,past,end,x,pins);
-            if (meter.needs_interior(end)) interpolate(f,end,pins);
-            else sample(end,x);
+            observations.points(f,past,end,x,tail,pins);
+            if (meter.needs_interior(end)) interpolate(f,end,pins,meter);
+            else {
+                observations.sample_drops(meter,x,tail,past);
+                sample(end,x);
+            }
             if (!arrival.empty()) {
                 x.swap(arrival);
                 for (size_t m=0; m<pins.size(); ++m) {
@@ -2962,6 +3021,7 @@ public:
                     for (int k=0; k<4; ++k) right[k]=pins[m].current(k);
                     mos.projected(*observations.transistors[m],right);
                 }
+                observations.sample_drops(meter,x,tail,past);
                 jump(end,x);
             }
             stats.bdf_peak_order=std::max(stats.bdf_peak_order,f.k);
@@ -2984,12 +3044,12 @@ public:
             if (t==edge && t<c.opt.stop) {
                 edge=boundary(t);
                 holding=holding && bias_hold(c,stats,sys,currents,nullptr,t);
-                double start=restart(t,edge,switches);
+                double start=restart(t,edge,switches,meter);
                 h=std::max(h,resume);
                 resume=start<std::nextafter(t,edge)-t ? h : 0;
                 h=holding ? maxstep : std::min(h,start);
                 pins=observations.terminals(x,tail);
-                readings=observations.values(t,x,sys,pins);
+                readings=observations.values(t,x,tail,sys,pins);
             }
             // The Vgs slope can change even with continuous charge.
             // Start a fresh stencil at a located knee so dense output

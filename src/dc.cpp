@@ -6,6 +6,7 @@
 #include "vswitch.hpp"
 #include "analysis.hpp"
 #include "level1_bias.hpp"
+#include "rc_contact.hpp"
 #include "stack_charge.hpp"
 #include "stamp.hpp"
 #include "magnetics.hpp"
@@ -2386,7 +2387,7 @@ Vec transient_bias(const Circuit& c, Stats& stats, Vec* channel_tail) {
     Vec x = solve(c,stats,false,nullptr,&wide,nullptr,false,nullptr,!c.prebias);
     if (wide.v.empty()) return x;
     // Re-evaluate the actual transient state at t=0. Only BDF and
-    // trap can retain a second word for Level 1 channel conduction.
+    // trap retain a second word for Level 1 channels and RC contacts.
     // First try the ordinary projection. If it fails, repeat every
     // row test, with the same limits and no charge allowance.
     System s;
@@ -2400,12 +2401,15 @@ Vec transient_bias(const Circuit& c, Stats& stats, Vec* channel_tail) {
         return {-1,0};
     };
     auto [i,limit] = failed_row();
-    if (channel_tail && i>=0) {
+    bool rc=channel_tail && RcContact::network(c);
+    if (channel_tail && (i>=0 || rc)) {
         channel_tail->assign(c.size(),0.);
         for (int j=0; j<c.nodes; ++j) (*channel_tail)[j] = double(wide.v[j]-x[j]);
         for (const auto& d : c.devices)
             if ((d.kind==Kind::NMOS || d.kind==Kind::PMOS) && d.model.level==1 && !d.physics)
                 refine_channel(d,x,*channel_tail,s.f,currents);
+        if (rc) for (const auto& d : c.devices)
+            if (RcContact::eligible(d)) RcContact(d).refine(x,*channel_tail,s.f,currents);
         std::tie(i,limit) = failed_row();
     }
     if (i>=0) {

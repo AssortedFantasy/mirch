@@ -533,7 +533,9 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
     for (auto& group : strobes) {
         if (group.next == group.queries.size()) continue;
         const auto& probe = circuit.queries[group.queries[group.next]];
-        const double y = read_probe(circuit,probe,x,t);
+        const auto& drop=arrivals[group.queries[group.next]].drop;
+        const double y = drop ? *drop+circuit.offset(probe.index,probe.negative)
+                              : read_probe(circuit,probe,x,t);
         // Consume samples at t on arrival, including the initial point.
         // A jump at the same t sets the left endpoint for the next step.
         while (group.next < group.queries.size()) {
@@ -603,10 +605,19 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
         PowerCurve* power = nullptr;
         if (q.power && circuit.opt.analysis == Analysis::Tran) {
             power = &powers[watts++];
-            power->left = std::exchange(power->right,power_point(circuit,q,x,t,nullptr,capacitors.get(),mos));
+            PowerPoint point;
+            if (auto drop=arrivals[j].drop) {
+                point.v[0]=*drop+circuit.power_offset(q.device_current);
+                point.i[0]=*drop/circuit.devices[q.device_current].value/q.current_copies;
+            } else point=power_point(circuit,q,x,t,nullptr,capacitors.get(),mos);
+            power->left = std::exchange(power->right,point);
             if (time < 0) power->left = power->right;
             y = power->right.watts();
             if (!std::isfinite(y)) throw Error("E_TRACE", "Nonfinite power sample for " + q.name);
+        } else if (auto drop=arrivals[j].drop) {
+            y=q.current ? *drop/circuit.devices[q.device_current].value/q.current_copies
+                        : *drop+circuit.offset(q.index,q.negative);
+            if (!std::isfinite(y)) throw Error("E_TRACE", "Nonfinite sample for " + q.name);
         } else if (auto contact = arrivals[j].contact) {
             y = arrivals[j].sign * contact->value * x[contact->branch] + circuit.offset(q.index,q.negative);
             if (!std::isfinite(y)) throw Error("E_TRACE", "Nonfinite sample for " + q.name);

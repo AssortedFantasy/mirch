@@ -3,6 +3,8 @@
 #include "circuit.hpp"
 #include "result.hpp"
 
+#include <optional>
+
 namespace mirch {
 
 // Voltage probes bound to a lifted resistance read its solved current.
@@ -68,6 +70,7 @@ class Meter {
         double stage_mean = 0;
         // Direct contact drop recovered as signed R times the solved current.
         const Device* contact = nullptr;
+        std::optional<double> drop;
         double sign = 0;
     };
     vector<Arrival> arrivals;
@@ -98,6 +101,8 @@ public:
     ~Meter();
     // Lifted voltage probes read the resistor current, not two node voltages.
     bool lifted(size_t query) const { return arrivals[query].contact != nullptr; }
+    // BDF supplies the two-word difference before each accepted sample.
+    void contact_drop(size_t query, double value) { arrivals[query].drop=value; }
     void observe(const MosSamples& samples) { mos = &samples; }
     // Optional stage means replace trapezoids for complete branch-current integrals.
     // When the meter is the sole consumer, intermediate samples of
