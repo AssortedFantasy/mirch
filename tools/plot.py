@@ -67,11 +67,15 @@ def replies(rows, axis, notes):
         if axis or ("sweep" not in row and settings):
             if not settings:
                 raise ValueError("--axis requires .step cases with scalar measurements")
-            name = axis or next(iter(settings))
-            if name not in settings:
-                raise ValueError(f"missing .step axis {name}")
-            value = number(settings.pop(name))
-            label = legend(settings)
+            # SPICE step variables are case insensitive. Signal names are not.
+            coordinates = {key.lower(): value for key, value in settings.items()}
+            if len(coordinates) != len(settings):
+                raise ValueError(f"duplicate .step axis in case {case}")
+            name = axis.lower() if axis else next(iter(coordinates))
+            if name not in coordinates:
+                raise ValueError(f"missing .step axis {axis}")
+            value = number(coordinates.pop(name))
+            label = legend(coordinates)
             # Preserve repeated designs as separate curves. A repeated
             # coordinate must never hide a different answer in a cursor.
             repeated[name, label, value] += 1
@@ -89,7 +93,10 @@ def replies(rows, axis, notes):
         if "sweep" not in row:
             raise ValueError("no sweep or wave_s_v. Use --trace for transients or pss --wave --json")
         sweep = row["sweep"]
-        xaxis = (sweep["source"], sweep["unit"], sweep.get("scale") in ("dec", "oct"))
+        scale = sweep.get("scale", "lin")  # DC sweeps omit the scale.
+        if scale not in ("lin", "dec", "oct"):
+            raise ValueError(f"unknown sweep scale {scale!r} in case {case}")
+        xaxis = (sweep["source"], sweep["unit"], scale != "lin")
         outer = sweep.get("outer")
         pts = sweep["points"]
         count = sweep["count"] * (outer["count"] if outer else 1)
@@ -113,7 +120,10 @@ def replies(rows, axis, notes):
 
 def read(path, axis, notes, only):
     with path.open("rb") as stream:
-        is_json = stream.read(512).removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"{")
+        head = stream.read(4096).removeprefix(b"\xef\xbb\xbf")
+        while head.isspace():
+            head = stream.read(4096)
+        is_json = head.lstrip().startswith(b"{")
     if is_json:
         with path.open(encoding="utf-8-sig") as stream:
             yield from replies(stream, axis, notes)
@@ -183,12 +193,10 @@ def payload(args):
     axis = None
     for path in args.files:
         start = len(groups)
+        missing = set(args.only)
         for xaxis, tag, x, signals in read(path, args.axis, notes, args.only):
             if not x:
                 raise ValueError(f"no samples in {path}")
-            if axis and xaxis[:2] != axis[:2]:
-                raise ValueError(f"different horizontal axes {axis[0]} and {xaxis[0]}")
-            axis = axis or xaxis
             if x[-1] < x[0]:
                 x.reverse()
                 for _, _, y in signals:
@@ -197,7 +205,6 @@ def payload(args):
                 raise ValueError(f"nonmonotone {xaxis[0]} in {path}")
             if len(args.files) > 1:
                 tag = f"{path.name}  {tag}".strip()
-            missing = set(args.only)
             traces = []
             for name, unit, y in signals:
                 if args.only and name not in args.only:
@@ -207,15 +214,20 @@ def payload(args):
                 if gaps:
                     notes.append(f"{tag} {name} has {gaps} missing samples")
                 traces.append(dict(name=name, unit=unit, y=encode(y)))
-            if missing:
-                raise ValueError(f"{path} {tag} missing signals " + ", ".join(sorted(missing)))
             if traces:
+                if axis and xaxis[:2] != axis[:2]:
+                    raise ValueError(f"different horizontal axes {axis[0]} and {xaxis[0]}")
+                if axis and xaxis[2] != axis[2]:
+                    raise ValueError(f"cannot mix linear and logarithmic scales on {xaxis[0]}")
+                axis = xaxis
                 extra = {}
                 if args.eye:
                     if xaxis[:2] != ("time", "s"):
                         raise ValueError("--eye requires a time trace")
                     extra = windows(x, args, notes, path.name)
                 groups.append(dict(tag=tag, x=encode(x), traces=traces, **extra))
+        if missing:
+            raise ValueError(f"{path} missing signals " + ", ".join(sorted(missing)))
         if start == len(groups):
             raise ValueError(f"{path} has no plottable data")
     return dict(title=args.title or args.files[0].name, axis=axis, groups=groups, notes=notes, eye=args.eye)
@@ -228,8 +240,8 @@ def main():
                      help="Mirch trace (CSV, .raw, .npy), AC/DC sweep JSON, pss --wave JSON or .step JSONL")
     cli.add_argument("-o", "--output", type=Path, help="new file (default FILE.html)")
     cli.add_argument("--only", action="append", default=[], metavar="NAME",
-                     help="include one signal by name, repeatable")
-    cli.add_argument("--axis", help="plot scalar .step measurements against this step variable")
+                     help="include a signal by name, required somewhere in each file (repeatable)")
+    cli.add_argument("--axis", help="plot scalar .step measurements against this step variable (case insensitive)")
     cli.add_argument("--title", help="label the plot")
     cli.add_argument("--eye", type=seconds, metavar="PERIOD",
                      help="overlay two unit intervals per window, e.g. --eye 250ps")

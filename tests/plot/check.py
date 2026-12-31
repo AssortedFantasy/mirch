@@ -98,6 +98,41 @@ with tempfile.TemporaryDirectory(prefix="mirch plot ") as tmp:
         assert abs(deg+math.degrees(math.atan(w))) < 1e-10
     assert "different horizontal" in run("plot", ac, trace, "-o", folder/"mixed", code=2)
 
+    # Select across sweeps in a single file. A linear group only conflicts
+    # with the log axis if the user actually selected a curve from it.
+    def divider(scale, name, voltage):
+        return run("run", "-", "--json", stdin=f"""V1 in 0 ac {voltage}
+R1 in out 1k
+R2 out 0 1k
+.ac {scale}
+.measure {name} vm(out)
+.end
+""")
+
+    linear = folder/"linear.json"
+    linear.write_text(divider("lin 2 1 10", "other", 3))
+    decade = folder/"decade.json"
+    decade.write_text(divider("dec 1 1 10", "low", 1))
+    for first, second in [(linear, decade), (decade, linear)]:
+        assert "linear and logarithmic" in run("plot", first, second, code=2)
+    sweeps = folder/"sweeps.jsonl"
+    sweeps.write_text("\ufeff" + " \t\n"*4096 + linear.read_text() + decade.read_text()
+                      + divider("oct 1 1 2", "high", 2))
+    assert "linear and logarithmic" in run("plot", sweeps, code=2)
+    selected = ("--only", "low", "--only", "high")
+    report = plot(sweeps, *selected)
+    assert report["axis"] == ["frequency", "Hz", True]
+    low, high = report["groups"]
+    for group, name, end, volts in [(low, "low", 10, .5), (high, "high", 2, 1)]:
+        trace_data, = group["traces"]
+        assert unpack(group["x"]) == [1, end] and trace_data["name"] == name
+        assert unpack(trace_data["y"]) == [volts, volts]
+    assert "missing signals high" in run("plot", sweeps, decade, *selected, code=2)
+    unknown = json.loads(linear.read_text())
+    unknown["sweep"]["scale"] = "invalid"
+    linear.write_text(json.dumps(unknown))
+    assert "unknown sweep scale" in run("plot", linear, code=2)
+
     dc = folder/"sweep.json"
     dc.write_text(run("run", "-", "--json", stdin="""V1 in 0 dc 0
 V2 ref 0 dc 0
@@ -118,6 +153,14 @@ R1 in ref 10k
     family.write_text(run("step", ROOT/"tests/step/divider.cir", "--json"))
     series = plot(family, "--axis", "temp")["groups"]
     assert len(series) == 2 and unpack(series[1]["x"]) == [-25, 25, 75]
+    loads = plot(family, "--axis", "Rload", "-o", folder/"load.html")
+    assert loads["axis"] == ["rload", "", False]
+    assert unpack(loads["groups"][1]["x"]) == [1000, 10000]
+    assert "missing .step axis" in run("plot", family, "--axis", "typo", code=2)
+    duplicate = json.loads(family.read_text().splitlines()[0])
+    duplicate["step"]["RLoad"] = 2000
+    family.write_text(json.dumps(duplicate))
+    assert "duplicate .step axis" in run("plot", family, "--axis", "rload", code=2)
     orbit = folder/"cycle.json"
     orbit.write_text(run("pss", ROOT/"examples/pss/pwm.cir", "--period", "2u",
                          "--probe", "out", "--wave", "--json"))

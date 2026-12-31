@@ -27,8 +27,9 @@ is sensitive. Both commands expect a new output path.
 - For large runs, restrict the data at the source with
   [`--trace-probe` or `--trace-window`](native.md#transient-steps-and-initial-state).
   Use `--only 'v(out)'` to select a named signal from a saved file.
-  Repeat `--only` to select more signals. Omit a trailing unit like
-  `[V]` when naming a measurement.
+  Repeat `--only` to select more signals. Each name must appear in each
+  file, but different cases in a file can supply different signals.
+  Omit a trailing unit like `[V]` when naming a measurement.
 
 ## Find a short voltage dip
 
@@ -82,7 +83,10 @@ A [DC sweep](native.md) works the same way. Mirch draws a separate curve
 for each outer drive in a two-source sweep. If a [step study](step.md)
 asks only for scalars, the first step variable is the default horizontal
 axis. Use `--axis` to choose another or to see scalar measurements from a
-swept analysis. Step coordinates are the raw numbers from the JSON report.
+swept analysis. Step names are case insensitive. Step coordinates are
+the raw numbers from the JSON report. Overlaid curves must share a
+horizontal axis and scale. Decade and octave sweeps can share a
+logarithmic axis. Plot linear sweeps separately.
 
 ```sh
 out/mirch step tests/step/divider.cir --json > divider.jsonl
