@@ -219,19 +219,28 @@ void invalidation(int n) {
     Stats stats;
     Vec x(n),rhs(n);
     System s;
-    s.df = {{0,0,1},{0,1,-1},{1,1,1e-22}};
+    constexpr double wire_g = 0x1p200, shunt = 0x1p100;
+    s.df = {{0,0,wire_g},{0,1,-wire_g},{1,1,shunt}};
     for (int i=2; i<n; ++i) s.df.push_back({i,i,1});
     auto solve = [&]{ linear.solve(c,s,0,rhs,stats,x,0); };
     auto repeat = [&]{ linear.resolve(rhs,stats); };
-    rhs[0] = 1;
-    rhs[1] = 1e-22;
+    rhs[0] = wire_g;
+    rhs[1] = shunt;
     solve();
     close(rhs[0],2);
     close(rhs[1],1);
-    // The transformed equations permit rounding x1 to zero when
-    // restoring it as 1-1. Its own original row forbids that error.
-    rhs[0] = 1;
-    rhs[1] = 1e-42;
+    // Restoring x1 as 1-1 initially rounds it to zero. Refinement in
+    // the original row must recover even a sub-ulp relative voltage.
+    rhs[0] = wire_g;
+    rhs[1] = shunt*0x1p-70;
+    repeat();
+    close(rhs[0],1);
+    close(rhs[1]*0x1p70,1);
+    // This time x1 must equal 2^-1080, below the first binary64
+    // subnormal. The shunt current still exceeds the tiny-row cutoff.
+    // Reject the unrecoverable row and invalidate the saved factors.
+    rhs[0] = wire_g;
+    rhs[1] = 0x1p-980;
     fails("E_BACKWARD",rhs,repeat);
     fails("E_LINEAR",rhs,repeat);
     fails("E_BACKWARD",rhs,solve);
@@ -240,9 +249,9 @@ void invalidation(int n) {
     fails("E_SINGULAR",rhs,solve);
     fails("E_LINEAR",rhs,repeat);
     // Same stamp count, different untrusted coordinates.
-    s.df[2] = {1,0,1e-22};
-    rhs[0] = 1;
-    rhs[1] = 3e-22;
+    s.df[2] = {1,0,shunt};
+    rhs[0] = wire_g;
+    rhs[1] = 3*shunt;
     solve();
     close(rhs[0],3);
     close(rhs[1],2);
