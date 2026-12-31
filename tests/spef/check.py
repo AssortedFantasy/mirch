@@ -276,3 +276,14 @@ assert "p2=Xoverride.D0(sink)" in parse(source.replace("top/rx", "top.Xrx")).ext
     bindings=override).deck
 case = source.replace("*3:D1", "Top/rx:D1")
 rejects("distinct instances", lambda: parse(case).extract().stitch())
+
+# An extracted net with a single terminal may vanish in one RC column.
+lone = source+"""*D_NET z 0:1:2
+*CONN
+*I top/rx:Z O
+*CAP
+1 top/rx:Z 0:1:2
+*END
+"""
+rejects("top/rx:Z' has no RC element", lambda: parse(lone, corner="min").extract().stitch())
+assert "Xtop.Xrx.Z" in parse(lone, corner="typ").extract().stitch().deck

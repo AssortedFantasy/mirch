@@ -116,6 +116,15 @@ def stitch(network, name, instance, bindings):
     rows = []
     nodes = {node: f"{instance}.{short}" for node, short in network.nodes.items()}
     assigned, nets, targets = [], set(), set()
+    lone = {pins[0].name for pins in network._by_net.values() if len(pins) == 1}
+    if lone:
+        for element in network.components:
+            lone.discard(element.a)
+            lone.discard(element.b)
+        for pin in network.pins:
+            if pin.name in lone:
+                raise SpefError(f"line {pin.line}: {pin.name!r} has no RC element at this corner, "
+                                "omit that net from the stitch selection")
     for net, pins in network._by_net.items():
         ports = [p for p in pins if p.kind == "P"]
         if len(ports) > 1 or len(ports) == len(pins):
