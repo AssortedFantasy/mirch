@@ -168,14 +168,20 @@ struct NodalLinear::Transform {
     vector<int> cuts;
     Vec balance;
 
-    void drive(const Vec& rhs, const vector<int>& root, const Vec* endpoint = nullptr) {
-        solution = rhs;
+    // Flying groups sum KCL as well as changing voltage coordinates.
+    // Ordinary contact groups change only the columns.
+    void sum_cuts(Vec& rhs, const vector<int>& root) const {
         if (cuts.empty()) return;
         for (int i = 0; i < int(root.size()); ++i)
-            if (root[i] != i) solution[root[i]] += rhs[i];
+            if (root[i] != i) rhs[root[i]] += rhs[i];
+    }
+
+    void drive(const Vec& rhs, const vector<int>& root, const Vec* endpoint = nullptr) {
+        solution = rhs;
+        sum_cuts(solution,root);
         // Only the linear SDIRK shortcut knows the second drive here.
         // Preserve its static sum before adding opposing C*dV currents.
-        if (!endpoint) return;
+        if (!endpoint || cuts.empty()) return;
         balance.resize(root.size());
         for (int r : cuts) balance[r] = -(*endpoint)[r];
         for (int i = 0; i < int(root.size()); ++i)
@@ -354,15 +360,14 @@ struct NodalLinear::Transform {
         };
         expand(solution);
         // A quiet winding's voltage can be the difference of nearly
-        // opposite updates. Refine unresolved rows in the flying basis
+        // opposite updates. Refine unresolved rows in the selected basis
         // once, add in terminal coordinates, then require every original
         // row to pass. Feeding back already balanced C/h terms can swamp
         // a correction many orders below the common voltage.
         Vec correction;
-        verify(rhs,stats,cuts.empty() ? nullptr : &correction);
+        verify(rhs,stats,&correction);
         if (!correction.empty()) {
-            for (size_t i=0; i<root.size(); ++i)
-                if (root[i] != int(i)) correction[root[i]] += correction[i];
+            sum_cuts(correction,root);
             factor.resolve(correction,stats);
             expand(correction);
             for (size_t i=0; i<solution.size(); ++i) solution[i] += correction[i];

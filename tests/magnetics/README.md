@@ -295,3 +295,19 @@ with one return and 0.252597203 V with two. At `afbe1b5` the single
 return case failed with `E_SINGULAR`. Run `python3 tools/test.py magnetics`
 to check both voltages within 4 µV across BDF, trap and SDIRK2, preserve
 the resistor current and reject the floating case.
+
+### Series resistance inside a floating secondary
+
+A diode bridge sees the voltage across two series windings and their
+contact. A small winding update can lose significant digits when
+restoring terminal voltages from differences. At `d643c49`, Zepto Z1-05
+failed the original row check even with a 100 Ω contact. Apply one
+correction to the failing rows only, using the existing factors. Sum
+KCL for the correction only if it was summed for the factorization.
+Recheck every original row at the same 10⁻¹⁰ limit.
+
+Run `python3 tools/test.py magnetics`. In `split_secondary` the series
+currents at 1 µs were −0.840883 A for 2 mΩ and −0.0923304 A for 100 Ω.
+Subtract the contact volt-seconds from the total and compare with
+2 × 100 µH × (0.99 Ip + 1.9801 Is). Both discrepancies were below
+1 pWb. This tests flux and the contact drop in the ideal winding model.

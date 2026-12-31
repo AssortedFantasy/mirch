@@ -822,3 +822,44 @@ Dg ref g cap
 
 
 secondary_return()
+
+
+def split_secondary():
+    # The two series winding currents coincide. Subtract the integral
+    # of the contact drop from the outer-terminal volt-seconds to get
+    # the sum of the winding fluxes from a zero-current start.
+    deck = """Vdrive in 0 sin(0 10 100k)
+Rp in p 1
+Lp p 0 100u
+Ls1 a x 100u
+Rmid x z 2m
+Ls2 z b 100u
+K1 Lp Ls1 .99
+K2 Lp Ls2 .99
+K3 Ls1 Ls2 .9801
+.model rect d is=1e-14 rs=.1 n=1 cjo=10p
+D1 a bus rect
+D2 b bus rect
+D3 0 a rect
+D4 0 b rect
+Cbus bus 0 1u
+Rbus bus 0 100
+.tran to=1u rtol=1e-6 atol=1e-9
+.measure ip i(Lp) at=1u
+.measure i1 i(Ls1) at=1u
+.measure i2 i(Ls2) at=1u
+.measure drop v(x,z) at=1u
+.measure outer v(a,b) integral
+.measure contact v(x,z) integral
+"""
+    for r in (.002, 100):
+        data = run(deck, f"Rmid.r={r}")
+        y = {k: v["value"] for k, v in data["results"].items()}
+        assert y["i1"] < -.05, y
+        expect(data, i2=y["i1"], drop=r*y["i1"])
+        phi = 2e-4*(.99*y["ip"] + 1.9801*y["i1"])
+        assert abs(y["outer"]-y["contact"]-phi) < 5e-12, y
+        assert data["stats"]["worst_backward_error"] <= 1e-10, data
+
+
+split_secondary()
