@@ -381,8 +381,17 @@ bool exact_rc(const Circuit& c, Results& results, Stats& stats) {
             difference.start = difference.dc = difference.scale = 0;
             difference.terms.clear();
             const Real ref = p.anchor == n.anchor ? p.anchor : 0;
-            difference.add(p.start(ref), p.dc(ref), p.tau, scale(p));
-            difference.add(-n.start(ref), -n.dc(ref), n.tau, scale(n));
+            // Superpose the rail response and its KCL correction. A drop
+            // nearly cancelling the rail mismatch can disappear if we add
+            // it to either absolute voltage before compensated summation.
+            auto leg = [&](const Node& x, Real sign) {
+                const Real rail = sign*(x.anchor-ref);
+                difference.add(x.tau ? sign*(x.ic-ref) : rail,rail,x.tau,scale(x));
+                if (x.drive)
+                    difference.add(x.tau ? 0 : sign*x.drive,sign*x.drive,x.tau,0);
+            };
+            leg(p,1);
+            leg(n,-1);
             difference.combine();
             if (!difference.measure(q, c.opt.stop, output[i])) return false;
         }

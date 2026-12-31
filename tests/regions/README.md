@@ -36,6 +36,9 @@ At `d643c49`, subtracting two rounded areas near 5,000 V·s gave
 `joint(exact-rc)` forms the differential signal before sampling or
 integration. The check also applies a 1 pA load to one of two matched
 1 kΩ filters, resolving the resulting 1 nV drop on equal rails.
+On unequal rails a 976.5615 nA load cancels all but 1 nV of the
+mismatch. The joint solver keeps the load response separate from
+the rail until the differential sum, preserving that residual.
 
 For an independent pair of terminals the [observer](../../src/regions_trace.cpp)
 first checks the components touching each terminal. An ideal grounded

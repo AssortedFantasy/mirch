@@ -114,6 +114,17 @@ near(row, "area", 1e-18*(5+expm1(-5)), 1e-32)
 near(row, "sub", -1e-18*(3-exp(-1)+exp(-4)), 1e-32)
 
 
+# The higher rail now has a load cancelling all but 1 nV of its
+# mismatch. Form the residual before adding it to the absolute rail.
+balanced = b.replace("ic=1000000000000.001", "ic=1e12") + "I2 n2 0 9.765615e-7\n"
+for deck in (a+balanced, balanced+a):
+    row = run(deck+diff_rc)
+    near(row, "point", 1e-9*expm1(-2), 2e-19)
+    near(row, "area", -1e-18*(5+expm1(-5)), 1e-27)
+    static = run(deck.replace(" ic=1e12", "")+diff_rc.replace("init=given", ""))
+    near(static, "point", -1e-9, 2e-19)
+
+
 # The pulse has a billionth arrival, even with an external comparator.
 # Changing the orientation flips edge direction and exchanges extrema.
 for pair in (reference+pulse, pulse+reference):
