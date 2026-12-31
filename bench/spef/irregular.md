@@ -190,3 +190,14 @@ checked projection. The two subdivided random sweeps above covered
 voltage difference was 0.066 pV. The [loaded-tap check](../../tests/extracted/forest.py)
 in the default suite puts a current, a voltage probe and a capacitor
 at different points along a 1,000-resistor route.
+
+For a single uniform line, the zero transverse mode of the coupled
+array suffices. With no lateral capacitor, only the fixed-open axial
+sines remain. The same run of `refine.py 262144 --width-ps .01` now
+took 4.47 s end to end (1.39 s from launching Mirch), compared with
+14.48 s through the general projection on the same Linux x86-64 host.
+The two voltage predictions agreed to the last printed digit with
+the axial sum. The independently calculated charge-delay area differed
+by 8.3e−25 V s. This comparison shares the mode formula. To exercise
+different mathematics, [split one resistance](../../tests/extracted/forest.py)
+and retain the now irregular chain on the projection path.

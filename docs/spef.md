@@ -326,6 +326,11 @@ a coupling back into another wire. Asking for an internal voltage
 [retains the path to that probe](../bench/spef/README.md#isolate-work-behind-an-ideal-driver).
 Mirch checks every DC return before applying this rule.
 
+- `ladder-pwl` uses the fixed-open sine modes of a uniform single
+  wire. It needs equal series resistances and equal grounded capacitors
+  at all of the taps. There is a separate `ladder-periodic` path for
+  long pulse trains and `ladder-grid` for a discharged wire driven
+  by a constant voltage.
 - `rc-forest` diagonalizes up to 48 nodes per measured component.
   Automatic selection requires an unobserved region on these small
   trees, except for settling queries and capacitors tied directly to

@@ -144,6 +144,7 @@ string reason(const string& m) {
         return "Rational projection checked against the original passive RC network.";
     if (m=="rc-mesh") return "Continuous RC modes of the observed resistor meshes and their coupling.";
     if (m=="rc-forest") return "Continuous RC modes on the observed trees behind independent drives.";
+    if (m.starts_with("ladder-")) return "Continuous RC modes on a uniform line with an open end.";
     if (m=="coupled-grid" || m=="coupled-edit") return "Continuous RC modes on a coupled array with structured ports.";
     if (m=="projected-rc") return "Reduced passive RC dynamics checked against the original equations.";
     if (m=="line-matched")

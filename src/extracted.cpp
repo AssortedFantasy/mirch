@@ -119,9 +119,14 @@ struct Grid {
         };
         if (!uniform(wires,resistance)) return false;
         if (delta) new_resistance=wires.extra.value;
-        if (!uniform(loads,shunt) || !uniform(links,coupling)) return false;
+        if (!uniform(loads,shunt)) return false;
         m = int(lanes.size());
-        if (m < 2 || m > 4096) return false;
+        if (!m || m>4096) return false;
+        // One lane has just the common transverse mode. No lateral
+        // capacitance is needed. Keep nonuniform paths on the graph solver.
+        if (m==1) {
+            if (delta || links.common.count) return false;
+        } else if (!uniform(links,coupling)) return false;
         int start[2]={none,none};
         for (int j=0; j<m; ++j) {
             auto [prev,p] = lanes[j];
@@ -131,7 +136,7 @@ struct Grid {
                 auto& x = nodes[p];
                 if (x.lane != none || !x.wire.has(prev)) return false;
                 if (!x.shunt) {
-                    if (delta) return false;
+                    if (m==1 || delta) return false;
                     changed=p;
                     delta=-shunt;
                 }
@@ -397,7 +402,7 @@ bool segmented(const Circuit& c, Grid& g, const Groups& groups,
             ++p;
         }
         results=std::move(output);
-        stats.method="coupled-periodic";
+        stats.method=g.m==1 ? "ladder-periodic":"coupled-periodic";
         return true;
     };
     if (long_run()) return true;
@@ -446,7 +451,7 @@ bool segmented(const Circuit& c, Grid& g, const Groups& groups,
         }
     }
     if (!timeline.finish(results)) return false;
-    stats.method=g.delta ? "coupled-edit-pwl":"coupled-pwl";
+    stats.method=g.m==1 ? "ladder-pwl" : g.delta ? "coupled-edit-pwl":"coupled-pwl";
     return true;
 }
 
@@ -456,6 +461,7 @@ bool grid(const Circuit& c, Results& results, Stats& stats) {
     Groups probes;
     for (size_t j=0; j<c.queries.size(); ++j)
         probes[{c.queries[j].index,c.queries[j].negative}].push_back(j);
+    if (g.m==1 && probes.size()*size_t(g.n)>16000000) return false;
     Results answer(c.queries.size());
     vector<Spectrum> out(probes.size());
     vector<const Query*> queries;
@@ -472,7 +478,7 @@ bool grid(const Circuit& c, Results& results, Stats& stats) {
         ++p;
     }
     results = std::move(answer);
-    stats.method = g.delta ? "coupled-edit" : "coupled-grid";
+    stats.method = g.m==1 ? "ladder-grid" : g.delta ? "coupled-edit" : "coupled-grid";
     return true;
 }
 } // namespace

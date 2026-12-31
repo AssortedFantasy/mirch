@@ -208,6 +208,11 @@ Cx x 0 1f
         line += [f"R{j} s{j-1} s{j} 100", f"C{j} s{j} 0 10f"]
     line += [".tran to=45n", f".measure end v(s{n}) at=40n",
              f".measure start v(s{n}) at=0", f".measure mid v(s{n}) at=25n"]
+    exact = solve("\n".join(line)+"\n", "--extract")
+    assert exact["stats"]["method"] == "ladder-pwl", exact
+    # Preserve the same network but split the first resistor to
+    # force the general projection to recover the same answer.
+    line[1] = "R1 s0 contact 99\nRcontact contact s1 1"
     row = solve("\n".join(line)+"\n", "--extract")
     assert row["stats"]["method"] == "rc-krylov", row["stats"]
     check(row["results"], "start", "V", 0., 1e-12)
@@ -226,6 +231,7 @@ Cx x 0 1f
             factor = 2*math.sin(n*angle)/((2*n+1)*math.tan(angle/2))
             terms.append(factor*math.exp(-rate*(t-1.01))*(-math.expm1(-rate*.01))/(rate*.01))
         check(row["results"], name, "V", 1-math.fsum(terms), 2e-10)
+        check(exact["results"], name, "V", 1-math.fsum(terms), 2e-10)
 
     # A prescribed far plate injects C*dV/dt. The taps make C
     # singular without changing the analytic one-pole response. Include
