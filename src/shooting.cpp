@@ -254,14 +254,25 @@ Vec trajectory(const Circuit& c, Orbit& o, bool check_departure, size_t previous
     // less than one average interval even at the full step budget.
     const double budget_interval = o.period / c.opt.maxsteps;
     const auto rejected = o.stats.rejected;
-    // The tangent differentiates the accepted grid. Near a driven
-    // solution, changing the final interval can move an algebraic
-    // current more than the Newton step. Propose these times again
-    // when the quadratic remainder is on the scale of the tolerance.
+    // Changing the final interval can move an algebraic current more
+    // than the Newton step. Near closure propose the grid the tangent
+    // differentiated. For a free oscillator those times scale with T.
     Vec grid;
-    if (previous_steps && o.correction*std::sqrt(c.opt.rtol)<=1) {
+    if ((previous_steps || check_departure) && !o.steps.empty() &&
+        o.correction*std::sqrt(c.opt.rtol)<=1) {
         grid.reserve(o.steps.size());
-        for (const auto& step : o.steps) grid.push_back(step.time);
+        const double period = o.steps.back().time;
+        for (const auto& step : o.steps) {
+            double time = step.time;
+            if (check_departure && period!=o.period) {
+                // A rescaled interval even one ulp beyond maxstep
+                // would schedule an extra sliver on its next replay.
+                double limit = (grid.empty() ? 0 : grid.back())+c.opt.maxstep;
+                time = std::min(time/period*o.period,limit);
+                if (step.time==period && time<o.period) break;
+            }
+            grid.push_back(time);
+        }
     }
     o.steps.clear();
     o.min = o.max = o.start;
@@ -924,8 +935,13 @@ Orbit shoot(Circuit c, const Shooting& p) {
         o.iterations = iteration;
         c.opt.stop = o.period;
         c.opt.maxstep = std::min(maxstep,o.period/128);
-        if (p.source>=0 || p.noise)
-            c.opt.maxstep = std::min(c.opt.maxstep,o.period/(256*(1+p.sidebands+p.frequency*o.period)));
+        if (p.source>=0 || p.noise) {
+            // Every valid oscillator offset is below half the carrier.
+            // Resolve that entire range on one grid so changing the
+            // observation frequency cannot perturb a shooting trial.
+            double cycles = p.phase>=0 ? .5 : p.frequency*o.period;
+            c.opt.maxstep = std::min(c.opt.maxstep,o.period/(256*(1+p.sidebands+cycles)));
+        }
         Vec dx;
         bool can_retry = startup && retry_time>p.warmup && iteration<12 && !o.noise_refinements;
         const auto prior_steps = o.stats.steps;

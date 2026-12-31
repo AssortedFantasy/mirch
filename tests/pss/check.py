@@ -664,6 +664,15 @@ def phase_noise():
         total = transfer*(1.5*floor+1e-12/offset)
         near(report["phase_rad2_per_hz"], total, total*1e-5)
         near(report["ssb_dbc_per_hz"], 10*math.log10(total/2), .0001)
+    # Changing offset or selecting sampled-edge phase must leave the
+    # autonomous trajectory unchanged at fixed bandwidth. Check all
+    # accepted times and voltages, including the final interval.
+    orbit = ("--rise", "x", "0", "--warmup", "7u", "--probe", "x", "--wave")
+    base = run(deck, *orbit, "--phase-noise", "Rx", "1k", "4")
+    for option in ("--phase-noise", "--crossing-noise"):
+        near_limit = run(deck, *orbit, option, "Rx", "490k", "4")
+        assert near_limit["wave_s_v"] == base["wave_s_v"]
+        assert near_limit["phase_noise"]["phase_rad2_per_hz"] > 0
     options = ("--rise", "x", "0", "--warmup", "7u", "--phase-noise", "Rt")
     for invalid in ("0", "600k"):
         run(deck, *options, invalid, "2", error="E_PSS")

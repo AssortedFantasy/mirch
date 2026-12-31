@@ -131,10 +131,11 @@ actual device Jacobians. This includes transistor gate charge, branch
 flux and the time-varying operating point of smooth behavioral equations.
 One factorization per stage serves every active tangent column.
 
-On a driven circuit, changing the final interval can change an
-algebraic source current enough to prevent closure. If a Newton update
-fits within `sqrt(rtol)` state scales, the next trial proposes the
-previous accepted times. It recomputes both stages and can reject or
+Changing the final interval can change an algebraic source current
+enough to prevent closure. If a Newton update fits within `sqrt(rtol)`
+state scales, the next trial proposes the previous accepted times.
+For a free oscillator these times scale with the updated period, subject
+to the step limit. Each trial recomputes both stages and can reject or
 subdivide intervals under the usual tests. A noise refinement discards
 these proposals and builds an independent grid.
 
@@ -482,8 +483,10 @@ out/mirch pss examples/pss/phase.cir --rise x 0 --warmup 7u --phase-noise @all 1
 out/mirch pss tests/transient/ring.cir --rise a .9 --warmup 1n --phase-noise Ma 1Meg 8
 ```
 
-Choose an offset between zero and half the solved fundamental. The
-`phase_noise` object reports one-sided phase density `phase_rad2_per_hz`,
+Choose an offset between zero and half the solved fundamental. For a
+given sideband count, the shooting grid covers the entire offset range.
+Changing offset can still trigger additional noise refinement when bands
+nearly cancel. The `phase_noise` object reports one-sided phase density `phase_rad2_per_hz`,
 its small-phase single-sideband estimate `ssb_per_hz` (half the density)
 and `ssb_dbc_per_hz` (10 log₁₀ of that estimate, null at zero).
 The contributors' complex sidebands are in rad/√Hz. Square their
