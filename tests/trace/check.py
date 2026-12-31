@@ -183,6 +183,23 @@ with tempfile.TemporaryDirectory() as tmp:
                        for tau in (100, 200))/2000
         assert abs(float(i)-expected) < 1e-15
 
+    # Retain the named SPEF resistor, orientation and sign of the
+    # source. Their sum is zero by KCL on every sample, including
+    # the end of the launch. Adding a direct pad capacitor invalidates
+    # that identity and must never silently omit displacement current.
+    wire = root/"wire.csv"
+    meters = ("--ask", "supply i(Vb) min", "--ask", "wire i(Xbus.R42) max",
+              "--trace-probe", "supply", "--trace-probe", "wire", "--trace-points", "1001")
+    pair_meters = record(pair, "--extract", "--trace", wire, *meters)
+    both = rows(wire)
+    assert both[0] == ["time", "supply[A]", "wire[A]"] and len(both) == 1002
+    for (_, src, branch), (_, ref) in zip(both[1:], rows(path)[1:]):
+        assert abs(float(src)-float(ref)) < 1e-15 and abs(float(src)+float(branch)) < 1e-15
+    assert abs(pair_meters["results"]["wire"]["value"]+report["results"]["supply"]["value"]) < 1e-15
+    extended = Path(pair).read_text().replace('.include "pair.inc"', Path("examples/spef/pair.inc").read_text())
+    record("-", "--trace", root/"unavailable.csv", *meters, code=1,
+           stdin=extended.replace(".tran", "Cextra b 0 1p\n.tran"))
+
     # Ramp the neighboring wire. Common and differential modes have
     # 100 ps and 200 ps time constants. Include the corner and both
     # ends of the selected window in all three file formats.

@@ -21,7 +21,7 @@ from scipy.linalg import eigh
 TIMES = (1, 2, 3, 7, 8, 16, 20.25, 30, 40, 67.5, 80, 86.3, 103, 120.2, 150, 200, 300)
 
 
-def circuit(n, seed, mesh, sparse):
+def circuit(n, seed, mesh, sparse, currents=False):
     rng = random.Random(seed * 217 + 57)
     deck = []
     g, c = np.zeros((2, n, n))
@@ -101,17 +101,39 @@ def circuit(n, seed, mesh, sparse):
             modes += (beta * (duration - tau * decay) + gamma * decay) * ((y - x) / (b - a))
     values = np.column_stack((modes @ u.T, np.interp(TIMES, *zip(*sources[0][2]))))
     probes = [(n//5, n//2), (n-1, n//3), (1, n if mesh else 2), (n, 6) if mesh else (7, 0)]
+    if currents:
+        # Give the grounded return a named zero-volt pad. Split its
+        # conductance in two (opposite card directions). The original
+        # generalized eigenproblem remains valid, including for a
+        # singular capacitance matrix or competing voltage drives.
+        r = float(deck[0].split()[-1])
+        deck[0] = f"R0 x0 pad {3*r}"
+        deck += [f"Rparallel pad x0 {1.5*r}",
+                 "Vss 0 pad 0" if seed % 2 else "Vss pad 0 0"]
+        probes = [("Vss", 0, -1, (-1 if seed % 2 else 1)/r),
+                  ("Rparallel", 0, -1, -1/(1.5*r))]
+        for k in (n//3, n-1):
+            card = next(line for line in deck if line.startswith(f"R{k} "))
+            name, a, b, resistance = card.split()
+            probes.append((name, int(a[1:]), int(b[1:]), 1/float(resistance)))
     deck.append(".tran to=300p")
     expected = {}
     for k, time in enumerate(TIMES):
-        for p, (a, b) in enumerate(probes):
+        for p, probe in enumerate(probes):
             name = f"m{p}_{k}"
-            deck.append(f".measure {name} v({node(a)},{node(b)}) at={time}p")
-            expected[name] = values[k, a] - values[k, b]
+            if currents:
+                branch, a, b, scale = probe
+                signal = f"i({branch})"
+                expected[name] = scale*(values[k, a] - (values[k, b] if b >= 0 else 0.))
+            else:
+                a, b = probe
+                signal = f"v({node(a)},{node(b)})"
+                expected[name] = values[k, a] - values[k, b]
+            deck.append(f".measure {name} {signal} at={time}p")
     return "\n".join(deck) + "\n", expected
 
 
-def subdivide(deck, n, seed):
+def subdivide(deck, n, seed, currents=False):
     """Replace each R by a chain, keeping the unmodified nodal control."""
     rng = random.Random(seed+n)
     edges, rest = [], []
@@ -119,7 +141,7 @@ def subdivide(deck, n, seed):
         if not line.startswith("R"):
             rest.append(line)
             continue
-        _, a, b, resistance = line.split()
+        name, a, b, resistance = line.split()
         splits = rng.randint(2, 2+2100//n)
         weights = [10**rng.uniform(-3, 3) for _ in range(splits)]
         total = math.fsum(weights)
@@ -127,7 +149,13 @@ def subdivide(deck, n, seed):
             idx = len(edges)+1
             end = b if j+1 == splits else f"w{idx}"
             x, y = (a, end) if rng.randrange(2) else (end, a)
-            edges.append(f"R{idx} {x} {y} {float(resistance)*w/total}")
+            # Keep the original card name and direction on one
+            # segment, so its current is still directly observable.
+            if currents and j == splits//2:
+                x, y, label = a, end, name
+            else:
+                label = f"Rpart{idx}" if currents else f"R{idx}"
+            edges.append(f"{label} {x} {y} {float(resistance)*w/total}")
             a = end
     rng.shuffle(edges)
     return "\n".join(edges+rest)+"\n"
@@ -135,20 +163,42 @@ def subdivide(deck, n, seed):
 
 def run(args, case):
     label = "-".join(map(str, case))
-    deck, expected = circuit(*case)
+    deck, expected = circuit(*case, currents=args.currents)
+    if args.currents:
+        label += "-currents"
     if args.subdivide:
-        deck = subdivide(deck, *case[:2])
+        deck = subdivide(deck, *case[:2], currents=args.currents)
         label += "-subdivided"
     path = args.directory / f"irregular-{label}.cir"
     path.write_text(deck)
     cmd = [args.binary, "run", path, "--extract", "--json"]
+    if args.wave:
+        cmd += ["--trace", str(path.with_suffix(".npy")), "--trace-points", "6001"]
+        for i in range(4):
+            cmd += ["--trace-probe", f"m{i}_0"]
     info = json.loads(subprocess.check_output(cmd, timeout=60))
     method = info["stats"]["method"]
     actual = info["results"]
     if not all(np.isfinite(v) and np.isfinite(actual[k]["value"]) for k, v in expected.items()):
-        raise ArithmeticError(f"nonfinite voltage in {label}")
+        raise ArithmeticError(f"nonfinite measurement in {label}")
     worst = max((abs(actual[key]["value"] - v), key, v, actual[key]["value"])
                 for key, v in expected.items())
+    if args.wave:
+        wave = np.load(path.with_suffix(".npy"))
+        if len(wave) != 6001 or not np.all(np.diff(wave["time"]) > 0):
+            raise ArithmeticError(f"invalid waveform clock in {label}")
+        unit = "A" if args.currents else "V"
+        for j, time in enumerate(TIMES):
+            sample = wave[round(time*20)]
+            if abs(sample["time"]-time*1e-12) > 1e-25:
+                raise ArithmeticError(f"incorrect sample time in {label}")
+            for i in range(4):
+                v = sample[f"m{i}_0[{unit}]"]
+                key = f"m{i}_{j}"
+                if not math.isfinite(v):
+                    raise ArithmeticError(f"nonfinite waveform in {label}")
+                ref = expected[key]
+                worst = max(worst, (abs(ref-v), "trace_"+key, ref, v))
     return method, float(worst[0]), label, worst[1], float(worst[2]), worst[3]
 
 
@@ -160,6 +210,9 @@ def main():
     p.add_argument("--first", type=int, default=0)
     p.add_argument("--jobs", type=int, default=1)
     p.add_argument("--subdivide", action="store_true", help="split, reverse and shuffle R segments")
+    p.add_argument("--wave", action="store_true", help="also check the samples of four uniform probe traces")
+    p.add_argument("--currents", action="store_true", help="check pad and resistor currents in A")
+    p.add_argument("--error-a", type=float, default=1e-12)
     p.add_argument("--keep", type=Path, help="save generated circuits here")
     p.add_argument("--error-v", type=float, default=1e-9)
     args = p.parse_args()
@@ -173,10 +226,13 @@ def main():
         args.directory.mkdir(exist_ok=True, parents=True)
         rows = list(pool.map(lambda case: run(args, case), cases))
     counts = Counter(r[0] for r in rows)
-    print(json.dumps(dict(methods=counts, probes=len(rows)*len(TIMES)*4,
+    unit = "A" if args.currents else "V"
+    budget = args.error_a if args.currents else args.error_v
+    print(json.dumps(dict(unit=unit, methods=counts, probes=len(rows)*len(TIMES)*4,
+                          trace_rows=len(rows)*6001 if args.wave else 0,
                           worst=[max(r for r in rows if r[0] == m) for m in sorted(counts)])))
-    if not all(r[1] <= args.error_v for r in rows):
-        raise SystemExit("exceeded voltage budget (case is nodes-seed-mesh-sparse)")
+    if not all(r[1] <= budget for r in rows):
+        raise SystemExit(f"exceeded {budget:g} {unit} budget (case is nodes-seed-mesh-sparse)")
 
 
 if __name__ == "__main__":

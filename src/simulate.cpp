@@ -114,6 +114,11 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
         Results out;
         if (line_periodic(c,out,stats)) return out;
     }
+    if (!flags.tracing() && !delayed && !general && has_device_current(c) &&
+        (flags.strategy==Strategy::Auto || flags.strategy==Strategy::Extract)) {
+        Results out;
+        if (extracted(c,out,stats,flags.strategy==Strategy::Extract)) return out;
+    }
     if (!flags.tracing() && !delayed && !generic && !general && flags.strategy != Strategy::Fold) {
         Results out;
         if (!needs_suffix) {
@@ -151,7 +156,7 @@ Results simulate(const Circuit& c, const Request& request, RunStats& stats) {
                                  std::min(request.trace_to,c.opt.stop),request.trace_points);
         if (c.prebias || !c.nodeset.empty() || !c.cascades.empty() || !c.voltage_origin.empty() ||
             std::any_of(c.queries.begin(),c.queries.end(),[](const Query& q) {
-                return q.power || q.thermal || q.device_current>=0;
+                return q.power || q.thermal;
             }) ||
             std::any_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
                 return d.physics || driven_storage(d);

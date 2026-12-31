@@ -360,12 +360,34 @@ tell you how precisely the peak was timed. To plot that interval, use a
 [read it into NumPy](../lib/README.md#in-memory-waveforms).
 
 For receiver timing, add `.measure ready v(y) settled lower=.5`
-beside the first rise. On a regular array this can accompany a supply
-current measurement such as `--ask 'supply i(Vb) min'` in the quiet-wire
-example. The RC methods search for the last entry that
+beside the first rise. The RC methods search for the last entry that
 holds through the end of the window. A pulse entirely between input
 knots can invalidate an early arrival. A grazing contact may return
 `uncertain_settling` instead of a timestamp.
+
+### Follow the current
+
+```sh
+out/mirch run examples/spef/quiet.cir --extract \
+  --ask 'drive i(Vb) min' --ask 'wire i(Xbus.R42) max' \
+  --trace out/drive.csv --trace-points 1001 --trace-probe drive --trace-probe wire
+```
+
+At 11 ps the pad delivers 996.26 µA. The source reads negative and
+the resistor reads positive. They cancel at every sample because R42
+is the pad's only load. Try `--ask 'charge i(Xbus.R42) integral'` for
+the charge in coulombs. Only the original include preserves the names
+and currents of individual resistors.
+
+On irregular RC trees and meshes you can measure a resistor or a
+ground-referenced voltage source driving only resistors. A source
+measurement collects **all** its branches, including shunts and other
+pads. A meter follows its signed share of a parallel bundle and does
+not prevent unloaded series wires from collapsing. Direct capacitor
+or current-source connections at a measured pad need the general
+solver. Omit `--trace-points` to allow that fallback.
+
+### Transient projection
 
 The transient projection tries up to 262,144 free nodes per measured
 component after trimming. In large components it combines unloaded
@@ -376,7 +398,7 @@ limit. See [long wires](../bench/spef/irregular.md#refine-a-distributed-route)
 and [supply grids](../bench/spef/README.md#check-a-distributed-supply-and-return)
 for the circuits and independent checks. It solves from up to four
 independent input patterns. For
-many staggered inputs and up to four voltage probes, it can instead
+many staggered inputs and up to four voltage or current probes, it can instead
 [solve from the receivers](../bench/spef/README.md#stagger-the-neighbors).
 The reciprocal path handles resistive drives, current loads and
 prescribed outside plates. It checks the charge delivered by those
@@ -384,9 +406,9 @@ plates separately. The projection can also handle
 [irregular floating capacitor islands](../bench/spef/README.md#mix-plates-pads-and-current-pulses)
 with instantaneous voltage changes on the resistive nodes.
 Either calculation falls back if the estimated error exceeds its share
-of `tran.atol`. A terminal current,
-saved waveform, excessive fill during elimination or unsupported source or probe can
-also change the method. Use `tran.method=bdf` for an independent
+of `tran.atol` (scaled by 1 mA/V for currents). Excessive fill during
+elimination or an unsupported source or probe can also change the
+method. Use `tran.method=bdf` for an independent
 numerical replay.
 
 ## Scope and checks

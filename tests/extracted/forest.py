@@ -116,6 +116,133 @@ def forest(binary, check):
     load = solve(deck.replace(".end", ".measure rail i(Va) at=15p\n.end"))
     assert load["stats"]["method"] != "rc-forest"
 
+    # At 15 ps the driver is 0.5 V. Its two branches charge the
+    # coupled pair and the previously unobserved 2.3 ps load.
+    sensed = deck.replace(".end", """.measure total i(Va) at=15p
+.measure wire i(Ra) at=15p
+.measure spur i(Rx) at=15p
+.end""")
+    measured = solve(sensed, "--extract")
+    assert measured["stats"]["method"] == "rc-forest"
+    drive = (.5-voltage(15, 1))/1000
+    spur = -.23*math.expm1(-5/2.3)/2300
+    for name, expected in (("total", -drive-spur), ("wire", drive), ("spur", spur)):
+        check(measured["results"], name, "A", expected, 1e-15)
+    flipped = sensed.replace("Va a 0", "Va 0 a").replace("20p 1 500p 1", "20p -1 500p -1")
+    check(solve(flipped, "--extract")["results"], "total", "A", drive+spur, 1e-15)
+
+    # The stored drop is 1e-21 V, invisible as a difference of two
+    # node voltages on a 1 V rail. Check a tree and a pad-to-pad path.
+    for extra, slope in (("", 0.), ("Rleak x 0 1e12", 1e-12)):
+        contact = f"""V1 pad 0 1
+Rcontact pad x 1e-12
+{extra}
+I1 x 0 1n
+C1 x 0 1p
+.tran to=1n
+.measure into i(Rcontact) at=1n
+.measure source i(V1) at=0
+"""
+        data = solve(contact, "--extract")
+        assert data["stats"]["method"] == ("rc-mesh" if extra else "rc-forest")
+        check(data["results"], "into", "A", 1e-9+slope, 5e-17)
+        check(data["results"], "source", "A", -1e-9-slope, 5e-17)
+
+    # Opposing currents of exactly 2^20 A leave zero at the pad.
+    # A rounded reciprocal used to invent a violation (116 pA).
+    balanced = """Va a 0 3
+Vb b 0 8
+R1 a 0 2.86102294921875u
+R2 a b 4.76837158203125u
+.tran to=1
+.measure pad i(Va) at=0
+.measure held i(Va) settled lower=-1e-11 upper=1e-11
+.measure arm i(R1) at=0
+"""
+    for arm in ("R2 a b 4.76837158203125u", "R2 a t 2.86102294921875u\nR3 t b 1.9073486328125u"):
+        values = solve(balanced.replace("R2 a b 4.76837158203125u", arm), "--extract")["results"]
+        check(values, "arm", "A", 2**20, 1e-15)
+        check(values, "pad", "A", 0, 1e-20)
+        check(values, "held", "s", 0, 1e-20)
+
+    # Equal slopes formed from different widths must stay equal even
+    # in the presence of a faster unrelated launch. Moving one start
+    # by 1e-20 s changes the width below the precision of a 3 s clock.
+    for start, tail in (("", "6 2"), ("1e-20 0 ", "3 1")):
+        ramps = f"""Va a 0 pwl(0 0 3 1)
+Vb b 0 pwl(0 0 {start}{tail})
+Vc c 0 pwl(0 0 3 5)
+R1 a b 1p
+.tran to=4
+.measure arm i(R1) at=2
+.measure end i(R1) at=3
+.measure dummy v(c) at=0
+"""
+        if start:
+            ramps += ".measure falls i(R1) fall=1 level=2n\n"
+        row = solve(ramps, "--extract")
+        check(row["results"], "arm", "A", 1e-8/9 if start else 0, 1e-20)
+        check(row["results"], "end", "A", 0, 1e-20)
+        if start:
+            # 1e-20 A at a slope of 1e-8/9 A/s is 9 ps.
+            check(row["results"], "falls", "s", 1.2, 9e-12)
+
+    # Current through a contact flows into the receiving plate.
+    # Reconstructing it from the two nearly equal absolute voltages
+    # can lose all of that charge, even if the DC drop is exact.
+    for shunt in ("", "Rleak b 0 1e18"):
+        body = f"""V1 pad 0 pwl(0 0 1n 1)
+Rdrv pad a 100k
+Ca a 0 1p
+Rcontact a b 1e-12
+Cb b 0 1p
+{shunt}
+.tran to=10u
+.measure received i(Rcontact) integral
+.measure delivered i(V1) integral
+.measure early i(Rcontact) at=1n
+"""
+        data = solve(body, "--extract")
+        assert data["stats"]["method"] == ("rc-mesh" if shunt else "rc-forest")
+        check(data["results"], "received", "C", 1e-12, 2e-23)
+        check(data["results"], "delivered", "C", -2e-12, 2e-23)
+        check(data["results"], "early", "A", -.001*math.expm1(-1/200), 1e-16)
+
+    # A 1e-24 s time constant sees a 1 ns ramp. A step would
+    # draw 1 TA. The actual peak C*dV/dt is 1 mA.
+    ramp = """V1 p 0 pwl(0 0 1n 1)
+R1 p x 1e-12
+C1 x 0 1p
+.tran to=2n
+.measure charging i(R1) at=1n
+.measure stored i(R1) integral
+"""
+    data = solve(ramp, "--extract")
+    assert data["stats"]["method"] == "rc-forest"
+    check(data["results"], "charging", "A", .001, 1e-15)
+    check(data["results"], "stored", "C", 1e-12, 1e-24)
+
+    # A fixed-to-fixed path may disappear from the free equations.
+    # All three taps and the shunt still contribute to the driver.
+    chain = """V1 pad 0 pwl(0 0 10p 1)
+V2 ref 0 .25
+Ra pad a 200
+Rb b a 1e-6
+Rc b ref 800
+Rshunt pad 0 2k
+.tran to=1n
+.measure input i(V1) at=1n
+.measure output i(V2) at=1n
+.measure middle i(Rb) at=1n
+.measure area i(Rc) integral
+"""
+    end = .75/1000.000001
+    data = solve(chain, "--extract")
+    assert data["stats"]["method"] == "rc-mesh" and not data["stats"].get("active_states"), data
+    for name, value in (("input", -end-.0005), ("output", end), ("middle", -end)):
+        check(data["results"], name, "A", value, 1e-15)
+    check(data["results"], "area", "C", .745e-9/1000.000001, 1e-24)
+
     # A guard charged on every later ramp once allowed max < level <
     # v(at) on this one-pole response. Use the actual stationary point
     # during the final falling ramp for an independent peak prediction.

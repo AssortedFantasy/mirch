@@ -49,7 +49,11 @@ for flags in [(), ("--generic",), ("--logic",), ("--feed",), ("--extract",), ("-
     time(row, "high", 2e-9/3)
     time(row, "first", 2e-9/3)
     time(row, "valid", 1.2e-9)
-    assert row["stats"]["confirmed_at"]["valid"] == 2e-9
+    if flags in ((), ("--extract",)):
+        assert row["stats"]["method"] == "rc-forest"
+        assert "confirmed_at" not in row["stats"] and "sampling" not in row["stats"]
+    else:
+        assert row["stats"]["confirmed_at"]["valid"] == 2e-9
     missing(row, "late", "not_settled")
     missing(row, "touch", "uncertain_settling")
 

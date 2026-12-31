@@ -52,7 +52,8 @@ saved grid misses a pulse. Use the reported peak time to pick a
 smaller window.
 
 This option requires a circuit and measurements supported by the
-extracted solvers. It buffers up to 16,777,216 values including time.
+extracted solvers. You can [record signed resistor and pad currents](spef.md#follow-the-current)
+alongside receiver voltages. The grid buffers up to 16,777,216 values including time.
 Ineligible cases and timestamps too close to distinguish fail before
 creating a file. Omit `--trace-points` and `--extract` to save the
 ordinary accepted steps.

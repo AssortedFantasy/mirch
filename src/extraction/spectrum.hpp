@@ -121,20 +121,24 @@ public:
         rise=0;
         if (!change) return;
         rise=scale*change->constant;
-        Real allowance=change->guard;
-        if (age>0) {
-            // All remaining queries open at least age after the ramp.
-            // Both a physical pole and its interpolant in octave b
-            // decay at least as fast as exp(-b.lo*t). Each of the N
-            // interpolation weights is bounded by 2 per unit mass.
-            // Apply this only to the compression part of the guard.
-            Real tail=2e-13L*std::abs(change->constant);
-            for (const auto& [_,b]:change->bins) {
+        // A finite ramp averages step responses over width. The
+        // octave interpolation remainder contains x^N exp(-x)/N!
+        // with x=b.lo*t. This factor is at most one and has integral
+        // one in x. Fast poles therefore cost at most 1/(b.lo*width)
+        // of the step allowance, even during the ramp. This matters
+        // for contact currents with large but short step responses.
+        Real tail=2e-13L*std::abs(change->constant);
+        for (const auto& [_,b]:change->bins) {
+            Real bound=2e-13L/std::max(Real(1),b.lo*width);
+            if (age>0) {
+                // If all queries open later, both the exact pole and
+                // its N interpolants have already decayed by this age.
                 Real decay=std::exp(-std::min(Real(500),age*b.lo));
-                tail+=(2*N+2)*b.norm*decay;
+                bound=std::min(bound,(2*N+2)*decay);
             }
-            allowance=std::min(allowance,change->independent_error+tail);
+            tail+=b.norm*bound;
         }
+        Real allowance=std::min(change->guard,change->independent_error+tail);
         guard+=std::abs(scale)*allowance;
         slope_guard+=std::abs(scale)*change->slope_guard;
         for (auto& [e,z]:change->bins) {

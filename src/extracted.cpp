@@ -492,6 +492,8 @@ bool grid(const Circuit& c, Results& results, Stats& stats,Samples* samples) {
 
 bool extracted(const Circuit& c, Results& results, Stats& stats, bool requested, extraction::Samples* samples) {
     if (c.opt.analysis != Analysis::Tran || c.queries.empty()) return false;
+    if (std::any_of(c.queries.begin(),c.queries.end(),[](const Query& q) { return q.device_current>=0; }))
+        return extraction::forest(c,results,stats,requested,samples);
     if (auto reduced=extraction::rc::contract(c)) {
         if (!extraction::forest(*reduced,results,stats,true,samples)) return false;
         stats.dispatch+=" Contracted "+std::to_string(c.nodes-reduced->nodes)+

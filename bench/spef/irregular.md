@@ -22,6 +22,24 @@ reference among 7,344 samples was 0.89 pV. These cases have 53, 151 and
 271 internal nodes. Use `--first`, `--seeds` and `--sizes` to change
 the population, and `--keep out/decks` to save the actual inputs.
 
+### Measure branches and pads
+
+```sh
+OPENBLAS_NUM_THREADS=1 python3 bench/spef/irregular.py --currents --wave --subdivide \
+  --first 705 --seeds 32 --sizes 8 15 27 45 51 94 121 181 271 383 --jobs 14
+```
+
+Split the ground return into oppositely oriented parallel resistors
+and reverse the voltage source on odd seeds. The original dense nodal
+solution predicts both branch and pad currents, including two internal
+meters. Each of the 1,280 decks also writes four 6,001-point traces.
+Compare 17 times per probe in the file and the scalar results against
+the dense solution. On Linux x86-64 the largest difference was 0.59 fA.
+Omit `--subdivide` to remove the unloaded taps or `--currents` to
+check voltage instead.
+
+### Projection cost
+
 To measure the cost of retaining the modes, save a hot
 [175 × 175 grid](grid.py) with `--save out/grid` and time
 `out/mirch run out/grid/grid.cir --extract --json` separately. On Linux
