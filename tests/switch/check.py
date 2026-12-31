@@ -790,6 +790,16 @@ for circuit, resistance, series_r in ((neutral, 1e9, 0), (neutral, 1e12, 0),
     close(row, "tail", 0, 1e-9)
     assert row["stats"]["worst_backward_error"] <= 1e-10, row
 
+# With 250 mΩ in the return, about 1 nA survives cancellation of
+# two 0.6 A currents. This is invisible at the closed-shunt voltage
+# floor. One pA in the held difference gives 0.5 V at the open node.
+for series_r in (.2, .25):
+    deck = offset.replace("Rret m 0 1m", f"Rret m 0 {series_r}")
+    row = run(deck.replace("to=4.5u", "to=4.5u maxsteps=25000"))
+    shunt_on = 1/(1e-12+1/(.001+series_r))
+    peak = .4e12*math.exp(-(.01+2*shunt_on)*4e-6/1e-7)
+    close(row, "apex", peak, 1.0)
+
 # No representable arrival inside a refined tick.
 row = run(neutral + ".measure release v(n) fall=1 level=1e11\n", incomplete=True)
 assert row["results"]["release"]["status"] == "uncertain_crossing", row

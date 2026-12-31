@@ -136,6 +136,7 @@ class Integrator {
         vector<std::pair<int,double>> boundary;
     };
     vector<Filter> filters;
+    bool switched_windings = false;
     Vec filter_tail;
     vector<int> filter_variables;
 
@@ -195,6 +196,7 @@ class Integrator {
                 (windings<2 || f.neutral<0 || (!winding && f.rows.size()!=1)));
         });
         if (filters.empty()) return;
+        switched_windings = winding;
         // Replace KCL at the shared winding terminal, regardless of
         // netlist order. Otherwise the absolute residual at that node
         // reintroduces the rounded difference of the two currents.
@@ -1561,8 +1563,10 @@ public:
         // An affine behavioral control also takes the two-solve
         // linear path. Its compiled stamp still needs the floating
         // capacitor basis when an event probe shrinks the step.
+        // Filtered windings iterate. Repeated solves must use the new
+        // KCL correction, not the cached static drive of linear_step.
         if (!nonlinear && (!direct || (!iterate_stages() && linear_tail.empty())))
-            linear.prepare_floating(c,true);
+            linear.prepare_floating(c,!switched_windings);
         else if (nonlinear) linear.prepare_floating(c);
         // C/h times the individual plate motions can bury the entire
         // return current. Form C * (dx_p - dx_n) before scaling by 1/h,
@@ -1975,6 +1979,25 @@ public:
                 state_row = i;
             }
         };
+        // A small difference of large winding currents can set the
+        // entire post-switch voltage. While the relay is closed the
+        // voltage floor can hide that difference. Test the return
+        // current itself. Allow one current tolerance per winding,
+        // using the net return as the relative scale.
+        if (switched_windings) for (const auto& f : filters) {
+            detail::ProductSum initial{0}, a{0}, b{0};
+            int count = 0;
+            for (auto [j,sign] : f.boundary) if (j >= c.nodes) {
+                ++count;
+                initial.add(sign*x[j],sign*filter_tail[j]);
+                a.add(sign*first[j]);
+                b.add(sign*last[j]);
+            }
+            double start = initial.value(), change = b.value();
+            double magnitude = std::max(std::abs(start),std::abs(start+change));
+            double budget = count*tolerance(c.nodes,magnitude);
+            check_state(f.neutral,std::abs(a.value()-gamma*change)/(factor*budget));
+        }
         auto abrupt = [&](int i) {
             return std::abs(first[i] - last[i]) <= 0.001 * std::abs(last[i]);
         };

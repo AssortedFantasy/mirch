@@ -460,6 +460,15 @@ the return and the two decay modes. The 1 TΩ run gives 228.48359 GV
 and 22.84836 nV s. Explicit BDF and trap still fail the first step at
 this edge on both the grounded and series-return circuits.
 
+Increasing the return to 250 mΩ leaves only 1.02 nA difference between
+two 0.6 A windings at the edge. On `10b1f5d` this produced 392.73 V
+against the predicted 510.16 V. The 1 nV floor at the closed shunt
+can hide the entire difference. Check the net winding current as well
+and refresh summed KCL for every correction. This gives 509.91 V and
+also resolves a step storm with 200 mΩ. With 500 GΩ after opening,
+1 pA of error still corresponds to 0.5 V. Tighten both tolerances
+before relying on small peaks.
+
 ### Reverse-biased junction at a switch edge
 
 Zepto Z1-09 on `d643c49` stalled a totem-pole rectifier at 410.0108 µs.
