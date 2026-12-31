@@ -522,6 +522,53 @@ Q1 c b 0 q
         close(run(prefix+deck.replace('Rb in b 1', 'Vb in b 0'))['h1'], reference(0), 1e-14)
 
 
+def two_tone_order():
+    bjt = (HERE / 'bjt_mixer.cir').read_text()
+    peak = (HERE / 'peak.cir').read_text()
+    # Force port reduction, moving both private node and branch indices.
+    ladder = ''.join(f'Rx{i} x{i} 0 1k\n' for i in range(20))
+    for prefix in ('', ladder):
+        message = run(prefix + bjt, 'E_HB_ORDER')
+        assert 'at b capture' in message and 'BJT terminal' in message, message
+        message = run(prefix + peak, 'E_HB_ORDER')
+        assert 'diode junction' in message, message
+        close(float(message.split('capture ')[1].split('%')[0]), 7.90925, .001)
+
+    run(peak.replace('harmonics=1', 'harmonics=3'), 'E_HB_ORDER')
+    # Moving 1 ohm from the contact into the feed leaves the load line
+    # unchanged and exercises the direct Shockley stamp.
+    direct = peak.replace('n2 10', 'n2 11').replace(' rs=1', '')
+    message = run(direct, 'E_HB_ORDER')
+    assert 'diode terminal' in message, message
+    close(float(message.split('capture ')[1].split('%')[0]), 7.90925, .001)
+    for deck in (direct, peak):
+        fine = deck.replace('harmonics=1', 'harmonics=5').replace('harmonics2=1', 'harmonics2=5')
+        close(run(fine)['beat'], .61064473, .002)  # settled 1 ps transient
+
+    # With 1 mV drives the same BJT rectangle is already useful.
+    weak = bjt.replace(' 50m ', ' 1m ').replace(' 250m ', ' 1m ')
+    close(run(weak)['beat'], run(weak.replace('harmonics2=1', 'harmonics2=3'))['beat'], 1e-8)
+
+    # At imposed voltage the exponential factors over the two phases.
+    # Multiply the product by 2 once to convert to a peak phasor.
+    held = """V1 a 0 tone(.2 .21 100Meg 0)
+V2 b a tone(0 .25 105Meg 0)
+D1 b 0 d
+.model d d (is=1e-14)
+.hb freq=100Meg harmonics=1 freq2=105Meg harmonics2=1 rtol=1e-7
+.measure beat i(V1) mag k=-1 l=1
+.end
+"""
+    vt = 300.15*1.380649e-23/1.602176634e-19
+    cosines = [math.cos(math.tau*i/128) for i in range(128)]
+    def first(a):
+        return math.fsum(math.exp(a*c/vt)*c for c in cosines)/128
+    expected = 2e-14*math.exp(.2/vt)*first(.21)*first(.25)
+    for model in ('', ' rs=0'):
+        close(run(held.replace('1e-14)', f'1e-14{model})'))['beat'], expected, 1e-13)
+    run(held.replace('1e-14)', '1e-14 rs=1)'), 'E_HB_ORDER')
+
+
 def ports():
     # Resistor subdivision changes the matrix size without changing the
     # impedance, internal tap, excitation or branch currents. Include a
@@ -653,5 +700,6 @@ if __name__ == '__main__':
     recovery()
     amplifier()
     bipolar_order()
+    two_tone_order()
     ports()
     port_constraints()

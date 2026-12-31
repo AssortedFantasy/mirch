@@ -7,6 +7,7 @@
 #include "panels.hpp"
 #include "../bias.hpp"
 #include "../device_plan.hpp"
+#include "../junction_diode.hpp"
 #include "../node_groups.hpp"
 #include <algorithm>
 #include <complex>
@@ -99,7 +100,12 @@ struct Balance {
     vector<vector<int>> gate_contacts;
     bool gate_current = false, prescribed_gates = false;
     const vector<Surface> surfaces;
-    vector<bool> free_terminal;
+    enum class Terminal { None, Diode, Junction, Bipolar, Channel, Gate };
+    struct CurrentCheck {
+        Terminal kind = Terminal::None;
+        int branch = -1;
+    };
+    vector<CurrentCheck> free_terminal;
     bool bipolar_current = false, switched = false;
 
     Balance(const Circuit& active, const Basis& basis, const Vec& rhs, Stats& counters,
@@ -111,10 +117,9 @@ struct Balance {
             throw Error("E_HB_SIZE", "Reduce nonlinear harmonics or circuit size for dense mode coupling.");
         states.prepare(active,b);
         gates.assign(b.n,Gate::None);
-        free_terminal.assign(b.n,false);
-        bipolar_current = !active.opt.harmonics2 &&
-            std::any_of(active.devices.begin(),active.devices.end(),
-                [](const Device& d) { return d.kind == Kind::NPN || d.kind == Kind::PNP; });
+        free_terminal.resize(b.n);
+        bipolar_current = std::any_of(active.devices.begin(),active.devices.end(),
+            [](const Device& d) { return d.kind == Kind::NPN || d.kind == Kind::PNP; });
         switched = active.opt.harmonics2 && !surfaces.empty() &&
             std::all_of(active.devices.begin(),active.devices.end(),[](const Device& d) {
                 return (d.kind == Kind::NMOS || d.kind == Kind::PMOS) &&
@@ -128,13 +133,33 @@ struct Balance {
                 if (d.kind == Kind::V) fixed.join(d.pin[0]+1,d.pin[1]+1);
             return fixed;
         };
-        if (bipolar_current || switched) {
+        if (bipolar_current || active.opt.harmonics2) {
             auto fixed = fixed_nodes();
-            for (const auto& d : original.devices)
-                if ((bipolar_current && (d.kind == Kind::NPN || d.kind == Kind::PNP)) ||
-                    (switched && (d.kind == Kind::NMOS || d.kind == Kind::PMOS)))
-                    for (int pin : d.pin) if (fixed.find(pin+1))
-                        free_terminal[port.empty() ? pin : port[pin]] = true;
+            auto index = [&](int i) { return port.empty() ? i : port[i]; };
+            for (const auto& d : original.devices) {
+                Terminal kind;
+                if (d.kind == Kind::NPN || d.kind == Kind::PNP) kind = Terminal::Bipolar;
+                else if (switched && (d.kind == Kind::NMOS || d.kind == Kind::PMOS))
+                    kind = Terminal::Channel;
+                else if (active.opt.harmonics2 && (d.kind == Kind::D || junction_diode(d))) {
+                    // A voltage constraint across the diode fixes its junction
+                    // unless the contact can drop voltage at omitted modes.
+                    bool held = fixed.find(d.pin[0]+1) == fixed.find(d.pin[1]+1);
+                    if (junction_diode(d)) {
+                        if (!held || junction_resistance(d,active.opt.temp_c+273.15) > 0)
+                            free_terminal[index(d.physics_start)] = {Terminal::Junction,index(d.branch)};
+                        continue;
+                    }
+                    if (held) continue;
+                    kind = Terminal::Diode;
+                } else continue;
+                for (int pin : d.pin) if (fixed.find(pin+1)) {
+                    auto& row = free_terminal[index(pin)];
+                    // A shared node uses one net current. Keep the
+                    // transistor label if a shunt diode is present.
+                    row.kind = std::max(row.kind,kind);
+                }
+            }
         }
 #ifdef MIRCH_BSIM4
         gate_current = std::any_of(active.devices.begin(),active.devices.end(),
@@ -234,17 +259,22 @@ struct Balance {
         int row = -1;
         double rms = 0, fraction = 1;
         bool contacts = false;
-        enum DeviceType { Gate, Bipolar, Channel } kind = Gate;
+        Terminal kind = Terminal::Gate;
 
         string describe(const Circuit& c, bool stalled = false) const {
             std::ostringstream out;
             out << (stalled ? "At the stalled iterate, the" : "The")
                 << " retained modes including DC at " << c.names[row] << " capture "
                 << 100*fraction << "% of the sampled mean-square "
-                << (kind == Gate ? "gate current (" : kind == Bipolar ?
-                    "current at a BJT terminal (" : "current at a MOS terminal (")
-                << rms << " A RMS, combined conduction "
-                << (contacts ? "across the gate contacts" : "at this node") << ").";
+                << (kind == Terminal::Gate ? "gate current (" :
+                    kind == Terminal::Bipolar ? "current at a BJT terminal (" :
+                    kind == Terminal::Channel ? "current at a MOS terminal (" :
+                    kind == Terminal::Junction ? "diode junction current (" :
+                    "current at a diode terminal (")
+                << rms << " A RMS, "
+                << (kind == Terminal::Junction ? "junction conduction" :
+                    contacts ? "combined conduction across the gate contacts" :
+                    "combined conduction at this node") << ").";
             return out.str();
         }
     };
@@ -256,7 +286,7 @@ struct Balance {
         vector<TerminalPower> severe;
 
         void observe(TerminalPower power) {
-            if (power.kind == TerminalPower::Gate && power.fraction < .1) severe.push_back(power);
+            if (power.kind == Terminal::Gate && power.fraction < .1) severe.push_back(power);
             if (power.fraction < unresolved.fraction) unresolved = power;
         }
     };
@@ -466,8 +496,15 @@ struct Balance {
                     int i = row.row;
                     row.f[t] = s.f[i];
                     if (!states.integral[i]) row.q[t] = s.q[i];
-                    if ((half || stalled) && (gates[i] != Gate::None || free_terminal[i]))
-                        energies[i] += weight*std::norm(row.f[t]);
+                    if ((half || stalled) &&
+                        (gates[i] != Gate::None || free_terminal[i].kind != Terminal::None)) {
+                        // The junction model stamps F(vj) = Iconduction - i.
+                        // The branch unknown i is band-limited by construction.
+                        // Add it back here and in the retained spectrum.
+                        double f = s.f[i];
+                        if (int k = free_terminal[i].branch; k >= 0) f += state[k];
+                        energies[i] += weight*(f*f);
+                    }
                     if (i < nonlinear.nodes)
                         cancelled[i] += weight*std::max(0.,currents[i]-std::abs(s.f[i]));
                 }
@@ -505,20 +542,25 @@ struct Balance {
             // current through a finite drive or return impedance.
             double energy = energies[row.row];
             Gate gate = gates[row.row];
-            bool terminal = free_terminal[row.row];
+            auto [kind,branch] = free_terminal[row.row];
+            bool terminal = kind != Terminal::None;
             bool report = (half && (terminal || gate == Gate::Loaded || gate == Gate::FreeReturn)) ||
                           (stalled && (terminal || gate != Gate::None));
             row.transform(strips,panels);
             if (report && energy > 1e-24) {
-                double kept = std::norm(row.f[strips.index(0,0)]);
-                for (int h = 1; h < b.count(); ++h)
-                    kept += 2*std::norm(row.f[strips.mode(b.modes[h].k,b.modes[h].l)]);
-                // Flag a free BJT or MOS terminal if the RMS of the omitted
+                double kept = 0;
+                for (int h = 0; h < b.count(); ++h) {
+                    auto m = b.modes[h];
+                    auto f = row.f[strips.mode(m.k,m.l)];
+                    if (branch >= 0) f += b.get(x,h,branch);
+                    kept += (h ? 2 : 1)*std::norm(f);
+                }
+                // Flag a free terminal if the RMS of the omitted
                 // conduction exceeds -3 dB relative to the retained current.
                 double threshold = terminal ? 1.5 : 2.;
                 if (energy > (terminal && stalled ? 1. : threshold)*kept) {
                     TerminalPower power{row.row,std::sqrt(energy),kept/energy};
-                    if (terminal) power.kind = switched ? TerminalPower::Channel : TerminalPower::Bipolar;
+                    if (terminal) power.kind = kind;
                     if (half) half->observe(power);
                     if (stalled && power.fraction < stalled->fraction) *stalled = power;
                 }
@@ -629,7 +671,7 @@ struct Balance {
                 TerminalPower power;
                 evaluate(grid,x,low,trial,nullptr,nullptr,&power);
                 if (power.row >= 0) {
-                    string advice = power.kind == TerminalPower::Bipolar
+                    string advice = power.kind != Terminal::Gate
                         ? " Increase harmonics or compare a settled .tran with .four."
                         : " Check the gate-current model and compare a settled .tran with .four.";
                     throw Error("E_HB_NEWTON", message + " " + power.describe(nonlinear,true) + advice);

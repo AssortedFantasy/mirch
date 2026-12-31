@@ -1,0 +1,12 @@
+* Yocto V8-23. The diode contact carries only the retained modes.
+V1 n1 0 tone(0 1.5 100Meg 0)
+V2 in n1 tone(0 1.5 105Meg 0)
+R1 in n2 10
+D1 n2 out dj
+C1 out 0 100p
+R2 out 0 1k
+.model dj d (is=1e-14 rs=1)
+.hb freq=100Meg harmonics=1 freq2=105Meg harmonics2=1 rtol=1e-7
+.measure beat v(out) mag k=-1 l=1
+.measure rf v(out) mag k=1
+.end

@@ -222,8 +222,8 @@ Run `python3 tools/test.py rf` to repeat the checks.
 
 ## Can a small residual hide BJT truncation?
 
-For one-tone HB, Mirch checks the sampled mean-square nonlinear
-conduction current at each BJT terminal that can move. It compares this
+For one- and two-tone HB, Mirch checks the sampled mean-square
+nonlinear conduction current at each BJT terminal that can move. It compares this
 with the sum of retained squared Fourier coefficients, counting both signs
 and DC. If the RMS exceeds 1 pA and the omitted power exceeds half the
 retained power, HB reports `E_HB_ORDER`. This flags large omitted currents
@@ -247,6 +247,47 @@ and 1.664683 V. The supplied transient gave 1.670352 V. Extending it to
 30 µs with `tran.method=bdf`, `rtol=1e-6 atol=1e-9 maxsteps=3000000`
 and maximum steps of 100 and 50 ps gives 1.66467536 and 1.66467513 V.
 These calculations share the same BJT model.
+
+### Two-tone BJT and diode truncation
+
+Two-tone HB applies the same test to diode conduction. For a plain diode
+it checks the node sum. For a model with a private junction voltage it
+adds the branch current back to the junction KCL row, in phase and in
+the spectrum. The branch current alone has no omitted harmonics by
+construction. An ideal imposed diode voltage exempts a zero-resistance
+junction. With series resistance its internal voltage can still move.
+
+The Yocto V8 [BJT mixer](bjt_mixer.cir) and [peak detector](peak.cir)
+gave the following 5 MHz peak voltages at `9cc8025`. The first three
+rows now return `E_HB_ORDER`. The sampled fraction includes DC.
+
+| Circuit and orders | HB peak | Retained conduction power | Settled transient peak |
+| --- | ---: | ---: | ---: |
+| V8-06 BJT (3,1) | 18.9033 mV | 17.57% at base | 86.9990 mV |
+| V8-23 diode (1,1) | 813.8604 mV | 7.91% at junction | 610.6447 mV |
+| V8-23 diode (3,1) | 790.4168 mV | 24.91% at junction | 610.6447 mV |
+| BJT (13,5) | 91.3819 mV | 72.46% at base | 86.9990 mV |
+| Diode (13,5) | 612.0345 mV | 93.45% at junction | 610.6447 mV |
+| BJT (5,13) | 86.6722 mV | 96.56% at base | 86.9990 mV |
+| Diode (7,7) | 610.6949 mV | 95.39% at junction | 610.6447 mV |
+
+Passing still leaves a 5% BJT error at (13,5). Refine both axes,
+especially the stronger LO. Replay the last two rows with
+
+```sh
+sed -e 's/harmonics=3/harmonics=5/' -e 's/harmonics2=1/harmonics2=13/' tests/rf/bjt_mixer.cir | out/mirch -
+sed -e 's/harmonics=1/harmonics=7/' -e 's/harmonics2=1/harmonics2=7/' tests/rf/peak.cir | out/mirch -
+```
+
+For the transient replace each `tone(0 A F 0)` with `sin(0 A F 0 0 90)`.
+Replace HB and measurements with `.tran 1p 800n` and `.four 5Meg 21 v(c)`
+(use `v(out)` for the detector). Halving the step from 2 ps moved both
+peaks by less than 5 nV. Independent ngspice-47 runs with `.tran 1p 1u
+790n 1p`, `.options reltol=1e-6 abstol=1e-12 vntol=1e-9 nfreqs=22
+fourgridsize=10000` and `.four 5Meg v(c)` or `v(out)` gave 86.999 and
+610.645 mV. The [regression](check.py) also checks a weak BJT drive and
+integrates an imposed diode current by factoring the Shockley exponential
+into independent phase integrals.
 
 ## Would a 10 nA third harmonic limit pass?
 

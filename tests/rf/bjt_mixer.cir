@@ -1,0 +1,13 @@
+* Yocto V8-06. The shallow LO axis loses most of the base-current power.
+Vcc vcc 0 5
+Vb b_dc 0 .72
+Vrf n1 b_dc tone(0 50m 100Meg 0)
+Vlo in n1 tone(0 250m 105Meg 0)
+Rb in b 50
+Rc vcc c 200
+Q1 c b 0 qn
+.model qn npn (is=1e-15 bf=100 vaf=50 cje=1p cjc=.5p tf=100p)
+.hb freq=100Meg harmonics=3 freq2=105Meg harmonics2=1 rtol=1e-7
+.measure beat v(c) mag k=-1 l=1
+.measure rf v(c) mag k=1
+.end
