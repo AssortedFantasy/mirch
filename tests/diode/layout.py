@@ -28,6 +28,17 @@ def bias(run):
         name = "D1."+field
         row = run("sensitivity","--json","-","--wrt",name,text=deck)
         near(-row["results"]["i"]["derivatives"][name], slope)
+    # The one-sided slopes at zero perimeter and zero density survive
+    # the overflow guards on inactive exponential paths.
+    for field, src, slope in [
+        ("pj",deck.replace(SHAPE,"area=6p"),1e-12*density),
+        ("pj",deck.replace(SHAPE,"area=6p").replace("n=1.2","n=1.2 ikp=1u"),
+         1e-12*density/(1+math.sqrt(1e-12*density/1e-6))),
+        ("jsw",deck.replace("jsw=1p","jsw=0"),EDGE*density),
+        ("jtun",deck,-AREA*math.expm1(-.5/(30*KQ*300.15)))]:
+        name = "D1."+field
+        row = run("sensitivity","--json","-","--wrt",name,text=src)
+        near(-row["results"]["i"]["derivatives"][name], slope)
     src = ".param mask=6p\n"+deck.replace("area=6p","area={mask}")
     row = run("sensitivity","--json","-","--wrt","mask",text=src)
     near(-row["results"]["i"]["derivatives"]["mask"],1e-6*density)
@@ -93,11 +104,25 @@ Vd n 0 0 ac 1
 .measure i i(D1) mag
 """
     args = ("--noise","--input","Vd","--contributors","--sampled","-")
-    point = run(*args,text=src)["results"]["i"]["points"][0]
+    report = run(*args,text=src)
+    assert report["local_device_kelvin"] == {"D1":333.15}
+    point = report["results"]["i"]["points"][0]
     temp = 333.15
     # Equilibrium noise is 4 k T Re(Y). An extra copy scales Y linearly.
     y = (5e3*AREA+1e-3*EDGE)/(KQ*temp) + 1j*math.tau*5e8*(.01*AREA+1e-9*EDGE)
     near(point["output_psd"],4*K*temp*3*(y/(1+100*y)).real)
+    flicker = src.replace("is=5k","is=5k kf=1e-9 af=2").replace("0 0 ac","0 .1 ac")
+    one = flicker.replace("m=3","m=1")
+    def spectra(deck):
+        return run(*args,text=deck)["results"]["i"]["points"][0]["source_output_psd"]
+    for a, b in zip(spectra(one),spectra(flicker),strict=True):
+        near(3*a,b)
+    # No perimeter means no edge law, including in the choice of noise model.
+    plain = src.replace("pj=10u","pj=0")
+    inactive = plain.replace("jsw","ns=2 jtunsw=5p ikp=1n jsw")
+    a, b = (run(*args,text=deck)["results"]["i"]["points"][0] for deck in (plain,inactive))
+    near(a["output_psd"],b["output_psd"])
+    assert a["source_output_psd"][0] > 0
     run(*args,"--junction-shot","bidirectional",text=src.replace("jsw","ns=2 jsw"),error="E_NOISE_MODEL")
 
 

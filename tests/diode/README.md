@@ -81,6 +81,10 @@ coefficient of a geometry-aware diode.
   IK (IKF), IKR and IKP soften the corresponding forward, reverse and
   sidewall currents by dividing by `1 + sqrt(|I|/Iknee)`. A zero knee
   disables that correction. Fitted laws use net-current shot noise.
+  A zero perimeter removes all sidewall processes, including their noise.
+  M copies contribute M independent flicker powers at current I/M each.
+  The noise report lists local temperature overrides under
+  `local_device_kelvin`.
 - TLEV 0 and 1 use additive and fractional TCV respectively. Level 3 IBV
   gives the opposing breakdown current per m² at −BV, before knee
   correction. Ordinary leakage also flows there. A zero BV is rejected.

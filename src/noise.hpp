@@ -86,6 +86,7 @@ struct NoiseReport {
     vector<string> sources;
     vector<string> laws;
     double device_kelvin = 0;
+    vector<std::pair<string,double>> local_device_kelvin;
     vector<NoiseTrace> traces;
     vector<NoiseCross> cross;
     std::optional<double> reference_hz;

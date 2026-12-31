@@ -36,9 +36,11 @@ struct Generator {
         },NoiseModulation{direction<0 ? -1. : 1.,exponent}});
     }
 
-    void flicker(int a, int b, double current) {
+    // Independent copies see I/M each. Add their powers, not their amplitudes.
+    void flicker(int a, int b, long double current, double copies=1, long double area=1) {
         if (card.kf)
-            add(a,b,".1overf",card.kf * std::pow(std::abs((long double)current),card.af),1,card.af ? current : 1.);
+            add(a,b,".1overf",card.kf * std::pow(std::abs(current)/copies,card.af)*copies/area,
+                1,card.af ? double(current) : 1.);
     }
 
     void mos(const Vec& bias, const DCNodes* wide, double kelvin) {
@@ -179,7 +181,7 @@ vector<CurrentNoise> device_noise(const Device& d, const Vec& bias, const DCNode
             law = "diode_net_current_shot_no_equilibrium_noise";
             gen.add(a,b,".id",2*q*std::abs(current));
         }
-        gen.flicker(a,b,current);
+        gen.flicker(a,b,current,junction_multiplier(d));
         if (breakdown) law += "_no_avalanche_excess";
         if (extended) {
             double temp = temp_c + 273.15;

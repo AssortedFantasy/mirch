@@ -23,6 +23,7 @@ struct DiodeLayout {
     double celsius, area, perimeter, bottom, edge, overlap, series;
 };
 DiodeLayout diode_layout(const Device&, double ambient_k);
+double junction_multiplier(const Device&);
 double junction_temperature(const Device&, double ambient_k);
 double junction_conduction(const Device&, double ambient_k, double v);
 bool junction_simple_shot(const Device&);

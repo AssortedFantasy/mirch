@@ -47,14 +47,17 @@ int print(const NoiseReport& data, const NoiseRequest& req, const Stats& stats, 
         << ",\"spectrum\":\"one_sided\",\"resistor_kelvin\":" << data.resistor_kelvin
         << ",\"muted_resistors\":";
     strings(out,req.mute_resistors);
-    if (!data.local_kelvin.empty()) {
-        out << R"(,"local_resistor_kelvin":{)";
-        for (size_t i=0; i<data.local_kelvin.size(); ++i) {
-            const auto& [name,kelvin] = data.local_kelvin[i];
+    auto temperatures = [&](const char* field, const auto& values) {
+        if (values.empty()) return;
+        out << ',' << json(field) << ":{";
+        for (size_t i=0; i<values.size(); ++i) {
+            const auto& [name,kelvin] = values[i];
             out << (i ? "," : "") << json(name) << ':' << kelvin;
         }
         out << '}';
-    }
+    };
+    temperatures("local_resistor_kelvin",data.local_kelvin);
+    temperatures("local_device_kelvin",data.local_device_kelvin);
     if (!data.laws.empty()) {
         out << R"(,"device_kelvin":)" << data.device_kelvin << R"(,"noise_laws":)";
         strings(out,data.laws);

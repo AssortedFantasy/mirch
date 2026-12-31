@@ -136,7 +136,7 @@ Layout<T> layout(Read p, T ambient) {
     junction(bottom,p(Cjo),p(Vj),p(Cta),p(Tpb),area);
     junction(edge,p(Cjsw),p(Php),p(Ctp),p(Tphp),perimeter);
     bottom.forward.is = bottom.forward.is*area;
-    edge.forward.is = edge.forward.is*p(Jsw)*perimeter;
+    edge.forward.is = edge.forward.is*p(Jsw);
     // Without an explicit NS, sidewall leakage uses its own temperature
     // scale (NS=1) and the bottom junction's voltage characteristic.
     edge.forward.scale = choose(p(Ns)>0.,edge.forward.scale,bottom.forward.scale);
@@ -154,7 +154,7 @@ Layout<T> layout(Read p, T ambient) {
     T overlap = (epsilon_oxide*1e10)*p(Mult)*
         (plate(p(Lm),p(Wm),p(Xm),p(Xom)) + plate(p(Lp),p(Wp),p(Xp),p(Xoi)));
     return {bottom,edge,temp,area,perimeter,ibv,tunnel*p(Jtun)*area,
-            tunnel*p(Jtunsw)*perimeter,overlap};
+            tunnel*p(Jtunsw),overlap};
 }
 
 Layout<double> layout_at(const Vec& params, double ambient) {
@@ -167,10 +167,12 @@ template<class T>
 T emission(T sat, T z) {
     if constexpr (std::is_same_v<T,double>) return sat ? diode_current(sat,z) : 0.;
     else {
+        // At zero density the current vanishes but its one-sided slope
+        // is still expm1(z). Mask only the alternate logarithmic path.
         auto x = ir_select(sat>0.,z,0.);
         auto log_sat = ir_log(ir_select(sat>0.,sat,1.));
-        return ir_select(x < 700.,sat*ir_expm1(ir_min(x,700.)),
-                         ir_exp(ir_max(x,0.)+log_sat)-sat);
+        return ir_select(z <= 709.,sat*ir_expm1(ir_min(z,709.)),
+                         ir_select(sat>0.,ir_exp(ir_max(x,0.)+log_sat)-sat,0.));
     }
 }
 
@@ -189,6 +191,8 @@ template<class Read, class T>
 T conduction(Read p, const Layout<T>& g, T v) {
     auto f = g.bottom.forward, sw = g.edge.forward;
     T i = emission(f.is,v/f.scale);
+    // Apply IKP to a current density before multiplying by PJ. Dividing
+    // a zero current by a zero knee would lose the slope at PJ=0.
     T side = emission(sw.is,v/sw.scale);
     T z = -v/diode_scale(p(Ntun),g.temp);
     i = i - emission(g.tunnel,z);
@@ -205,7 +209,7 @@ T conduction(Read p, const Layout<T>& g, T v) {
     i = i - avalanche;
     i = knee(i,p(Ikf)*g.area);
     i = -knee(-i,p(Ikr)*g.area);
-    return i + knee(side,p(Ikp)*g.perimeter);
+    return i + knee(side,p(Ikp))*g.perimeter;
 }
 
 template<class Read, class T>
@@ -352,6 +356,7 @@ void bind_junction(Model& model, const vector<std::pair<string,double>>& fields)
         if (!law.params[key].differentiable || (key==Ns && !p[Ns])) continue;
         if (!p[Bv] && (key == Bv || key == Ibv || key == Tcv)) continue;
         if (key == Nbv && !p[Nbv]) continue;
+        if (geometry && key>=Ikf && key<=Ikp && !p[key]) continue;
         data->exposed_params.emplace_back(law.params[key].name,key);
     }
     model.physics_model = std::move(data);
@@ -434,12 +439,12 @@ bool valid_junction(const Vec& p, double temp) {
         const auto& e = g.edge;
         return positive(g.temp) && positive(g.area) && std::isfinite(g.perimeter) && g.perimeter>=0 &&
             (!p[W] || (positive(p[W]+p[Xw]) && positive(p[L]+p[Xw]))) &&
-            valid_diode(b.forward) && positive(e.forward.scale) && std::isfinite(e.forward.is) &&
+            valid_diode(b.forward) && positive(e.forward.scale) && std::isfinite(e.forward.is*g.perimeter) &&
             p[M]<=.95 && p[Fc]<=.95 && p[Mjsw]<=.95 && p[Fcs]<=.95 &&
             positive(b.phi0) && positive(b.phi) && positive(e.phi0) && positive(e.phi) &&
             scaled(b.cap,p[Cjo]) && scaled(e.cap,p[Cjsw]*g.perimeter) &&
             scaled(b.series,p[Rs]) && scaled(b.transit,p[Tt]) &&
-            std::isfinite(g.tunnel) && std::isfinite(g.tunnel_edge) && std::isfinite(g.overlap) &&
+            std::isfinite(g.tunnel) && std::isfinite(g.tunnel_edge*g.perimeter) && std::isfinite(g.overlap) &&
             (!p[Bv] || (positive(b.breakdown) && positive(g.ibv) &&
                 (p[Density] || g.ibv > -b.forward.is*std::expm1(-b.breakdown/b.forward.scale)))) &&
             std::isfinite(p[Ikf]*g.area) && std::isfinite(p[Ikr]*g.area) && std::isfinite(p[Ikp]*g.perimeter);
@@ -465,6 +470,10 @@ DiodeLayout diode_layout(const Device& d, double ambient) {
     return {g.temp-273.15,g.area,g.perimeter,g.bottom.cap,g.edge.cap,g.overlap,g.bottom.series};
 }
 
+double junction_multiplier(const Device& d) {
+    return layout_diode(d) ? d.physics->params[Mult] : 1.;
+}
+
 double junction_temperature(const Device& d, double ambient) {
     if (!layout_diode(d)) return ambient;
     const auto& p = d.physics->params;
@@ -474,14 +483,15 @@ double junction_temperature(const Device& d, double ambient) {
 bool junction_simple_shot(const Device& d) {
     if (!layout_diode(d)) return true;
     const auto& p = d.physics->params;
-    return !p[Jtun] && !p[Jtunsw] && !p[Ikf] && !p[Ikr] && !p[Ikp] &&
-           (!p[Jsw] || !p[Ns] || p[Ns]==p[N]);
+    if (p[Jtun] || p[Ikf] || p[Ikr]) return false;
+    if (!p[Pj] && !p[W]) return true;
+    return !p[Jtunsw] && (!p[Jsw] || (!p[Ikp] && (!p[Ns] || p[Ns]==p[N])));
 }
 
 DiodeData<double> junction_forward(const Device& d, double temp) {
     if (layout_diode(d)) {
         auto g = layout_at(d.physics->params,temp);
-        return {g.bottom.forward.is+g.edge.forward.is,g.bottom.forward.scale};
+        return {g.bottom.forward.is+g.edge.forward.is*g.perimeter,g.bottom.forward.scale};
     }
     return adjusted(d.physics->params,temp).forward;
 }

@@ -1,5 +1,6 @@
 #include "noise.hpp"
 #include "noise_devices.hpp"
+#include "junction_diode.hpp"
 #include "compact_noise.hpp"
 #include "dc.hpp"
 #include "mos_probe.hpp"
@@ -242,6 +243,10 @@ struct Sources {
         Vec extended;
         DCNodes precise;
         for (auto dev : modeled) {
+            if (layout_diode(*dev)) {
+                double local = junction_temperature(*dev,report.device_kelvin);
+                if (local != report.device_kelvin) report.local_device_kelvin.emplace_back(dev->name,local);
+            }
             // Separate the terminal before projection, even for tied pins
             // or a grounded drain. Only generator evaluation sees this
             // alias. The bias and the noise matrix retain their original size.
