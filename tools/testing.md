@@ -24,6 +24,14 @@ command. Each failed driver keeps its own complete log in `out/tests/`.
 Use `--time` for elapsed seconds per command and `--plan` to inspect the
 commands without building or running them.
 
+## Before a release
+
+The [electrical checks](../bench/qualification/README.md) run on each
+installed wheel and archive. The [historical replays](../bench/qualification/replay.md)
+and [paired corpus comparison](../bench/corpus/README.md) run separately.
+Compare design decisions [across CPUs](../docs/platforms.md) before
+[publishing the tested bytes](../packaging/maintainers.md).
+
 ## Parallel CLI checks
 
 ```sh

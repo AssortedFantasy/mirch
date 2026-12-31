@@ -23,3 +23,27 @@ agreement with the change in static gate charge. This last comparison
 checks the transient against the same model's bias evaluations. A shared
 model error can survive it. These probes do not establish model accuracy
 against hardware or replace the longer regression suites.
+
+## Checking a candidate
+
+Use the [unpublished artifacts](../../packaging/maintainers.md) for your
+platform. In an empty directory, create a virtual environment and install
+the wheel with `python -m pip install --no-index /path/to/mirch.whl` using
+its full filename. Check `mirch --version --json` from outside the checkout.
+Unset `MIRCH_BIN` and `PYTHONPATH`. The reported solver digest must match
+the executable in the matching archive. The archive and wheel file hashes
+are separate.
+
+- Run the [historical circuits](replay.md) against that installation.
+  Separate expected diagnostics from completed electrical predictions.
+- Use the [corpus tool](../corpus/README.md) with a second environment for
+  the previous version. For timing, get each installed native executable
+  with `python -I -c "import mirch; print(mirch.find_mirch())"`.
+- [Compare processors](../../docs/platforms.md) on the same design decisions.
+  Also check [isolated reference shifts](../pdk/README.md#does-the-ground-reference-change-the-answer)
+  with modules compiled for each host. A matching result on two CPUs can
+  still violate charge conservation.
+
+Investigate new crashes, wrong decisions, numerical failures and large
+cost or measurement changes. Repeat timed-out cases with smaller batches
+and a longer budget. Keep evidence of known limitations with the release.
