@@ -211,9 +211,14 @@ struct Signal {
 
     bool measure(const Query& q, double stop, Result& result) const {
         if (q.metric == Metric::Settled) {
+            double entry = infinity;
+            if (terms.size() == 1) {
+                const bool rise = terms.front().amplitude < 0;
+                entry = crossing(rise ? q.lower : q.upper,rise,0,stop);
+            }
             return settle_suffix(q,result,scale,infinity,[&](const Query& probe, Result& r) {
                 return measure(probe,stop,r);
-            });
+            },entry);
         }
         result.unit = unit(q);
         if (q.metric == Metric::Value) {

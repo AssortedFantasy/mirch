@@ -122,7 +122,8 @@ void Meter::Settlement::segment(const Options& opt, const Query& q, Result& r,
 // The extrema of [t,to] move inward as t increases. This remains true
 // under ringing, bias drift, or a billion intervening threshold crossings.
 bool settle_suffix(const Query& q, Result& out, long double scale, double period,
-                   const std::function<bool(const Query&, Result&)>& measure) {
+                   const std::function<bool(const Query&, Result&)>& measure,
+                   double monotone_entry) {
     out = {"s",0,"uncertain_settling"};
     if (!std::isfinite(scale)) return false;
     const double eps = std::numeric_limits<double>::epsilon();
@@ -159,6 +160,15 @@ bool settle_suffix(const Query& q, Result& out, long double scale, double period
     if (!(start < -guard)) {
         if (start > guard) out = {"s",q.from};
         return supported;
+    }
+
+    // A monotone response with a clear violation and an in-band end
+    // can only enter once. On a slow tail, the values just either side
+    // of that crossing may round alike even when the time is resolvable.
+    if (std::isfinite(monotone_entry)) {
+        if (q.from < monotone_entry && monotone_entry < q.to)
+            out = {"s",monotone_entry};
+        return true;
     }
 
     // Search positive binary64 timestamps in representation order. The

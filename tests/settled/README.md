@@ -75,6 +75,23 @@ common-mode cancellation, directional entry, touches and unresolved
 jumps. [The CLI check](check.py) adds a real line delay, a capacitor
 current jump, component edits, independent domains and malformed inputs.
 
+## How close to the final voltage?
+
+A single DC-driven RC pole is monotone. A clear violation followed by
+an in-band final value establishes a unique entry. For a rising charge
+from zero to V through a time constant τ, that time is τ ln(V/(V−L))
+at the lower limit L. The same logarithm works for a falling response
+using the upper limit and the initial distance to the asymptote.
+
+In Zepto Z4-03, V = 1 MV, L = 999999.9 V and τ = 1 ns. The
+[CLI check](check.py) gives 16.118095651 ns for the parsed inputs.
+At `d643c49` a local voltage check around entry returned
+`uncertain_settling` because the remaining slope was too small.
+The one-pole method now checks the full window and its end against
+the original roundoff margin before accepting an analytic entry.
+An unresolved final contact still gives `uncertain_settling`.
+Multi-pole and periodic signals retain the local checks below.
+
 ## Which of a billion cycles was the last to overshoot?
 
 [This RC startup](startup.cir) has a 1 s time constant and a 100 MHz

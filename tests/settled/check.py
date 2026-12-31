@@ -148,6 +148,34 @@ for args, tol in [((), 3e-21), (("--generic",), 8e-12)]:
     time(row, "ready", 1e-6*math.log(10), tol)
     time(row, "wide", 1e-6)
 
+# One pole enters once. Near the asymptote use the actual parsed gap
+# to the rail, even if neighboring samples round to the same voltage.
+for rail in (1., 1e3, 1e6):
+    limit = rail * (1 - 1e-7)
+    narrow = rail * (1 - 1e-11)
+    row = run(f"""V1 x 0 {rail}
+R1 x y 1k
+C1 y 0 1p ic=0
+.tran to=40n init=given
+.measure up v(y) settled lower={limit} upper={2*rail-limit} to=20n
+.measure down v(0,y) settled upper={-limit} from=1n
+.measure flow i(V1) settled lower={-rail*1e-10}
+.measure tight v(y) settled lower={narrow}
+.measure early v(y) settled lower={limit} to=15n
+.measure late v(y) settled lower={limit} from=18n
+.measure touch v(y) settled lower={rail}
+.measure tiny v(y) settled lower={rail*(1-1e-14)}
+""", status="incomplete")
+    assert row["stats"]["method"] == "exact-rc"
+    for name in ("up", "down"):
+        time(row, name, 1e-9*math.log(rail/(rail-limit)))
+    time(row, "flow", 1e-9*math.log(1e7))
+    time(row, "tight", 1e-9*math.log(rail/(rail-narrow)))
+    time(row, "late", 18e-9)
+    missing(row, "early", "not_settled")
+    missing(row, "touch", "uncertain_settling")
+    missing(row, "tiny", "uncertain_settling")
+
 pulse = (here.parent / "pulse/billion.cir").read_text()
 row = run(pulse, "--ask", "ready v(out) settled upper=.5",
           "--ask", "missing v(out) settled lower=.5", status="incomplete")
