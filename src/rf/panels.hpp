@@ -1,6 +1,7 @@
 #pragma once
 
 #include "basis.hpp"
+#include "../device_plan.hpp"
 #include <algorithm>
 #include <complex>
 #include <cmath>
@@ -13,12 +14,34 @@ namespace mirch::rf {
 // difference of two clipped squares, smooth through a D/S exchange.
 // Only the |Vds| factor needs the third surface. Share common boundaries.
 using Surface = std::tuple<int,int,double>;
+inline bool body_switch(const Device& d) {
+    return (d.kind == Kind::NMOS || d.kind == Kind::PMOS) &&
+           d.model.level == 1 && d.model.gamma != 0 && d.pin[0] != d.pin[2];
+}
 inline vector<Surface> mos_surfaces(const Circuit& c) {
     std::set<Surface> unique;
     for (const auto& d : c.devices) {
+#ifdef MIRCH_BSIM4
+        // BSIM4 changes orientation on the intrinsic channel, behind
+        // the drain and source contacts. Leave tunneling on its own grid.
+        if (c.opt.harmonics2 && d.bsim && !d.bsim_gate_current) {
+            auto pins = bsim_intrinsic_pins(d);
+            if (pins[0] != pins[2]) unique.emplace(pins[0],pins[2],0.);
+        }
+#endif
         if ((d.kind != Kind::NMOS && d.kind != Kind::PMOS) ||
-            d.model.level != 1 || d.model.gamma != 0 || d.pin[0] == d.pin[2]) continue;
+            d.model.level != 1 || d.pin[0] == d.pin[2]) continue;
         auto [drain,gate,source,body] = d.pin;
+        if (d.model.gamma != 0) {
+            if (!c.opt.harmonics2) continue;
+            unique.emplace(drain,source,0.);
+            double sign = d.kind == Kind::NMOS ? 1 : -1;
+            for (int active : {source,drain}) if (active != body) {
+                unique.emplace(active,body,0.);
+                unique.emplace(active,body,-sign*2*d.model.phi);
+            }
+            continue;
+        }
         unique.emplace(gate,source,d.model.vto);
         unique.emplace(gate,drain,d.model.vto);
         if (d.model.lambda != 0) unique.emplace(drain,source,0.);
@@ -93,13 +116,18 @@ public:
     template<class Coefficient>
     void add(int count, Coefficient get, int p, int n, double threshold) {
         if (p == n) return;
+        trace(count,[&](int h){ return get(p,h) - get(n,h) - (h ? 0 : threshold); });
+    }
+
+    template<class Coefficient>
+    void trace(int count, Coefficient coefficient) {
         wave.resize(count);
-        wave[0] = get(p,0) - get(n,0) - threshold;
+        wave[0] = coefficient(0);
         double swing = 0;
         curvature = sixth = 0;
         int order = 0;
         for (int h = 1; h < count; ++h) {
-            wave[h] = get(p,h) - get(n,h);
+            wave[h] = coefficient(h);
             if (wave[h] == 0.) continue;
             order = h;
             swing += 2*std::abs(wave[h]);
@@ -116,11 +144,64 @@ public:
     }
 };
 
+// With body effect, cutoff and saturation occur when u = sign*(Vg-Vpin-Vto)
+// equals the threshold shift of the active source. The clipped and tangent
+// pieces are linear. On the square-root piece, squaring gives a polynomial
+// of twice the order. Discard roots outside the physical branch. D/S
+// and body-law transitions already have their own cuts.
+template<class Coefficient>
+void body_cuts(Boundaries& boundaries, const Device& d, int h, Coefficient get) {
+    auto [drain,gate,source,body] = d.pin;
+    double sign = d.kind == Kind::NMOS ? 1 : -1;
+    double gamma = d.model.gamma, root = std::sqrt(d.model.phi);
+    enum Piece { Clip, Tangent, Root };
+    for (int pin : {source,drain}) {
+        auto u = [&](int k) {
+            return sign*(get(gate,k)-get(pin,k)-(k ? 0 : d.model.vto));
+        };
+        auto trace = [&](int count, auto coefficient, Piece piece, int active) {
+            auto& cuts = boundaries.cuts;
+            size_t first = cuts.size();
+            boundaries.trace(count,coefficient);
+            auto outside = [&](double phase) {
+                Complex z = std::polar(1.,phase);
+                auto drop = [&](int a, int b) {
+                    Complex v{};
+                    for (int k = h; k > 0; --k) v = (v+(get(a,k)-get(b,k)))*z;
+                    return sign*((get(a,0)-get(b,0)).real()+2*v.real());
+                };
+                double s = drop(source,body), r = drop(drain,body);
+                double vsb = std::min(s,r);
+                if (piece == Clip) return vsb > -2*d.model.phi;
+                if ((active == source ? s : r) > vsb) return true;
+                if (piece == Tangent) return vsb > 0 || vsb < -2*d.model.phi;
+                return vsb < 0 || drop(gate,pin)-sign*d.model.vto < -gamma*root;
+            };
+            cuts.erase(std::remove_if(cuts.begin()+first,cuts.end(),outside),cuts.end());
+        };
+        trace(h+1,[&](int k) { return u(k)+(k ? 0 : gamma*root); },Clip,-1);
+        // Expand (u + gamma*root)^2 - gamma^2*(phi + Vsb) so the
+        // constant terms cancel before rounding at small overdrive.
+        Spectrum square(2*h+1);
+        for (int k = 0; k <= 2*h; ++k)
+            for (int j = k-h; j <= h; ++j)
+                square[k] += u(j)*u(k-j);
+        for (int active : {source,drain}) {
+            auto vsb = [&](int k) { return sign*(get(active,k)-get(body,k)); };
+            trace(h+1,[&](int k) { return u(k)-gamma*vsb(k)/(2*root); },Tangent,active);
+            trace(2*h+1,[&](int k) {
+                return k > h ? square[k] : square[k]+gamma*(2*root*u(k)-gamma*vsb(k));
+            },Root,active);
+        }
+    }
+}
+
 // The device stamps are unchanged. On each constant-threshold MOS arc
 // the channel current is cubic at most in the terminal voltages, and
 // slopes are quadratic. Including the Fourier test function, neither
-// integrand exceeds order 4*harmonics. Limit the advance of that highest
-// mode to one turn per Gauss panel and check again with finer panels.
+// integrand exceeds order 4*harmonics. For body effect, diodes and
+// compact models this only sets a starting density. Always test again
+// on finer panels before accepting the projection.
 struct Panels {
     struct Node { Complex z; double weight; };
     vector<Node> rule;
@@ -138,18 +219,36 @@ struct Panels {
         build(boundaries.cuts,opt.samples,!extra.empty(),prescribed);
     }
 
+    // A 20-point Gauss panel spans up to 3.7 cycles of the highest
+    // mode (4h). Each half then needs at most 14 points. For a unit
+    // sinusoid over r cycles, the mean error of an n-point rule is
+    // bounded by (n!)^4 * (2 pi r)^(2n) / ((2n+1) * ((2n)!)^3).
+    // Each of the five (n,r) choices below keeps this under 6e-17.
+    static int strip_count(int h) { return (40*h+36)/37; }
+
+    static int strip_width(int h, int size, const vector<Surface>& surfaces, const Circuit& c) {
+        // Each cut adds at most one panel. Each order-h surface has at
+        // most 2h roots. A body-dependent device adds, for each end, one
+        // clip and two tangent equations plus two order-2h squares.
+        long long count = surfaces.size();
+        for (const auto& d : c.devices) if (body_switch(d)) count += 2*(1+2+2*2);
+        int refinement = size/round_grid(std::max(16,4*h+1));
+        return int(std::min(1LL<<20,20LL*(strip_count(h)+2*h*count)*refinement));
+    }
+
     // At fixed second phase each surface is a one-dimensional
     // trigonometric polynomial again. Its coefficients are the
     // columns already synthesized by the second-axis inverse FFT.
     template<class Coefficient>
-    Panels(int h, int size, const vector<Surface>& surfaces, Coefficient get)
+    Panels(int h, int size, const vector<Surface>& surfaces, Coefficient get, const Circuit& c)
         : order(h), bins(size) {
         Boundaries boundaries;
         for (auto [p,n,threshold] : surfaces) boundaries.add(h+1,get,p,n,threshold);
-        build(boundaries.cuts,0,true,false);
+        for (const auto& d : c.devices) if (body_switch(d)) body_cuts(boundaries,d,h,get);
+        build(boundaries.cuts,0,true,false,true);
     }
 
-    void build(Vec& cuts, int samples, bool adaptive, bool prescribed) {
+    void build(Vec& cuts, int samples, bool adaptive, bool prescribed, bool strip = false) {
         std::sort(cuts.begin(),cuts.end());
         // Positive nodes and weights of the symmetric Gauss-Legendre rule.
         constexpr double roots[] = {.12523340851146892,.3678314989981802,.5873179542866175,
@@ -159,17 +258,30 @@ struct Panels {
         // An explicit samples request counts points, not panels. Preserve
         // the ratio between the base grid and each doubled-grid test.
         int initial = round_grid(std::max({16,4*order+1,samples}));
-        int count = std::max(4*order+1,(initial+11)/12);
+        int count = strip ? strip_count(order) : std::max(4*order+1,(initial+11)/12);
         // Slope cuts on a prescribed gate already locate narrow knees.
         // Try a six-point rule only on that first adaptive mesh. Keep
         // the full twelve points on each half-panel of the independent
         // refinement, on loaded gates and for explicit sample counts.
         constexpr double short_roots[] = {.23861918608319691,.6612093864662645,.932469514203152};
         constexpr double short_weights[] = {.46791393457269104,.3607615730481386,.17132449237917036};
+        constexpr double long_roots[] = {.10805494870734367,.31911236892788974,.5152486363581541,
+                                         .6872929048116855,.827201315069765,.9284348836635735,
+                                         .9862838086968123};
+        constexpr double long_weights[] = {.2152638534631578,.2051984637212956,.18553839747793782,
+                                           .15720316715819355,.12151857068790319,.08015808715976021,
+                                           .03511946033175186};
+        constexpr double wide_roots[] = {.07652652113349733,.22778585114164508,.37370608871541955,
+                                          .5108670019508271,.636053680726515,.7463319064601508,
+                                          .8391169718222188,.9122344282513259,.9639719272779138,
+                                          .9931285991850949};
+        constexpr double wide_weights[] = {.15275338713072585,.14917298647260375,.14209610931838205,
+                                            .13168863844917663,.11819453196151842,.10193011981724044,
+                                            .08327674157670475,.06267204833410906,.04060142980038694,
+                                            .017614007139152118};
+        constexpr double eight_roots[] = {.1834346424956498,.525532409916329,.7966664774136267,.9602898564975363};
+        constexpr double eight_weights[] = {.362683783378362,.31370664587788727,.22238103445337448,.10122853629037626};
         bool brief = prescribed && adaptive && !samples && bins == initial;
-        int pairs = brief ? 3 : 6;
-        const double* points = brief ? short_roots : roots;
-        const double* scale = brief ? short_weights : weights;
         for (size_t i = 1; i < cuts.size(); ++i) {
             double width = cuts[i] - cuts[i-1];
             // Refine even the narrowest adaptive panel. Increasing
@@ -177,6 +289,15 @@ struct Panels {
             int panels = !adaptive ? int(std::ceil(count*(bins/initial)*(width/turn)))
                                    : int(std::ceil(count*(width/turn)))*(bins/initial);
             if (panels == 0) continue;
+            // Use fewer points on short arcs and independent halves.
+            double turns = 4*order*(width/turn)/panels;
+            struct Rule { int pairs; const double* points; const double* scale; };
+            Rule rule6{3,short_roots,short_weights}, rule12{6,roots,weights};
+            Rule rule8{4,eight_roots,eight_weights};
+            Rule rule14{7,long_roots,long_weights}, rule20{10,wide_roots,wide_weights};
+            auto [pairs,points,scale] = !strip ? (brief ? rule6 : rule12) :
+                turns <= .1 ? rule6 : turns <= .4 ? rule8 : turns <= 1.25 ? rule12 :
+                turns <= 1.85 ? rule14 : rule20;
             if (rule.size() + 2LL*pairs*panels > 1<<20)
                 throw Error("E_HB_SIZE", "Too many HB quadrature panels.");
             double r = width/(2*panels);

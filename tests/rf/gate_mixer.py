@@ -54,6 +54,39 @@ def check(mode, transient):
     assert abs(phasor(shifted)+1j*reference) < 1e-10
 
 
+def check_reversal():
+    # With both contacts resistive, BSIM4 changes orientation at the
+    # internal D/S crossing. A 90 degree RF rotation multiplies IF by j.
+    deck = """Vrf in 0 tone(0 .05 2.45G 0)
+Vlo lo 0 tone(.7 .1 2.4G 0)
+R1 out 0 200
+C1 out 0 1p
+M1 in lo out 0 n4 w=40u l=100n
+.model n4 nmos (level=54 version=4.8.3 igcmod=0 igbmod=0 rgatemod=3
++ rbodymod=1 rsh=17 rshg=8 vth0=.44 u0=.06)
+.hb freq=2.4G harmonics=3 freq2=2.45G harmonics2=1 rtol=1e-7
+.measure re v(out) real k=-1 l=1
+.measure im v(out) imag k=-1 l=1
+.measure dc v(out) real
+.end
+"""
+
+    def measure(source):
+        row = run(source)
+        return complex(row['re'], row['im']), row['dc']
+
+    coarse, dc = measure(deck)
+    rotated, mean = measure(deck.replace('2.45G 0)', '2.45G 90)'))
+    assert abs(rotated-1j*coarse) < 1e-11 and abs(mean-dc) < 1e-11, (coarse, rotated)
+    # ngspice 47, 20–40 ns at 0.25 ps. The low RF order omits about
+    # 31 uV of conversion. Resolving the crossing alone cannot restore it.
+    target = complex(-.00023388936, .00517325704)
+    fine, bias = measure(deck.replace('harmonics2=1', 'harmonics2=3'))
+    assert abs(abs(coarse)-abs(target)) < 32e-6, coarse
+    assert abs(fine-target) < 30e-9 and abs(bias-.00013810655) < 20e-9, (fine, bias)
+
+
 if __name__ == "__main__":
+    check_reversal()
     check(0, 992.185e-6)
     check(3, 76.741e-6)

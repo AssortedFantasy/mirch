@@ -146,3 +146,71 @@ C1 out 0 1p
     y = phasor(run(fine), 'if')
     close(y, target, 7e-6)
     close(y, phasor(run(reverse.replace('k=-1 l=1', 'k=1 l=-1')), 'if'), 1e-12)
+    check_switches(run, phasor, close, mixer, axes)
+
+
+def check_switches(run, phasor, close, mixer, axes):
+    # With body effect the active source can move from reverse to
+    # forward body bias. Integrate the signed channel law in time.
+    def channel(rf, gate, v, gamma):
+        s = min(rf, v)
+        root = math.sqrt(.6)
+        shift = gamma*(math.sqrt(.6+s)-root if s >= 0 else s/(2*root))
+        over = max(0., gate-.4-s-shift)
+        drop = min(over, abs(rf-v))
+        return math.copysign(.04*drop*(over-.5*drop)*(1+.05*abs(rf-v)), rf-v)
+
+    def body_ode(t, v):
+        rf = .1*math.cos(math.tau*110e6*t+math.pi/6)
+        gate = .9+.9*math.cos(math.tau*100e6*t)
+        return (channel(rf, gate, v, .4)-v/500)*1e12
+
+    body = mixer.replace('lambda=.05', 'lambda=.05 gamma=.4 phi=.6')
+    coarse = body.replace(axes, 'freq=100Meg harmonics=7 freq2=110Meg harmonics2=2')
+    fine = body.replace(axes, 'freq=100Meg harmonics=13 freq2=110Meg harmonics2=3')
+    target = settle(body_ode, 1e-7, 2, 16384, [1])[0]
+    y = phasor(run(coarse), 'if')
+    close(y, target, 115e-6)
+    close(phasor(run(fine), 'if'), target, 6e-6)
+    # The mirrored circuit exchanges drain and source as well.
+    mirror = coarse.replace('in lo out', 'out lo in').replace('nmos', 'pmos')
+    mirror = mirror.replace('vto=.4', 'vto=-.4').replace('0 .1 ', '0 -.1 ')
+    mirror = mirror.replace('.9 .9 ', '-.9 -.9 ')
+    close(phasor(run(mirror), 'if'), -y, 1e-12)
+    # A weak shunt diode changes the load without removing the cuts.
+    shunt = coarse.replace('R1 out', 'D1 out 0 df\n.model df d (is=1n)\nR1 out')
+    assert 1e-7 < abs(phasor(run(shunt), 'if')-y) < 2e-7
+
+    # Both channels switch on a common load. At (11,2) the final
+    # independent projection used to exceed a million samples.
+    differential = """Vrfp p 0 tone(0 .1 110Meg 0)
+Vrfn n 0 tone(0 -.1 110Meg 0)
+Vlop gp 0 tone(.9 .9 100Meg 0)
+Vlon gn 0 tone(.9 -.9 100Meg 0)
+M1 p gp out 0 nsw w=40u l=1u
+M2 n gn out 0 nsw w=40u l=1u
+.model nsw nmos (level=1 vto=.4 kp=1m lambda=.05)
+R1 out 0 500
+C1 out 0 1p
+.hb freq=100Meg harmonics=11 freq2=110Meg harmonics2=2 rtol=1e-7
+.measure if_real v(out) real k=-1 l=1
+.measure if_imag v(out) imag k=-1 l=1
+.measure dc v(out) real
+.end
+"""
+
+    def differential_ode(t, v, gamma=0):
+        rf = .1*math.cos(math.tau*110e6*t)
+        lo = .9*math.cos(math.tau*100e6*t)
+        return (channel(rf, .9+lo, v, gamma)+channel(-rf, .9-lo, v, gamma)-v/500)*1e12
+
+    dc, target = settle(differential_ode, 1e-7, 2, 16384, [0, 1])
+    result = run(differential)
+    close(phasor(result, 'if'), target, 1e-6)
+    close(result['dc'], dc, .5e-6)
+
+    # The body law creates many candidate cuts on both transistors.
+    # Only roots on the active branch need a panel of their own.
+    both = differential.replace('lambda=.05', 'lambda=.05 gamma=.4 phi=.6')
+    target = settle(lambda t, v: differential_ode(t, v, .4), 1e-7, 2, 16384, [1])[0]
+    close(abs(phasor(run(both), 'if')), abs(target), 1.5e-6)

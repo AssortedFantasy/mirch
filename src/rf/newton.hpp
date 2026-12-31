@@ -122,8 +122,8 @@ struct Balance {
             [](const Device& d) { return d.kind == Kind::NPN || d.kind == Kind::PNP; });
         switched = active.opt.harmonics2 && !surfaces.empty() &&
             std::all_of(active.devices.begin(),active.devices.end(),[](const Device& d) {
-                return (d.kind == Kind::NMOS || d.kind == Kind::PMOS) &&
-                       d.model.level == 1 && d.model.gamma == 0;
+                return d.kind == Kind::D || (d.model.level == 1 &&
+                       (d.kind == Kind::NMOS || d.kind == Kind::PMOS));
             });
         // At omitted frequencies an ideal voltage drive can absorb any
         // current without moving its terminal. Trace it before reduction.
@@ -404,12 +404,7 @@ struct Balance {
         const int n = panels.rule.empty() ? g.size() : int(panels.rule.size());
         const int p = int(pins.size());
         const int order = g.transpose ? nonlinear.opt.harmonics2 : nonlinear.opt.harmonics;
-        // One extra panel per cut and at most 2*order roots per surface.
-        int width = n/g.b.n;
-        if (g.panels) {
-            int refinement = g.a.n/round_grid(std::max(16,4*order+1));
-            width = int(std::min(1LL<<20,12LL*(4*order+1+2LL*order*int(surfaces.size()))*refinement));
-        }
+        int width = g.panels ? Panels::strip_width(order,g.a.n,surfaces,nonlinear) : n/g.b.n;
         const Strips strips(g,width,order,jac,half && !g.panels);
         const int storage = strips.size();
         if (n > (1<<20) || 3LL*storage*p > 8000000)
@@ -469,7 +464,7 @@ struct Balance {
                 auto get = [&](int i, int k) {
                     return i < 0 ? Complex{} : nodes[reduced[i]][strips.index(k,l)];
                 };
-                arc.emplace(order,g.a.n,surfaces,get);
+                arc.emplace(order,g.a.n,surfaces,get,nonlinear);
                 samples += int(arc->rule.size());
                 if (samples > (1<<20) || int(arc->rule.size()) > strips.width)
                     throw Error("E_HB_SIZE","HB switching panels exceed the phase budget.");
@@ -873,7 +868,7 @@ inline Vec steady(Balance& equations, Vec x, Vec& low) {
             // If both axes keep refining, integrate the harder one
             // between MOS region crossings at each outer FFT phase.
             // Restart Newton at the current solution with a fresh Jacobian.
-            if (!panels && !c.opt.samples && equations.switched &&
+            if (!panels && !c.opt.samples && !equations.gate_current && !equations.surfaces.empty() &&
                 a >= 64 && z >= 64 && need_a && need_z) {
                 transpose = equations.norm(half.a,trial.scale) < equations.norm(half.z,trial.scale);
                 panels = true;

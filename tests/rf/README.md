@@ -316,8 +316,10 @@ subdivision reports `E_HB_ALIAS` or `E_HB_SIZE`.
 For two axes Mirch starts with an FFT and checks the sign of each surface
 separately. If all samples are on one side but a curvature bound allows
 a crossing, it refines. A second hidden excursion on a surface already
-crossed elsewhere can still escape that check. Other device models and
-body-dependent thresholds lack these region tests.
+crossed elsewhere can still escape that check. The FFT checks linear
+voltage differences, including intrinsic BSIM4 Vds and the joins of
+the level-1 body law. It can miss a narrow excursion of the shifted
+threshold before switching to panels.
 
 **An accurate integral can still give the wrong decision.** With a 5 Ω
 drain load in [the same test](regions.py), order 3 gives a 6.133 mA spur,
@@ -327,9 +329,10 @@ omitted voltage harmonics. Raising only the quadrature density misses it.
 
 ## A switching mixer with two difficult phase integrals
 
-When only constant-threshold level-1 MOS devices are nonlinear and both
-FFT axes still need refinement at 64 or more phases each, Mirch can
-split the harder axis at region boundaries. At every phase of the outer
+When both FFT axes still need refinement at 64 or more phases each,
+Mirch can split the harder axis at MOS region boundaries. A shunt diode
+can share that grid. BSIM4 with tunneling stays on the gate-current
+path described below. At every phase of the outer
 FFT, its inverse transform gives all the inner Fourier coefficients.
 The one-axis crossing search and Gauss rule then apply to this row.
 Keep the signed mode frequencies in the original tone order, even when
@@ -337,6 +340,34 @@ the second tone has the larger integration error. The independent check
 bisects each Gauss panel and doubles the FFT length. An explicit
 `samples` request keeps the uniform two-axis grid. The same sample and
 storage limits apply.
+
+For each candidate source, level-1 cutoff and saturation require the
+signed gate overdrive relative to one end to equal the body shift.
+Squaring the reverse-bias equation gives a trigonometric polynomial
+of twice the voltage order. The forward tangent and clip are linear.
+BSIM4 uses the **intrinsic** drain and source for reversal cuts.
+On a constant-threshold level-1 arc the highest harmonic of a projected
+stamp is at most four times the retained order. A 20-point Gauss rule
+can span 3.7 cycles of that harmonic. Shorter arcs and the independent
+halves use 6 to 14 points. Each rule has a mean error bound below
+6e-17 per unit sinusoid in exact arithmetic. Other models rely on the
+finer-grid check.
+
+At `9cc8025`, Yocto V8-22 exhausted the phase budget on the body-effect
+mixer at (7,2) and the differential pair at (11,2). The [RK4 checks](regions.py)
+now put the body-effect IF within 111 µV of 20.40414 + j16.63163 mV,
+and within 6 µV at (13,3). The differential IF is 57.70891 mV against
+57.70966 mV by RK4. Giving both switches body effect yields 57.37671 mV
+against 57.37812 mV. The phase limit remains 1,048,576 samples per
+evaluation.
+
+Run `python3 tests/rf/gate_mixer.py out/mirch-models` for Yocto V8-07.
+At (3,1) the reversing switch gives 5.147402 mV at 50 MHz. At (3,3)
+it gives 5.178537 mV. With the same BSIM4 model, ngspice 47 gives
+5.178535 and 5.178542 mV. Replace both tones with cosines, use
+`interp reltol=1e-7 abstol=1e-15 vntol=1e-10` and project the last
+20 ns of a 40 ns transient with output and maximum steps of 0.5 and
+0.25 ps. Accurate phase integration alone cannot repair low RF order.
 
 At `9b484b9`, Yocto 24 exhausted the sample budget at orders (1,1).
 Integrating at switching boundaries resolves that projection, but it
