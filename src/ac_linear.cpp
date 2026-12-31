@@ -403,7 +403,7 @@ bool tie_responses(const Entries& matrix, const Vec& drive, Vec& x, Vec& low,
 // voltage separately retains a weak shunt among large opposing terms.
 template<int parts>
 int defect(const Circuit& c, const Entries& matrix, const Vec& x, const Vec& tail,
-           const Vec& drive, Vec& rhs, bool refine, bool* idle = nullptr) {
+           const Vec& drive, Vec& rhs, bool refine, bool* cancelled = nullptr) {
     struct Anchor {
         Sum coefficient;
         double weight = -1;
@@ -468,15 +468,19 @@ int defect(const Circuit& c, const Entries& matrix, const Vec& x, const Vec& tai
             error += std::abs(row.residual.value());
             scale += row.magnitude;
         }
-        // A bridge can appear idle when a small asymmetry was rounded
-        // out on another row. Check this zero against a wider correction.
-        if (idle && !scale)
-            for (int k=0; k<parts; ++k)
-                for (const auto& a : rows[r+k].common)
-                    if (a.weight > 0) *idle = true;
         // A fixed ampere allowance could accept an entirely missing
         // current when the AC drive is small.
-        if (bad < 0 && (!(error <= 1e-10L*scale) || !std::isfinite(scale))) bad = r/parts;
+        bool failed = !(error <= 1e-10L*scale) || !std::isfinite(scale);
+        if (bad < 0 && failed) bad = r/parts;
+        // A bridge can appear idle when a small asymmetry was rounded
+        // out on another row. Only widen corrections for cancellation:
+        // the current scale after differencing is smaller than a single
+        // original product. A tiny undriven network can instead have
+        // uniformly small terms and needs the local correction.
+        if (cancelled && (failed || !scale))
+            for (int k=0; k<parts; ++k)
+                for (const auto& a : rows[r+k].common)
+                    if (a.weight > scale) *cancelled = true;
     }
     if (bad >= 0 || refine) {
         rhs.resize(x.size());
@@ -562,11 +566,11 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
         // A port can be almost perfectly matched. A small relative KCL
         // error need not resolve its *reflected* wave, so let the caller
         // ask for one correction even when the ordinary test passes.
-        bool idle = false;
-        int bad = defect<parts>(c,matrix,x,tail,drive,rhs,refine,pass ? nullptr : &idle);
+        bool cancelled = false;
+        int bad = defect<parts>(c,matrix,x,tail,drive,rhs,refine,&cancelled);
         if (bad >= 0 && !pass && tie_idle<parts>(c,drive,x,tail))
             bad = defect<parts>(c,matrix,x,tail,drive,rhs,refine);
-        if (pass < 4 && (bad >= 0 || idle)) {
+        if (pass < 4 && cancelled && (bad >= 0 || !pass)) {
             auto correction = expanded_residual(matrix,drive,x,tail);
             if (!correction.empty()) {
                 rhs.swap(correction);

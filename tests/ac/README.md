@@ -244,14 +244,21 @@ in the AC test forces current through the bridge.
 As a numerical stress test, add `Gextra no 0 nf 0 1e-21`. At 1 Hz
 the old probe current was off by 4.7%. At 70 Hz a first solve even
 returned zero. Both outputs can pass a relative check while their
-difference is wrong. When balance fails or the first pass shows a
-zero current scale from cancelling nonzero terms, Mirch now retains
-product and sum tails on every row to form a correction. The original
-balance checks still decide acceptance. The two supernode equations
+difference is wrong. If a failed row's current scale is smaller
+than an original voltage product, or the first pass shows zero scale
+from cancelling nonzero terms, Mirch now retains product and sum
+tails on every row to form a correction. The original balance checks
+still decide acceptance. The two supernode equations
 predict −100.56666 − j21.01889 yA at 70 Hz. The observed relative
 error was 6.91 × 10⁻¹⁵ or less. The two-word response still limits
 resolution. At 10⁻²⁴ S, 24 of 101 log-spaced points from 1 Hz to
 1 MHz gave `E_RESIDUAL` on the same circuit.
+
+Widening every failed correction also disturbed the idle filter
+states of a terminated two-port at `d85c9ec`. Uniformly tiny terms
+on an undriven stage need the ordinary local correction. Replay
+`python3 tests/consolidated/channels.py out/mirch --case 9`. All 46
+midpoints now pass, with maximum absolute S error 7.78 × 10⁻¹⁶.
 
 This sufficient test can miss equalities. A loaded divider can round
 both terminals to the same high word. When that would leave just a
