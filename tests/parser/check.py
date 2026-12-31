@@ -15,7 +15,7 @@ def run(binary, path, body, *args, error="", detail=""):
     if error:
         if (p.returncode and record.get("status") == "invalid"
                 and record["error"]["code"] == error and detail in record["error"]["message"]):
-            return
+            return record["error"]["message"]
         expected = f"{error} {detail}"
     elif p.returncode == 0 and not p.stderr:
         return record["devices"]
@@ -526,6 +526,16 @@ R2 a 0 quiet 4k
         error="E_PARAM", detail="cyclic")
     load.write_text(".include top.cir\n")
     run(binary, deck, case, error="E_INCLUDE", detail="recursive")
+    # A nested failure reports the innermost site first, then each caller once.
+    child = directory / "child.inc"
+    load.write_text(".include child.inc\n")
+    for content, code in [('.include "my load.inc"', "E_INCLUDE"),
+                          (".include missing.inc", "E_IO"), (".bad", "E_DIRECTIVE")]:
+        child.write_text(content)
+        message = run(binary, deck, case, error=code)
+        for site in (f"{child}:1", f"{load}:1", f"{deck}:2"):
+            assert message.count(site) == 1, message
+        assert message.endswith(f" (included by {load}:1) (included by {deck}:2)"), message
     load.write_text("RA in 0 1M\n")
     run(binary, deck, case, error="E_SCALE", detail=f"{load}:1")
     for text, code in [

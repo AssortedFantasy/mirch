@@ -169,14 +169,14 @@ struct Deck : Elements {
 
     void load(const fs::path& path, int depth, string parent, const string& section,
               const Deck* snapshot, int enclosing = 0) {
-        if (depth > 64) fail("include nesting exceeds 64 files", "E_INCLUDE");
+        if (depth > 64) fail("include nesting exceeds 64 files" + parent, "E_INCLUDE");
         bool stream = !depth && path == "-";
         // Never follow a replaced symlink or open a previously inactive
         // include while selecting a different section of frozen input.
         auto key = stream || snapshot ? path.string() : fs::weakly_canonical(path).string();
         string identity = key + '\0' + section;
         if (!includes.insert(identity).second)
-            fail("recursive include of " + key + (section.empty() ? "" : " section " + section), "E_INCLUDE");
+            fail("recursive include of " + key + (section.empty() ? "" : " section " + section) + parent, "E_INCLUDE");
         File& file = files.emplace_back(path.string(), string{}, std::move(parent));
         file.native_root = !depth && !legacy && purpose == Purpose::Simulation;
         if (snapshot) {
@@ -186,19 +186,19 @@ struct Deck : Elements {
             });
             if (i == saved.end())
                 fail(file.path + " is not in the frozen model snapshot. Supply the design path "
-                     "to select this section from live files.", "E_SNAPSHOT");
+                     "to select this section from live files." + file.parent, "E_SNAPSHOT");
             file.contents = i->contents;
         } else {
             std::ifstream input;
             if (!stream) {
                 input.open(path);
-                if (!input) fail("cannot open " + file.path, "E_IO");
+                if (!input) fail("cannot open " + file.path + file.parent, "E_IO");
             }
             std::istream& source = stream ? std::cin : input;
             std::array<char, 16384> block;
             while (source.read(block.data(), block.size()) || source.gcount())
                 file.contents.append(block.data(), source.gcount());
-            if (source.bad() || !source.eof()) fail("cannot read " + file.path, "E_IO");
+            if (source.bad() || !source.eof()) fail("cannot read " + file.path + file.parent, "E_IO");
         }
 
         int number = 0;
@@ -220,6 +220,7 @@ struct Deck : Elements {
             if (start.eat('+'))
                 fail(line.origin() + " continuation without a preceding statement" + file.parent);
             join_card(line, tail, number);
+            View target, child_section;
             line.parse([&](Cursor& in) {
                 if (ended) fail("content after .end");
                 if (in.text.find('\0') != View::npos) fail("embedded null byte");
@@ -306,19 +307,14 @@ struct Deck : Elements {
                         declare(params, line, in);
                         return;
                     } else if (include) {
-                        View target = reference_path(in);
-                        string child_section;
+                        target = reference_path(in);
                         if (keyword == ".lib") {
                             if (in.empty()) fail("select a library with .lib FILE SECTION", "E_LIBRARY");
-                            child_section = lower(in.name());
+                            child_section = in.name();
                         }
-                        in.finish();
-                        fs::path child(target);
-                        if (stream && child.is_relative())
+                        if (stream && fs::path(target).is_relative())
                             fail("stdin requires an absolute include path for '" + string(target) +
                                  "'. For relative paths, save the deck and pass its filename.", "E_INCLUDE");
-                        load(path.parent_path() / child, depth + 1, " (included by " + line.origin() + ")" +
-                             file.parent, child_section, snapshot, nesting);
                         return;
                     } else if (keyword == ".end") { ended = true; return; }
                     // The first global conditional splits off an ordered
@@ -364,12 +360,17 @@ struct Deck : Elements {
                 }
                 in.text = {};
             });
+            // Child diagnostics already include the entire chain. Read the
+            // child outside Line::parse so unwinding cannot add it again.
+            if (!target.empty())
+                load(path.parent_path() / target, depth + 1, " (included by " + line.origin() + ")" +
+                     file.parent, lower(child_section), snapshot, nesting);
         }
         branches.finish();
         if (nesting != enclosing && purpose == Purpose::Mixed)
             fail(file.path + ":" + std::to_string(header) + " missing .ends" + file.parent,"E_LIBRARY");
-        if (nesting != enclosing) fail(file.path + " missing .ends", "E_SUBCKT");
-        if (parallel) fail(groups.back().header.origin() + " missing .endparallel", "E_PARALLEL");
+        if (nesting != enclosing) fail(file.path + " missing .ends" + file.parent, "E_SUBCKT");
+        if (parallel) fail(groups.back().header.origin() + " missing .endparallel" + file.parent, "E_PARALLEL");
         includes.erase(identity);
     }
 
