@@ -36,8 +36,13 @@ public:
             std::none_of(c.devices.begin(),c.devices.end(),
                          [](const Device& d){ return d.kind==Kind::L; })) return;
         vector<bool> winding(c.nodes);
+        vector<int> paths(c.nodes);
         vector<vector<const Device*>> ramps(c.nodes);
         for (const auto& d : c.devices) {
+            if (d.kind!=Kind::K) {
+                bool mos=d.kind==Kind::NMOS || d.kind==Kind::PMOS;
+                for (int i : {d.pin[0],d.pin[mos ? 2 : 1]}) if (i>=0) ++paths[i];
+            }
             if (d.kind==Kind::L)
                 for (int i : {d.pin[0],d.pin[1]}) if (i>=0) winding[i]=true;
             if (d.kind==Kind::V && (d.source.wave==Wave::Pulse || d.source.wave==Wave::PWL))
@@ -45,21 +50,31 @@ public:
         }
         for (const auto& d : c.devices) if (d.kind==Kind::C)
             for (int i : {d.pin[0],d.pin[1]}) if (i>=0) winding[i]=false;
+        // Both a source follower and a common-source switch can feed
+        // an unshunted winding. The gate source fixes Vgs in either
+        // case. The gate itself must be unloaded for the path count.
+        bool unshunted=false;
         for (const auto& d : c.devices) {
             if (!candidate(d)) continue;
-            int g=d.pin[1], b=d.pin[2];
-            if (b<0 || !winding[b] || g==b) continue;
-            for (auto v : ramps[b]) {
-                if (v->pin[0]==g) controls.push_back({&d,v,1});
-                if (v->pin[1]==g) controls.push_back({&d,v,-1});
+            auto [a,g,b,bulk]=d.pin;
+            if (g==b) continue;
+            bool follower=b>=0 && winding[b];
+            bool drain=a>=0 && winding[a] && paths[a]==2;
+            if (!follower && !drain) continue;
+            for (auto v : ramps[g>=0 ? g : b]) {
+                if (v->pin[0]==g && v->pin[1]==b) controls.push_back({&d,v,1});
+                else if (v->pin[1]==g && v->pin[0]==b) controls.push_back({&d,v,-1});
+                else continue;
+                unshunted |= g>=0 && paths[g]==1 && (drain || (follower && paths[b]==3));
             }
         }
-        // Only an ideal saturation plateau can prescribe the winding
-        // current independently of Vds. With channel-length modulation,
-        // the winding voltage remains part of the current equation.
-        charged=std::any_of(controls.begin(),controls.end(),[](const Control& x) {
+        // Even with channel-length modulation, the output conductance
+        // vanishes quadratically at cutoff. Restart there if the only
+        // return for the winding is this channel and its gate driver.
+        // Keep a shunted modulated bridge on its usual controller.
+        charged=(unshunted || std::any_of(controls.begin(),controls.end(),[](const Control& x) {
             return !x.mos->model.lambda;
-        }) && std::any_of(c.devices.begin(),c.devices.end(),
+        })) && std::any_of(c.devices.begin(),c.devices.end(),
             [](const Device& d){ return junction_diode(d) && junction_storage(d); });
     }
     bool charged_winding() const { return charged; }
@@ -96,7 +111,7 @@ public:
             auto cancel=[&](int row,double sign) {
                 if (row<0) return;
                 if (d->pin[1]>=0) sys.df.push_back({row,d->pin[1],-sign*g});
-                sys.df.push_back({row,d->pin[2],sign*g});
+                if (d->pin[2]>=0) sys.df.push_back({row,d->pin[2],sign*g});
                 rhs[row]+=sign*offset;
             };
             cancel(d->pin[0],1);
@@ -117,7 +132,7 @@ public:
             double scale=std::abs(get(x,d->pin[1]))+std::abs(get(x,d->pin[2]))+std::abs(d->model.vto);
             // On the saturation side and the adjacent half of the
             // triode region the two squares below do not nearly cancel.
-            bool near_saturation=charged && bias.vds>=.5*bias.over && bias.over>0 && !d->model.lambda;
+            bool near_saturation=charged && bias.vds>=.5*bias.over && bias.over>0;
             if (bias.vds<0 || (!near_saturation && std::abs(bias.over)>std::cbrt(eps)*scale)) continue;
             auto exact=(d->kind==Kind::NMOS ? s : -s)*affine_overdrive(*v,t,s*d->model.vto,dt);
             double over=double(exact);
@@ -142,6 +157,8 @@ public:
                 auto excess=exact-bias.vds;
                 if (excess.hi<0) excess={};
                 auto current=(exact*exact-excess*excess)*((d->kind==Kind::NMOS ? .5 : -.5)*beta);
+                if (d->model.lambda)
+                    current=current*(detail::DoubleDouble(1)+detail::DoubleDouble(bias.vds)*d->model.lambda);
                 delta=double(current-old.current);
             }
             // Remove the gate contribution to G*tail. BDF may also

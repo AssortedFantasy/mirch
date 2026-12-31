@@ -1799,9 +1799,24 @@ tests. Accepted recoveries increment `stats.trap_restarts` and identify
 BDF2 in `stats.dispatch`. Both weaker couplings reach 3 µs within 4 µV
 of BDF and pass the 509 ns channel and winding checks above.
 
-The winding restart requires an ideal saturation plateau. With finite
-channel-length modulation the current still depends on winding voltage.
-Applying the restart there caused a time-resolution failure at 4.837 µs
-in the [three-winding LLC](../consolidated/cases/llc_winding.cir).
+### Channel-length modulation on a bare primary
+
+At `d643c49` the Zepto Z1-02 bridge (k = 0.95) failed at 500 ps
+for λ = 0.001 V⁻¹. The output conductance λβu²/2 vanishes at cutoff
+even with finite modulation. Use the same accurate gate drive when a
+winding connects directly to an unshunted drain, or to the source with
+only an unloaded gate driver across Vgs. Retain the (1 + λ |Vds|)
+factor and the voltage derivative in the solve. A shunted modulated
+bridge retains the old controller. Applying the restart indiscriminately
+caused a time-resolution failure at 4.837 µs in the
+[three-winding LLC](../consolidated/cases/llc_winding.cir).
 Check both tolerances with
 `python3 tests/consolidated/replay.py out/mirch --case 5`.
+
+Run `python3 tests/bdf/check.py out/mirch`. At 509 ns the saturation
+prediction becomes 5 A × (1 + λ (2.4 V − Vp)). BDF gives Vp = −17.7406 V
+and 5.100703 A at λ = 0.001 V⁻¹. A PMOS with its source at the rail
+and a negative gate pulse has the same channel law. The two output
+voltages agree within 1 µV after 3 µs for λ = 0, 10⁻⁶ and 0.001 V⁻¹.
+This tests the model symmetry, not the physical validity of such
+large reverse excursions.

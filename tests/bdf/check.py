@@ -40,12 +40,15 @@ def check(row, key, expected, budget):
 
 
 # A source-referenced MOS1 drives a coupled winding and a charged diode bridge.
-def charged_bridge(method="auto", coupling=.99, snubber=False, reverse=False, rtol=1e-5, atol=1e-9):
+def charged_bridge(method="auto", coupling=.99, snubber=False, reverse=False, rtol=1e-5, atol=1e-9,
+                   modulation=0, pmos=False):
     driver = "Vgate p g pulse(0 -10" if reverse else "Vgate g p pulse(0 10"
+    if pmos:
+        driver = "Vgate g in pulse(0 -10"
     deck = f"""Vrail in 0 pulse(0 12 0 5n 5n 500n 1u)
 {driver} 0 5n 5n 500n 1u)
-.model pass nmos level=1 kp=.1 vto=1
-Mdrive in g p p pass w=100u l=1u
+.model pass {"pmos" if pmos else "nmos"} level=1 kp=.1 vto={-1 if pmos else 1} lambda={modulation}
+Mdrive {"p g in in" if pmos else "in g p p"} pass w=100u l=1u
 Lp p 0 10u
 {"Rdamp p 0 1k" if snubber else ""}
 Ls a b 10u
@@ -75,8 +78,8 @@ Rbus bus 0 10
     if coupling == .9:
         assert 0 < vds < 1 and abs(channel - 10*vds*(1 - vds/2)) < 2e-4, values
     else:
-        assert vds > 1 and abs(channel - 5) < 2e-4, values
-        if not snubber:
+        assert vds > 1 and abs(channel - 5*(1 + modulation*vds)) < 2e-4, values
+        if not snubber and not modulation:
             # i=beta*u^2/2, di/dt=beta*u*(-2 V/ns). Eliminate di_s/dt
             # from the two winding equations, keeping the signed M term.
             leakage = 10e-6 * (1 - coupling**2)
@@ -94,6 +97,14 @@ for coupling in (.95, .9):
     trap = charged_bridge("trap", coupling=coupling)
     assert max(abs(a-b) for a,b in zip(auto, trap)) < 1e-5, (coupling, auto, trap)
 charged_bridge(snubber=True)
+
+# Interchanging the source and drain and reversing the gate drive and
+# channel polarity preserves the current into the primary. Its voltage
+# matters at finite lambda even on the saturation side of the knee.
+for modulation in (0, 1e-6, .001):
+    nmos = charged_bridge(coupling=.95, modulation=modulation)
+    pmos = charged_bridge(coupling=.95, modulation=modulation, pmos=True)
+    assert max(abs(a-b) for a,b in zip(nmos, pmos)) < 1e-6, (modulation, nmos, pmos)
 
 
 # Active G-C states can amplify a sub-atol ramp. In ns and nV,
