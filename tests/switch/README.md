@@ -398,3 +398,21 @@ run reaches 300 µs in 953,458 steps and averages 8.13736 V over
 lost 694.064 µJ, accounting for the load and losses exceeding the
 input in that window. This is a startup transient. Trap still fails
 its defect test and SDIRK2 exceeds a million steps.
+
+### Winding currents through a moving resistive link
+
+In Yocto V8-11, the two ends of a series resistor between windings
+slew through zero. Enforcing every KCL row on increments preserved
+an old 218 fA imbalance as the voltage roundoff budget shrank.
+On short steps, enforce only the sum over each group of resistors on
+increments. Internal flows cancel in this sum. Correct local resistor
+drops with the absolute residuals, keeping the ordinary acceptance
+checks on every node.
+
+On `9cc8025`, the reduced 4 mΩ link in `python3 tests/switch/check.py
+out/mirch` stalled SDIRK2 at 1.09584 ns. A common-mode shift cannot
+change the 150 mV / 54 mΩ series current. Adding a 150 mV differential
+ramp over 100 ps increases it by 3.71 nA. The check covers both cases
+across three methods. The original SDIRK2 run took 691,637 steps,
+averaging 450.44010 W delivered over 30–50 µs. BDF and trap agreed
+within 30 µW. The 454.10 W control uses a later window, 150–200 µs.

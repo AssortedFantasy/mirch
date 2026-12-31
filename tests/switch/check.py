@@ -677,3 +677,35 @@ for drive, expected in (("", 0), ("Isense 0 n 1n\n", 1e-3)):
     # The initial slope is (4 A - 8 V / 5 ohm) / 22 uF. The winding
     # loses under 81 uA while the load gains under 22 uA in 1 ns.
     close(row, "v", 8 + (4 - 8/5)*1e-9/22e-6, 5e-9)
+
+
+# V8-11. Slew both rails by 104 V in 100 ps. The differential drive
+# remains 150 mV. The biased gate junction selects the short-step
+# charge calculation but has no path to the winding currents.
+series = """Vg g 0 5
+Vrail rail 0 pwl(0 100 1n 100 1.1n -4)
+Vother return 0 pwl(0 99.85 1n 99.85 1.1n -4.15)
+Sdrive rail a g 0 sw
+.model sw sw(ron=.05 roff=1Meg vt=2.5 vh=0)
+L1 a x 20u
+Rlink x y .004
+L2 y return 2m
+D1 0 g dmod
+.model dmod d is=1e-12 n=1.05 rs=0.05 cjo=2n
+.tran to=1.1n maxstep=1p
+.meas i i(L1) at=1.1n
+.meas x v(x) at=1.1n
+.meas drop v(x,y) at=1.1n
+"""
+current = .15 / (.05 + .004)
+split = series.replace("Rlink x y .004", "Rlink x m .003\nRtail y m .001")
+# Add a differential ramp to the split link. Its volt-seconds change
+# I by 3.71 nA. The ramp lasts less than 3e-9 of the RL time constant.
+for circuit, extra in ((series, 0), (split.replace("-4.15", "-4.30"), .15)):
+    final = current + extra*100e-12/(2*2.02e-3)
+    slope = (.15 + extra - .054*final)/2.02e-3
+    for method in ("sdirk2", "bdf", "trap"):
+        row = run(circuit, overrides=(f"tran.method={method}",))
+        close(row, "i", final, 1e-10)
+        close(row, "x", -4 - .05*final - 20e-6*slope, 1e-10)
+        close(row, "drop", .004*final, 1e-12)

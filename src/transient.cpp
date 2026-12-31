@@ -123,7 +123,7 @@ class Integrator {
     Vec linear_tail, trial_tail;
     StageCharge* charge;
     const SlopeCorners* cutset = nullptr;
-    Entries branch_kcl = winding_branch_kcl(c);
+    WindingKCL branch_kcl = winding_branch_kcl(c);
     DrivenWindingKCL driven_kcl{c};
     // An RC filter with a weak neutral return can carry large winding
     // currents. KCL summed over the filter cancels every internal branch.
@@ -1166,7 +1166,7 @@ class Integrator {
             // drive their shared node by L*ulp(I)/h. Solve for changes,
             // retaining the absolute KCL check below.
             if (try_average || end-t <= std::sqrt(eps)*t)
-                winding_increments(branch_kcl,dx,rhs);
+                branch_kcl.increments(dx,rhs);
             if (!filters.empty()) filter_increments(dx);
             driven_kcl.apply(rhs,&dx,t,(second ? 1 : gamma)*(end-t));
             // Modified Newton within this attempted step only. The two

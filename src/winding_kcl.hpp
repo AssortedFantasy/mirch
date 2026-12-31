@@ -43,23 +43,44 @@ inline bool weak_winding_return(const Circuit& c) {
     return lo < std::cbrt(std::numeric_limits<double>::epsilon()) * hi;
 }
 
+// A rounded mismatch between series winding currents would drive an
+// entire secondary by L*ulp(I)/h. Correct the change in net current
+// entering each resistive group. Keep the absolute residual on every
+// other row so that local errors in resistor drops do not accumulate
+// as the group moves in common mode.
+struct WindingKCL {
+    Entries boundary;
+    vector<std::pair<int,int>> internal;
+
+    void increments(const Vec& dx, Vec& rhs) const {
+        for (auto e : boundary) rhs[e.row]=0;
+        for (auto [i,j] : internal) rhs[i]-=rhs[j];
+        for (auto [i,j,v] : boundary) rhs[i]-=v*dx[j];
+    }
+    void clear_rows(Vec& rhs) const {
+        for (auto e : boundary) rhs[e.row]=0;
+        for (auto [i,j] : internal) rhs[j]=0;
+    }
+};
+
 // A junction's internal charge is behind its branch current. A terminal
 // shared only by these branches, fixed resistors and windings has a
 // homogeneous linear KCL row, even with depletion and transit charge.
 // Ground the groups touching a MOS terminal. A BSIM4 channel on a
 // separate primary does not alter the secondary KCL.
-inline Entries winding_branch_kcl(const Circuit& c) {
+inline WindingKCL winding_branch_kcl(const Circuit& c) {
     if (std::none_of(c.devices.begin(),c.devices.end(),
                      [](const Device& d) { return d.kind==Kind::L; })) return {};
     // Only an entire floating group has a winding-current constraint.
     // A rectifier tied to a source can correct a real incoming KCL
     // error via that source. Enforcing zero increments at its bus would
     // freeze the error as the junctions turn off.
-    NodeGroups groups(c.nodes+1);
+    NodeGroups groups(c.nodes+1), resistors(c.nodes+1);
     for (const auto& d : c.devices) {
         if (d.kind==Kind::K) continue;
         if (d.kind==Kind::R && !d.model.relay && d.value>0 && !d.physics) {
             groups.join(d.pin[0]+1,d.pin[1]+1);
+            if (d.branch<0) resistors.join(d.pin[0]+1,d.pin[1]+1);
             continue;
         }
         if (d.kind==Kind::L || junction_diode(d)) {
@@ -82,26 +103,17 @@ inline Entries winding_branch_kcl(const Circuit& c) {
     for (const auto& d : c.devices) if (d.kind==Kind::L)
         for (int i : {d.pin[0],d.pin[1]}) winding[groups.find(i+1)]=true;
     winding[0]=false;
-    Entries kcl;
+    WindingKCL kcl;
+    for (int i=0; i<c.nodes; ++i) if (winding[groups.find(i+1)]) {
+        int root=resistors.find(i+1)-1;
+        if (i!=root) kcl.internal.emplace_back(root,i);
+    }
     for (const auto& d : c.devices) {
-        if (d.kind!=Kind::L && d.kind!=Kind::R && !junction_diode(d)) continue;
-        for (int i=0; i<2; ++i) if (int pin=d.pin[i]; winding[groups.find(pin+1)]) {
-            if (d.branch>=0) kcl.push_back({pin,d.branch,i ? -1. : 1.});
-            else {
-                kcl.push_back({pin,pin,1./d.value});
-                kcl.push_back({pin,d.pin[1-i],-1./d.value});
-            }
-        }
+        if (d.kind!=Kind::L && !(d.kind==Kind::R && d.branch>=0) && !junction_diode(d)) continue;
+        for (int i=0; i<2; ++i) if (int pin=d.pin[i]; winding[groups.find(pin+1)])
+            kcl.boundary.push_back({resistors.find(pin+1)-1,d.branch,i ? -1. : 1.});
     }
     return kcl;
-}
-
-// Solve for the change from the accepted state. Rounding the absolute
-// sum first can drive an entire secondary by L*ulp(I)/h. Only change the
-// correction RHS. Preserve the original endpoint residual and KCL tests.
-inline void winding_increments(const Entries& kcl, const Vec& dx, Vec& rhs) {
-    for (auto e : kcl) rhs[e.row]=0;
-    for (auto [i,j,v] : kcl) rhs[i]-=v*dx[j];
 }
 
 // On a shunted winding an ulp of absolute drive or winding current

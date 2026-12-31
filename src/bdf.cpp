@@ -954,7 +954,7 @@ class BDF {
     vector<int> constraints, behavior_constraints;
     const bool winding_only = winding_storage_only(c);
     vector<int> algebraic_kcl;
-    Entries branch_kcl = winding_branch_kcl(c);
+    WindingKCL branch_kcl = winding_branch_kcl(c);
     DrivenWindingKCL driven_kcl{c};
     DrivenOverdrive gate_bias{c};
     bool nonlinear = false;
@@ -1504,7 +1504,7 @@ class BDF {
                 for (int i : constraints) history[i]=0;
             } else for (int i : algebraic_kcl) history[i]=0;
             for (int i : behavior_constraints) history[i]=0;
-            for (auto e : branch_kcl) history[e.row]=0;
+            branch_kcl.clear_rows(history);
             linear.balance_floating(history);
         }
         plan->add_storage(dense,history);
@@ -1691,7 +1691,7 @@ class BDF {
             // Rounding the island sum first creates a spurious L*ulp(I)/h
             // common-mode drive across the compact body network.
             if (compact && corners.fixes_current()) corners.current_constraints(rhs,&dense,f.h);
-            if (average) winding_increments(branch_kcl,dense,rhs);
+            if (average) branch_kcl.increments(dense,rhs);
             driven_kcl.apply(rhs,&dense,a.t,f.h);
             // Never accept the extrapolation without a correction.
             // A sub-tolerance initial seed can drive a full swing.
@@ -1745,7 +1745,7 @@ class BDF {
             // is not a current defect.
             for (int i : constraints) rhs[i]=0;
             for (int i : behavior_constraints) rhs[i]=0;
-            for (auto e : branch_kcl) rhs[e.row]=0;
+            branch_kcl.clear_rows(rhs);
             driven_kcl.clear(rhs);
             {
                 TransientTimer timer(profile ? &profile->linear : nullptr);
