@@ -12,7 +12,7 @@ from forest import forest
 BINARY = Path(sys.argv[1] if len(sys.argv) > 1 else "out/mirch").resolve()
 
 
-def run(deck, method="coupled-grid", status="ok"):
+def run(deck, method="coupled-grid", status="ok", *, times=None):
     proc = subprocess.run([BINARY, "--extract", "-"], input=deck, capture_output=True,
                           text=True, timeout=15)
     try:
@@ -23,6 +23,8 @@ def run(deck, method="coupled-grid", status="ok"):
     except Exception:
         print(deck, file=sys.stderr)
         raise
+    if times is not None:
+        times.update(data["stats"]["extremum_at"])
     return data["results"]
 
 
@@ -50,7 +52,12 @@ Cc a b 500p
 .measure absent v(b) rise=1 level=0.126
 .measure tangent v(b) rise=1 level=0.125
 """
-    results = run(deck, status="incomplete")
+    times = {}
+    results = run(deck, status="incomplete", times=times)
+    assert set(times) == {"peak", "dip", "clipped"}, times
+    for key in ("peak", "dip"):
+        assert abs(times[key]-2e-6*math.log(2)) < 1e-13, times
+    assert times["clipped"] == 3e-6, times
     golden = (math.sqrt(5)-1)/2
     check(results, "edge", "s", -2e-6*math.log(golden), 1e-17)
     for key, z in (("enter", 1), ("leave", -1)):
@@ -352,7 +359,18 @@ Cx a b .5m
     # At this level only the initial cycle crosses. The solver must not
     # extrapolate one event per period from its first observation.
     deck+=f".measure once v(b) rise=2 level={(peak+late_peak)/2}\n"
-    results=run(deck,method="coupled-periodic",status="incomplete")
+    # The first peak and a window in the billionth cycle require
+    # different offsets. Replay the late witness in the original phase.
+    deck+=".measure last_dip v(b) min from=15999999991 to=15999999996\n"
+    times={}
+    results=run(deck,method="coupled-periodic",status="incomplete",times=times)
+    assert 1<times["peak"]<4 and 8<times["last_dip"]%16<11 and times["last_dip"]>15999999991, times
+    for name in ("peak","dip","last_dip"):
+        t=times[name]
+        x,y=0.,0.
+        for _ in range(min(32,int(t/16))):
+            x,y=cycle(x,1,16),cycle(y,2,16)
+        check(results,name,"V",.5*(cycle(x,1,t%16)-cycle(y,2,t%16)),1e-9)
     if results["once"]["status"]!="no_crossing_in_window":
         raise AssertionError(f"wrong startup count {results['once']}")
     for name,sign,target,late in (("first",1,.5,False),("last",1,.5,True),

@@ -360,6 +360,12 @@ JSON `stats.extremum_at` gives the earliest winning time in seconds and
 level has no incoming edge there. Analytical methods instead locate edges
 on continuous solutions. The reported results can consequently differ.
 
+The [extracted RC methods](spef.md#find-the-glitch) also return
+`stats.extremum_at`. Each time witnesses a voltage or current on the
+continuous solution, including between source corners. Their search
+bounds the error in the value. A broad or repeated peak can have
+many nearly equal witnesses with very different times.
+
 When a voltage crosses a requested level, SDIRK2 can retry the step to
 resolve the [local slope](history/gradients.md#crossing-slopes).
 Adding a crossing request can therefore change the accepted grid and

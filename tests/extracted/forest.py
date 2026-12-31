@@ -138,7 +138,11 @@ C2 z 0 1f
         v = 1 + (v*decay-phi)*math.exp(-30/tau)
         delay = tau*math.log1p((1-v)*10/tau)
         v = ((v-1)*decay+phi)*math.exp(-50/tau)
-    row = solve(pulses)["results"]
+    data = solve(pulses + ".measure low v(0,y) min from=5900p\n.measure flat v(a) max from=5920p to=5930p\n")
+    t = data["stats"]["extremum_at"]
+    assert abs(t["peak"]-(5940+delay)*1e-12) < 1e-17 and t["peak"] == t["low"], t
+    assert t["flat"] == float("5920e-12"), t
+    row = data["results"]
     check(row, "peak", "V", .84227435-delay/10, 1e-8)
     assert row["peak"]["value"] + 1e-8 >= row["here"]["value"] > 0
     assert row["edge"]["value"] < 5948.4e-12

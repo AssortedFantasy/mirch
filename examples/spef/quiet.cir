@@ -1,0 +1,11 @@
+* The receiver at y is supposed to stay low while its neighbor rises.
+.include "pair.inc"
+Va a 0 0
+Vb b 0 pulse(0 1 10p 1p 1p 2n 5n)
+Xbus a y b z pair
+.tran to=1n
+.measure bump v(y) max
+.measure neighbor v(z) at=150p
+.measure unsafe v(y) rise=1 level=.12
+.measure clear v(y) settled upper=.12
+.end

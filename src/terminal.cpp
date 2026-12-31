@@ -301,6 +301,7 @@ void show(const Circuit& c, const Results& results, const RunStats& s, double el
             if (!added && ++shown>20) { ++hidden; unresolved += !ok; continue; }
             out << (ok ? "  " : "! ") << std::left << std::setw(int(width)+2) << q.name
                 << std::right << std::setw(17) << (ok ? engineering(r.value,r.unit,r.unit=="s" && q.count>10000 ? 14 : 7) : missing(r.status));
+            if (ok && r.extremum_at>=0) out << " at " << engineering(r.extremum_at,"s",7);
             if (auto detail = question(q,c); detail != q.name) out << "  " << detail;
             if (i < s.measured_by.size()) out << "  [" << s.measured_by[i] << ']';
             out << '\n';

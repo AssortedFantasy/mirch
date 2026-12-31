@@ -126,6 +126,7 @@ public:
                 r=local;
             } else if (!seen[i] || (q.metric==Metric::Min ? local.value<r.value : local.value>r.value)) {
                 r=local;
+                r.extremum_at=std::clamp(start+local.extremum_at,a,b);
             }
         }
         seen[i]=true;

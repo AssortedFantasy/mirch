@@ -277,6 +277,31 @@ public:
         return true;
     }
 
+    // Refine the witness inside the winning interval. The voltage
+    // bound comes from the search, even for a plateau or multiple
+    // stationary points. This step may only improve its witness.
+    Real stationary(Real a,Real b,Real sign,Real fallback) const {
+        auto slope=[&](Real t) {
+            Real s=rise ? rise/duration : 0;
+            for (auto [r,w,ramp]:poles) {
+                if (r*t>64) break;
+                s+=((ramp ? ramp/duration:0)-r*w)*std::exp(-r*t);
+            }
+            return sign*s;
+        };
+        Real left=slope(a), right=slope(b);
+        if (!(left>0 && right<0)) return fallback;
+        for (int k=0; k<12; ++k) {
+            Real x=a+(b-a)*(left/(left-right));
+            if (!(a<x && x<b)) break;
+            Real v=slope(x);
+            if (v==0) return x;
+            if (v>0) { a=x; left=v; }
+            else { b=x; right=v; }
+        }
+        return left<-right ? a:b;
+    }
+
     bool measure(const Query& q, Result& result, int* count=nullptr,
                  Real previous=std::numeric_limits<Real>::quiet_NaN()) const {
         result = Result{unit(q)};
@@ -290,7 +315,9 @@ public:
             auto f = [&](Real t) { return sign*value(t); };
             vector<Interval> stack{{q.from,q.to,f(q.from),f(q.to)}};
             Real peak = std::max(stack[0].l,stack[0].r);
-            if (!edge && std::isfinite(previous)) peak=std::max(peak,sign*previous);
+            Real at=stack[0].l>=stack[0].r ? q.from:q.to;
+            Real lo=q.from, hi=q.to;
+            const Real floor=std::isfinite(previous) ? sign*previous : -infinity;
             int local=q.count, work=0;
             int& remaining=count ? *count:local;
             if (edge) {
@@ -310,9 +337,9 @@ public:
                 Real swing = r-l;
                 bool monotone=directed(a,h,swing,error);
                 if (!edge) {
-                    Real allowance=std::min(peak_limit,32*guard);
-                    if (monotone || high <= peak + allowance) continue;
-                    if (std::max(l,r)+peak_bow(a,h)<=peak+allowance) continue;
+                    Real ceiling=std::max(peak,floor)+std::min(peak_limit,32*guard);
+                    if (monotone || high<=ceiling) continue;
+                    if (std::max(l,r)+peak_bow(a,h)<=ceiling) continue;
                 } else {
                     if (high < level-guard || low > level+guard) continue;
                     if (monotone && swing < 0) continue;
@@ -341,14 +368,30 @@ public:
                     mid = std::midpoint(a,mid);
                     m = f(mid);
                 }
-                peak = std::max(peak,m);
+                if (!edge) {
+                    if (m>peak || (m==peak && mid<at)) {
+                        peak=m;
+                        at=mid;
+                        lo=a;
+                        hi=b;
+                    } else if (at==a) hi=mid;
+                    else if (at==b) lo=mid;
+                }
                 stack.push_back({mid,b,m,r});
                 stack.push_back({a,mid,l,m});
                 // Visit the more promising half first for peaks. Edges always
                 // visit left to right, even if the later pulse is larger.
                 if (!edge && r>l) std::iter_swap(stack.end()-1,stack.end()-2);
             }
-            if (!edge) result.value=sign*peak;
+            if (!edge) {
+                if (peak>=floor && at>q.from && at<q.to) {
+                    Real x=stationary(lo,hi,sign,at);
+                    Real v=f(x);
+                    if (v>=peak) { peak=v; at=x; }
+                }
+                result.value=sign*peak;
+                result.extremum_at=double(at);
+            }
         } else return false;
         return std::isfinite(result.value);
     }

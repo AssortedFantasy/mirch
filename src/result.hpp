@@ -24,7 +24,7 @@ struct Result {
     // elapsed inputs), in seconds. Negative when the evidence is unavailable.
     double confirmed_at = -1;
     int jump_quadratures = 0; // trapezoids replaced by complete SDIRK intervals
-    double extremum_at = -1; // winning time in s on a sampled trajectory
+    double extremum_at = -1; // witness time in s for a transient extreme
     std::shared_ptr<const FourierSeries> spectrum{};
     int flux_winding = -1; // voltage area read from endpoint currents, for adjoint replay
 };

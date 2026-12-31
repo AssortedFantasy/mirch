@@ -54,15 +54,23 @@ class Periodic {
 
     static bool edge(const Query& q) { return q.metric==Metric::Rise || q.metric==Metric::Fall; }
 
+    static void consider(const Query& q,Result& out,double v,Real at) {
+        double t=std::clamp(double(at),q.from,q.to);
+        if ((q.metric==Metric::Max ? v>out.value : v<out.value) ||
+            (v==out.value && t<out.extremum_at)) {
+            out.value=v;
+            out.extremum_at=t;
+        }
+    }
+
     bool scan(Index k,Index last,Real from,Real to,const Query& q,
               int& left,Result& out) const {
         if (!edge(q)) {
             for (const auto& part:phases) {
                 Real a=std::max(from,part.start), b=std::min(to,part.end);
                 if (a>=b) continue;
-                double v=sample(k*period+std::midpoint(a,b));
-                if (q.metric==Metric::Max) out.value=std::max(out.value,v);
-                else out.value=std::min(out.value,v);
+                Real t=k*period+std::midpoint(a,b);
+                consider(q,out,sample(t),delay+t);
             }
         }
         for (const auto& part:phases) {
@@ -94,8 +102,7 @@ class Periodic {
                 out=r;
                 break;
             }
-            if (q.metric==Metric::Max) out.value=std::max(out.value,r.value);
-            else out.value=std::min(out.value,r.value);
+            consider(q,out,r.value,delay+base+r.extremum_at);
         }
         return true;
     }
@@ -266,10 +273,11 @@ public:
             if (edge(q)) {
                 out.status="no_crossing_in_window";
                 if (a==b && sample(a)==q.level) out.status="uncertain_crossing";
-            } else if (q.metric==Metric::Max || q.metric==Metric::Min) out.value=sample(a);
-            else return false;
-            if (before && q.metric==Metric::Max) out.value=std::max(out.value,prefix.value);
-            if (before && q.metric==Metric::Min) out.value=std::min(out.value,prefix.value);
+            } else if (q.metric==Metric::Max || q.metric==Metric::Min) {
+                out.value=sample(a);
+                out.extremum_at=double(delay+a);
+                if (before) consider(q,out,prefix.value,prefix.extremum_at);
+            } else return false;
             if (!scan(first,first,start,first==last ? end:period,q,count,out)) return false;
             if (!block(first+1,last-1,q,count,out,work)) return false;
             if (first!=last && (!edge(q) || out.status=="no_crossing_in_window"))

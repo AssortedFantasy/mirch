@@ -339,6 +339,19 @@ Mirch checks every DC return before applying this rule.
   Use PULSE, PWL or DC for the voltage and current sources. Each free
   junction needs a resistive path to ground or a prescribed voltage.
 
+### Find the glitch
+
+```sh
+out/mirch run examples/spef/quiet.cir --extract --ask 'replay v(y) at=149.130061111p'
+```
+
+On the [quiet wire](../examples/spef/quiet.cir), a 1 ps ramp on the
+neighbor drives the receiver above 120 mV at 112.667 ps. The maximum
+is 124.99974 mV at 149.130 ps (`stats.extremum_at.bump` in seconds).
+It falls back below the limit for good at 193.758 ps. The peak time
+is a witness you can replay. The voltage error bound alone cannot
+tell you how precisely the peak was timed.
+
 For receiver timing, add `.measure ready v(y) settled lower=.5`
 beside the first rise. Both methods search for the last entry that
 holds through the end of the window. A pulse entirely between input
@@ -348,7 +361,8 @@ knots can invalidate an early arrival. A grazing contact may return
 The transient projection tries up to 262,144 free nodes per measured
 component after trimming. In large components it combines unloaded
 [series resistances](../bench/spef/irregular.md#change-the-extraction-granularity)
-while retaining every requested voltage, current injection and capacitor plate. Mesh fill, workspace and error checks can set a lower
+while retaining every requested voltage, current injection and capacitor
+plate. Mesh fill, workspace and error checks can set a lower
 limit. See [long wires](../bench/spef/irregular.md#refine-a-distributed-route)
 and [supply grids](../bench/spef/README.md#check-a-distributed-supply-and-return)
 for the circuits and independent checks. It solves from up to four
