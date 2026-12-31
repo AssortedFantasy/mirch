@@ -1611,9 +1611,11 @@ public:
             // Apply fixed storage to the stage increments on both stamp
             // paths. Subtracting absolute C*V in the compiled path can
             // swamp the junction charge behind a coupling capacitor.
-            // A clocked gate changes F at each stage but every native
-            // capacitor and winding on a prescribed bridge stays fixed.
-            if (!time_varying_charge || !filters.empty()) {
+            // A law reading time requires fresh stage stamps. It does
+            // not make the other devices' C or L depend on time. Keep
+            // M*di and L*di together even with a clocked source. Only
+            // explicitly driven C(t) or L(t) requires absolute products.
+            if (!std::ranges::any_of(c.devices,driven_storage)) {
                 plan.split_storage();
                 if (direct) plan.compiled() = CompiledPlan(c,CompiledPlanOptions{.split_storage=true});
             }

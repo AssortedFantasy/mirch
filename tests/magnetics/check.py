@@ -1016,3 +1016,50 @@ Ro out 0 10
 
 
 push_pull()
+
+
+def clocked_windings():
+    # A clocked voltage equation needs stage times. All six windings
+    # are fixed. A 1:500 turns ratio and near-unity coupling make the
+    # absolute flux a particularly poor way to compute its increment.
+    base = """Vref ref 0 pulse(0 2 0 100n 100n 40u 100u)
+.model sw_m sw(vt=1 vh=.1 ron=.05 roff=1e5)
+S1 ref p1 ref 0 sw_m
+R1 p1 a .02
+L1 a 0 10u
+L2 b 0 2.5
+R2 b 0 5Meg
+E3 e 0 ref 0 5
+R3 e c 50
+L3 c 0 1m
+B4 v 0 V=1e5*time
+R4 v d 20
+L4 d 0 250u
+L5 f 0 100u
+R5 f 0 100
+L6 g 0 40u
+R6 g 0 40
+"""
+    coils = (10e-6, 2.5, 1e-3, 250e-6, 100e-6, 40e-6)
+    # Upper triangle in units of 10 ppm below perfect coupling.
+    for i, offsets in enumerate(((1,1,2,1,3), (1,2,1,3), (2,1,3), (2,4), (3,)), 1):
+        for j, loss in enumerate(offsets, i+1):
+            base += f"K{i}{j} L{i} L{j} {1-loss*1e-5:.5f}\n"
+    base += ".tran to=75n maxsteps=15000\n.measure flux v(a) integral\n"
+    base += "".join(f".measure i{i} i(L{i}) at=75n\n" for i in range(1,7))
+    control = base.replace("B4 v 0 V=1e5*time", "V4 v 0 pwl(0 0 75n 7.5m)")
+    for method in ("sdirk2", "bdf"):
+        rows = [run(d, "tran.method="+method)["results"] for d in (base, control)]
+        for key in rows[0]:
+            assert math.isclose(*(r[key]["value"] for r in rows), rel_tol=2e-6), rows
+        # Starting from rest, integral V1 dt is the total primary flux
+        # linkage. Large terms of opposite sign cancel in this sum.
+        k = (1, .99999, .99999, .99998, .99999, .99997)
+        for r in rows:
+            phi = math.fsum(a*math.sqrt(coils[0]*l)*r[f"i{i}"]["value"]
+                            for i, (a,l) in enumerate(zip(k,coils),1))
+            assert abs(phi - r["flux"]["value"]) < 1e-16, r
+            assert abs(phi - 3.111185e-8) < 2e-13, r
+
+
+clocked_windings()

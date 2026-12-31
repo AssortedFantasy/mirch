@@ -6,6 +6,17 @@ out/mirch inspect tests/magnetics/three.cir K13
 out/mirch run tests/magnetics/three.cir
 ```
 
+## A clocked source and fixed windings
+
+The six-winding check compares `V=1e5*time` to an equivalent linear
+ramp. Coupling reaches 0.99999 and the largest turns ratio is 500.
+After the relay closed at 55 ns, subtraction of absolute flux linkages
+could leave Newton unable to resolve a winding voltage. SDIRK2 now
+applies the fixed inductance matrix to current increments even when
+a behavioral source requires a fresh stamp at each stage. Both SDIRK2
+and BDF reproduce 31.112 nWb of primary flux linkage at 75 ns from
+the integrated voltage and independently from all six currents.
+
 ## Near zero current
 
 Even when the AC inductance rounds to L0, its derivative with respect
