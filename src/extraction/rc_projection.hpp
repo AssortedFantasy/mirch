@@ -36,6 +36,10 @@ struct Metric {
             z[a]+=charge;
             if (b>=0) z[b]+=absolute ? charge : -charge;
         }
+        transpose(z);
+    }
+
+    template<class T> void transpose(vector<T>& z) const {
         if (mesh) return mesh->transpose(mesh->base,z);
         for (int i=n-1; i>=0; --i) {
             if (parent[i]>=0) z[parent[i]]+=z[i];

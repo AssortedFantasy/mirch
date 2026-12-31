@@ -35,6 +35,8 @@ struct Resistance {
 };
 
 struct Region {
+    struct Current { int a,b; const Device* source; };
+    vector<Current> loads;
     vector<int> nodes; // parents before children
     vector<rc::Cap> caps;
     bool meshed = false;
@@ -57,11 +59,12 @@ struct Forest {
         auto node = [&](int p) { return p<0 ? ground : p; };
         tree.resize(ground+1);
         vector<int> order{ground};
+        bool currents=false;
         tree[ground].parent=tree[ground].rail=ground;
         for (const auto& d : c.devices) {
             if (d.pin[0]==d.pin[1] || d.physics) return false;
-            if (d.kind==Kind::V) {
-                if (std::min(d.pin[0],d.pin[1])>=0 ||
+            if (d.kind==Kind::V || d.kind==Kind::I) {
+                if ((d.kind==Kind::V && std::min(d.pin[0],d.pin[1])>=0) ||
                     (d.source.wave!=Wave::Pulse && d.source.wave!=Wave::PWL && d.source.wave!=Wave::DC))
                     return false;
                 // Even an unobserved rail must have representable
@@ -73,6 +76,7 @@ struct Forest {
                         t=d.source.next(t);
                     }
                 }
+                if (d.kind==Kind::I) { currents=true; continue; }
                 int i=std::max(d.pin[0],d.pin[1]);
                 if (tree[i].drive) return false;
                 tree[i]={i,i,-1,0,&d};
@@ -80,7 +84,7 @@ struct Forest {
             } else if ((d.kind!=Kind::R && d.kind!=Kind::C) || d.source.wave!=Wave::DC ||
                        !(d.value>0) || !std::isfinite(d.value) || d.ic!=0) return false;
         }
-        if (order.size()<2) return false;
+        if (order.size()<2 && !currents) return false;
         free=int(tree.size()-order.size());
         auto fixed = [&](int i) { return tree[i].parent==i; };
         // A prescribed voltage separates the two sides for voltage
@@ -89,7 +93,7 @@ struct Forest {
         struct Arc { int other; Real g; };
         vector<vector<Arc>> edges(tree.size());
         for (const auto& d : c.devices) {
-            if (d.kind==Kind::V) continue;
+            if (d.kind==Kind::V || d.kind==Kind::I) continue;
             int a=node(d.pin[0]), b=node(d.pin[1]);
             // A passive element entirely between prescribed nodes
             // changes only source currents, excluded below.
@@ -128,25 +132,29 @@ struct Forest {
         }
         if (order.size()!=tree.size()) return false;
         for (const auto& q : c.queries) {
-            if (q.current || q.power || q.thermal || q.index<0 || fixed(q.index) ||
+            if (q.current || q.power || q.thermal || q.index>=ground || q.negative>=ground ||
                 (q.metric!=Metric::Value && q.metric!=Metric::Rise && q.metric!=Metric::Fall &&
                  q.metric!=Metric::Integral && q.metric!=Metric::Min && q.metric!=Metric::Max &&
                  q.metric!=Metric::Settled))
                 return false;
-            if (q.negative>=0) {
-                if (fixed(q.negative)) return false;
-                sets.join(q.index,q.negative);
-            }
+            int a=node(q.index), b=node(q.negative);
+            if (!fixed(a) && !fixed(b)) sets.join(a,b);
         }
         vector<int> region(tree.size(),-1);
+        int prescribed=-1;
         for (size_t k=0; k<c.queries.size(); ++k) {
             const auto& q=c.queries[k];
-            int& id=region[sets.find(q.index)];
+            // Observing a pad must not connect all the independent
+            // branches behind that pad. Give known-only probes their
+            // own timeline with zero free states.
+            int a=node(q.index), b=node(q.negative);
+            if (fixed(a) && !fixed(b)) std::swap(a,b);
+            int& id=fixed(a) ? prescribed : region[sets.find(a)];
             if (id<0) {
                 id=int(regions.size());
                 regions.emplace_back();
             }
-            regions[id].probes[{q.index,q.negative}].push_back(k);
+            regions[id].probes[{node(q.index),node(q.negative)}].push_back(k);
         }
         for (int i : order) {
             int id=region[sets.find(i)];
@@ -172,6 +180,15 @@ struct Forest {
             }
             if (tree[b].drive) r.plates.emplace_back(r.caps.size(),b);
             r.caps.push_back({tree[a].local,tree[b].local,d.value});
+        }
+        // Prescribed currents inject on each side independently.
+        // No return path through an ideal current source can feed a
+        // voltage change back into the other component.
+        if (currents) for (const auto& d:c.devices) if (d.kind==Kind::I) {
+            int a=node(d.pin[0]), b=node(d.pin[1]);
+            int x=region[sets.find(a)], y=region[sets.find(b)];
+            if (x>=0) regions[x].loads.push_back({tree[a].local,x==y ? tree[b].local : -1,&d});
+            if (y>=0 && x!=y) regions[y].loads.push_back({-1,tree[b].local,&d});
         }
         return requested || active<free || large ||
                std::any_of(regions.begin(),regions.end(),[](const auto& r) { return !r.plates.empty(); });
@@ -220,9 +237,11 @@ struct Modes : rc::Metric {
             if (parent[i]<0 && tree[t.rail].drive) sources.push_back(t.rail);
         }
         for (auto [_,s]:group.plates) sources.push_back(s);
+        for (const auto& [pins,_]:group.probes)
+            for (int pin:{pins.first,pins.second}) if (tree[pin].drive) sources.push_back(pin);
         std::sort(sources.begin(),sources.end());
         sources.erase(std::unique(sources.begin(),sources.end()),sources.end());
-        if (n>direct_limit) return true;
+        if (!n || n>direct_limit) return true;
         Real trace=0;
         q.assign(n,Row(n));
         volts.resize(n);
@@ -336,29 +355,60 @@ struct Modes : rc::Metric {
 
     // The conductance term at a driven terminal is g*V. For a
     // resistor mesh the DC profile need not equal any single rail.
-    template<class F> void bias(F voltage_at,Row& step,Row& drive) const {
+    template<class V,class I> void bias(V voltage_at,I current_at,Row& step,Row& drive) const {
+        // A small injection can sit between cancelling rail and load
+        // currents many orders larger. Sum the physical RHS before
+        // taking it into conductance coordinates.
+        Row tail(mesh || !group.loads.empty() ? n : 0);
+        auto add=[&](int i,Real x) {
+            Real a=drive[i], next=a+x;
+            tail[i]+=std::abs(a)>=std::abs(x) ? (a-next)+x : (x-next)+a;
+            drive[i]=next;
+        };
         if (mesh) {
             for (const auto& w:group.wires)
-                if (w.rail>=0) drive[w.a]+=w.g*voltage_at(w.rail);
-            mesh->transpose(mesh->base,drive);
-            mesh->voltage(mesh->base,drive,step);
-        } else for (int i=0; i<n; ++i) {
-            step[i]=parent[i]>=0 ? step[parent[i]] : voltage_at(rail[i]);
-            if (parent[i]<0) drive[i]=step[i]/root_r[i];
+                if (w.rail>=0) add(w.a,w.g*voltage_at(w.rail));
+        } else if (group.loads.empty()) {
+            for (int i=0; i<n; ++i) {
+                step[i]=parent[i]>=0 ? step[parent[i]] : voltage_at(rail[i]);
+                if (parent[i]<0) drive[i]=step[i]/root_r[i];
+            }
+            return;
+        } else {
+            for (int i=0; i<n; ++i) if (parent[i]<0)
+                drive[i]=tree[group.nodes[i]].g*voltage_at(rail[i]);
         }
+        for (size_t j=0; j<group.loads.size(); ++j) {
+            auto [a,b,d]=group.loads[j];
+            Real i=current_at(j,*d);
+            if (a>=0) add(a,-i);
+            if (b>=0) add(b,i);
+        }
+        for (int i=0; i<n; ++i) drive[i]+=tail[i];
+        transpose(drive);
+        Metric::voltage(drive,step);
+    }
+
+    using Pins = std::pair<int,int>;
+
+    template<class F> Real difference(Pins pins,const Row& x,const F& known) const {
+        auto value=[&](int i) {
+            return tree[i].local<0 ? known(i) : x[tree[i].local];
+        };
+        return value(pins.first)-value(pins.second);
     }
 
     std::map<double,Row> plateaus;
-    Real dc(int a,int b,size_t probe,double t) {
+    Real dc(Pins pair,size_t probe,double t) {
         auto at=[&](int s){return tree[s].voltage(s,t);};
-        if (!mesh) return at(rail[a])-(b<0 ? 0 : at(rail[b]));
+        if (!mesh && group.loads.empty())
+            return at(tree[pair.first].rail)-at(tree[pair.second].rail);
         auto [it,fresh]=plateaus.try_emplace(t);
         if (fresh) {
             Row step(n),drive(n);
-            bias(at,step,drive);
+            bias(at,[&](size_t,const Device& d){return d.source.at(t,d.value);},step,drive);
             for (const auto& [pins,_]:group.probes)
-                it->second.push_back(step[tree[pins.first].local]-
-                    (pins.second<0 ? 0 : step[tree[pins.second].local]));
+                it->second.push_back(difference(pins,step,at));
         }
         return it->second[probe];
     }
@@ -381,11 +431,19 @@ struct Modes : rc::Metric {
         };
         Row step(n), amplitude(n);
         Input input{Row(n),{},{}};
-        bias(change,step,input.drive);
+        bias(change,[&](size_t j,const Device&){return direction[sources.size()+j];},
+             step,input.drive);
         for (auto [k,s]:group.plates) if (Real v=change(s)) {
             if (input.plates.empty()) input.plates.resize(caps.size());
             input.plates[k]=v;
         }
+        auto affine=[&] {
+            for (const auto& [pins,_]:group.probes)
+                block.weights.push_back({difference(pins,step,change)});
+            return true;
+        };
+        if (input.plates.empty() && std::all_of(input.drive.begin(),input.drive.end(),
+                                               [](Real v){return v==0;})) return affine();
         if (!input.plates.empty()) {
             // If both ends move together on every capacitor the DC
             // path already solves the transient. There is no Krylov
@@ -398,12 +456,7 @@ struct Modes : rc::Metric {
                     break;
                 }
             }
-            if (common) {
-                for (const auto& [pins,_]:group.probes)
-                    block.weights.push_back({step[tree[pins.first].local]-
-                        (pins.second<0 ? 0 : step[tree[pins.second].local])});
-                return true;
-            }
+            if (common) return affine();
             input.lag=mass(step,input.plates);
             Row scale=step, ports=input.plates, z(n);
             for (auto& v:scale) v=std::abs(v);
@@ -426,11 +479,10 @@ struct Modes : rc::Metric {
         }
         block.poles=tau;
         for (const auto& [pins,_] : group.probes) {
-            int a=tree[pins.first].local, b=pins.second<0 ? -1 : tree[pins.second].local;
             auto& w=block.weights.emplace_back(tau.size()+1);
-            w.back()=step[a]-(b<0 ? 0 : step[b]);
+            w.back()=difference(pins,step,change);
             for (size_t k=0; k<tau.size(); ++k)
-                w[k]=-amplitude[k]*(volts[k][a]-(b<0 ? 0 : volts[k][b]));
+                w[k]=-amplitude[k]*difference(pins,volts[k],[](int){return Real(0);});
         }
         return true;
     }
@@ -457,6 +509,7 @@ struct Modes : rc::Metric {
             if (segments.size()>=256) return false;
             double end=stop;
             for (int s:sources) end=std::min(end,tree[s].drive->source.next(start));
+            for (const auto& load:group.loads) end=std::min(end,load.source->source.next(start));
             if (!(end>start)) return false;
             // Differencing rounded absolute voltages at unrelated knots
             // can turn equal slopes into a differential pulse.
@@ -464,6 +517,15 @@ struct Modes : rc::Metric {
             for (int rail_id:sources) {
                 const auto& d=*tree[rail_id].drive;
                 pattern.add(d,start,rail_id==d.pin[0] ? 1 : -1);
+            }
+            for (const auto& load:group.loads) pattern.add(*load.source,start,1);
+            // Preserve exact cancellation of synchronized injections.
+            // Dividing 1 and .5 by a common 1.5 before summing can
+            // leave a false sensor current in a high-impedance region.
+            if (!group.loads.empty() && pattern.scale) {
+                auto& r=pattern.largest;
+                r.delta=std::copysign(std::scalbn(Real(1),std::ilogb(r.delta)),r.delta);
+                pattern.scale=r.delta/r.width;
             }
             if (!std::isfinite(pattern.scale)) return false;
             int id=-1;
@@ -481,13 +543,14 @@ struct Modes : rc::Metric {
             start=end;
         }
 
-        if (mesh && group.probes.size()*(1+segments.size())>4000000) return false;
+        if ((mesh || !group.loads.empty()) && group.probes.size()*(1+segments.size())>4000000)
+            return false;
         size_t p=0;
         for (const auto& [pins,indices] : group.probes) {
-            int a=tree[pins.first].local, b=pins.second<0 ? -1 : tree[pins.second].local;
-            Real gain=std::sqrt(path[a])+(b<0 ? 0 : std::sqrt(path[b]));
+            int a=tree[pins.first].local, b=tree[pins.second].local;
+            Real gain=(a<0 ? 0 : std::sqrt(path[a]))+(b<0 ? 0 : std::sqrt(path[b]));
             Spectrum state;
-            state.constant=dc(a,b,p,0);
+            state.constant=dc(pins,p,0);
             const double last=horizon(indices);
             if (last==0) {
                 for (size_t j:indices)
@@ -514,7 +577,7 @@ struct Modes : rc::Metric {
                 state.advance(id<0 ? nullptr : &changes[id],scale*width,width);
                 // Recover the exact static baseline on a plateau. Only
                 // the decaying terms depend on the route taken to it.
-                if (id<0) state.constant=dc(a,b,p,start);
+                if (id<0) state.constant=dc(pins,p,start);
                 if (id>=0) {
                     const auto& err=blocks[id].error;
                     Real factor=gain*std::abs(scale);

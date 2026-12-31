@@ -191,7 +191,8 @@ components, **keeping every coupling capacitor** between free nodes.
 Check all the resistive paths to ground or a prescribed rail, even in
 components with no voltage observation. One coupling to an otherwise
 unobserved tree brings that whole tree into the computation. A source
-current request, floating island or resistive mesh declines this method.
+current request or floating island declines this method. Resistive loops
+use [mesh coordinates](#check-a-distributed-supply-and-return).
 
 Inside each measured component, let B accumulate drops along the tree
 with an edge weight of √R. For y in these coordinates the voltage is
@@ -349,3 +350,49 @@ explicit SDIRK2 solves. This checks terminal voltage, including sign,
 during and after the ramp. The independent calculation uses binary64
 and has its own conditioning error. In particular it cannot establish
 picovolt accuracy relative to the physical layout.
+
+## Check a distributed supply and return
+
+```sh
+python3 bench/spef/grid.py 31 --return-grid --hot --save out/power
+out/mirch run out/power/grid.cir --extract --json
+python3 bench/spef/grid.py 31 --return-grid --hot --method bdf
+```
+
+[The generator](grid.py) emits a SPEF mesh with 2 Ω pitch, 500 fF at
+each tile and a supply connection just outside every edge. An ideal
+source feeds the perimeter. Each X instance draws a pulsed current.
+`--hot` raises the load in one quadrant and lowers it in the opposite
+one. `--return-grid` inserts a second grid in series with the loads.
+The question is when the center tile sees at least 0.99 V across its
+own power pins and keeps it. Measure both rails to include return bounce.
+
+The check projects the spatial draw on sine modes along both axes and
+integrates the resulting scalar responses over the finite pulse ramps.
+The simulator receives the actual netlist, including the two separate
+rails and their current sources. It uses no assumptions about a square
+lattice. The script reports elapsed time from SPEF generation through
+reading results, excluding the independent check. These single Linux
+x86-64 runs used the current-scaled loads in the generator. The sizes
+have different pulse durations.
+
+| Grid | Minimum V | Recovery | Elapsed | Largest voltage discrepancy |
+|---|---:|---:|---:|---:|
+| 175 × 175, uniform, ideal return | 0.925900 | 10.176 ns | 5.37 s | 5.8 pV |
+| 111 × 111, hot quadrant, distributed return | 0.850581 | 4.734 ns | 3.04 s | 5.4 pV |
+
+Mesh coordinates replace a single parent by the conductance-weighted
+average of the remaining neighbors. Each star contributes a square in
+the resistive energy and positive pairwise conductances. Reconstruct
+updates from earlier rows, without storing all neighbor pairs. Capacitors
+retain both plates in the original network. Shifted solves use the same
+order for the capacitive-diagonal preconditioner. The AC path retains
+its pair table. Excessive fill or a failed projection returns the
+transient to time integration.
+
+Change the connections with `bench/spef/modes.py --mesh --plates` on
+the [dense control](#driven-capacitor-plates). On 512 random networks
+with 3–144 free nodes (`--methods extract`), 175 direct and 337 projected
+solutions differed by at most 33 pV over 259,917 samples. For an
+independent bridge test, vary a cross connection from 1 µΩ to 1 GΩ
+in [the focused checks](../../tests/extracted/forest.py).

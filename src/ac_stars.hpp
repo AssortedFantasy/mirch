@@ -31,7 +31,9 @@ struct Plan {
     vector<int> spokes, pairs, boundary;
     size_t original = 0;
 
-    template<class Fixed, class Stamp>
+    // AC revisits every pair at every frequency. A transient RC
+    // factor can reconstruct updates from the ordered spokes alone.
+    template<int limit=width,bool retain_pairs=true,class Fixed,class Stamp>
     bool compile(int n, const Fixed& fixed, size_t terminals, Stamp stamp) {
         vector<bool> removed(n);
         vector<vector<int>> adjacent(n);
@@ -53,14 +55,15 @@ struct Plan {
         };
         stamp(connect);
 
-        std::array<vector<int>, width+1> ready;
+        std::array<vector<int>, limit+1> ready;
         auto offer = [&](int i) {
-            if (!fixed[i] && degree[i] <= width) ready[degree[i]].push_back(i);
+            if (!fixed[i] && degree[i] <= limit) ready[degree[i]].push_back(i);
         };
         for (int i=0; i<n; ++i) offer(i);
+        size_t work=0;
         while (order.size()+terminals < size_t(n)) {
             int i = -1;
-            for (int d=0; d<=width && i<0; ++d) {
+            for (int d=0; d<=limit && i<0; ++d) {
                 auto& bucket = ready[d];
                 while (!bucket.empty()) {
                     int k = bucket.back();
@@ -70,19 +73,29 @@ struct Plan {
             }
             if (i < 0) return false; // too much fill, leave to the ordinary solver
             removed[i] = true;
-            int count = 1, row[width+1];
+            int count = 1, row[limit+1];
             row[0] = -1;
             for (int j : adjacent[i]) if (!removed[j]) {
                 row[count++] = j;
                 --degree[j];
             }
-            // Cap the pair table at 64 MiB even on a very dense grid.
-            if (pairs.size() + count*(count-1)/2 > std::min<size_t>(64*original, 1<<24))
-                return false;
+            work+=size_t(count)*(count-1)/2;
+            if constexpr (retain_pairs) {
+                // Cap the pair table at 64 MiB even on a very dense grid.
+                if (work>std::min<size_t>(64*original,1<<24)) return false;
+            } else {
+                // Bound both retained entries and the arithmetic to
+                // assemble their cliques even without the pair table.
+                if (work>std::min<size_t>(1024*original,1<<26) ||
+                    edges.size()>std::min<size_t>(64*original,1<<21)) return false;
+            }
             order.push_back({spokes.size(), pairs.size(), count});
             for (int j=0; j<count; ++j) {
                 spokes.push_back(connect(i,row[j]));
-                for (int k=j+1; k<count; ++k) pairs.push_back(connect(row[j],row[k]));
+                for (int k=j+1; k<count; ++k) {
+                    int slot=connect(row[j],row[k]);
+                    if constexpr (retain_pairs) pairs.push_back(slot);
+                }
             }
             for (int j=1; j<count; ++j) offer(row[j]);
         }

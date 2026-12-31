@@ -368,6 +368,10 @@ Add `--json` to inspect the following evidence.
   carry a floating-point floor. If tighter controls force a switch to
   sampled integration, the adjacent analytical levels still count. The
   allowance includes the change across that switch like any other change.
+  When automatic dispatch starts with a passive RC forest or mesh
+  (direct or projected modes), subsequent rounds solve the original
+  network with BDF. Three distinct sampled refinements are still
+  required. Repeating the same modal projection would test no new grid.
   Older SDIRK2 builds without local sampling
   data need a change of value. Other methods without explicit grids use
   method, step count and the individual goal value as a heuristic.

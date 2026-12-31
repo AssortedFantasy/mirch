@@ -264,6 +264,68 @@ Cy y 0 200f
         check(row["results"], "branch", "V", 1-.5*deficit*math.exp(-.6), 1e-10)
         check(row["results"], "edge", "s", (10+100*math.log(2*deficit))*1e-12, 1e-20)
 
+    # Both endpoints of an independent load see equal and opposite
+    # current. Dropping the unobserved side must leave the other side
+    # unchanged. Include bias and exercise orientation and signs.
+    pair = """Ra a 0 10
+Rb b 0 20
+Ca a 0 1p
+Cb b 0 500f
+Iload a b pulse(1m 11m 10p 1p 1p 100p 1n)
+.tran to=200p
+.measure a v(a) at=11p
+"""
+    delta=.01+.1*(1+10*math.expm1(-.1))
+    check(solve(pair, "--extract")["results"], "a", "V", -delta, 1e-11)
+    pair += ".measure b v(b) at=11p\n.measure ba v(b,a) at=11p\n"
+    joined = solve(pair, "--extract")
+    check(joined["results"], "b", "V", 2*delta, 1e-11)
+    check(joined["results"], "ba", "V", 3*delta, 1e-11)
+
+    # 100 aA in parallel with cancelling ampere-scale sources. The
+    # 1.5 A ramp also tests normalization by a nonbinary mantissa.
+    small = """I1 0 x pwl(0 1 1 2)
+Is 0 x pwl(0 1e-16 1 2e-16)
+I2 0 x pwl(0 .5 1 1)
+I3 x 0 pwl(0 1.5 1 3)
+R1 x 0 1e15
+C1 x 0 1f
+.tran to=3
+.measure dc v(x) at=0
+.measure ramp v(x) at=1
+.measure hold v(x) at=3
+"""
+    row = solve(small, "--extract")
+    assert row["stats"]["method"] == "rc-forest", row
+    check(row["results"], "dc", "V", .1, 1e-13)
+    check(row["results"], "ramp", "V", .1*(1+math.exp(-1)), 1e-13)
+    check(row["results"], "hold", "V", .2+.1*math.expm1(-1)*math.exp(-2), 1e-13)
+
+    # Monitor both a known rail and its drop without adding the
+    # other supply branches to the solve. An independent input pad
+    # changes inside the measurement window, but drives no loads.
+    rail = """Vdd pad 0 1
+Vcontrol 0 clk pwl(0 0 20p 0 24p -1)
+R1 pad y 10
+C1 y 0 1p
+R2 pad x 40
+C2 x 0 25p
+Iload y 0 pulse(1m 11m 10p 1p 1p 100p 1n)
+.tran to=200p
+.measure bias v(pad) at=70p
+.measure input v(clk) rise=1 level=.5
+.measure early v(clk,pad) at=21p
+.measure sag v(pad,y) at=11p
+.measure low v(y,pad) at=11p
+.measure gap v(clk,y) at=23p
+"""
+    row = solve(rail, "--extract")
+    assert row["stats"]["method"] == "rc-forest" and row["stats"]["active_states"] == 1
+    for name, expected in (("bias", 1.), ("early", -.75), ("sag", delta), ("low", -delta),
+                           ("gap", .75-.89+10*.1*math.exp(-1.2)*math.expm1(-.1))):
+        check(row["results"], name, "V", expected, 1e-11)
+    check(row["results"], "input", "s", 22e-12, 1e-22)
+
     # A 191-pin bus with independently timed launches at opposite ends.
     # Grounded conductances are identical (some split between two vias).
     # The path Laplacian of the mutual plates has known cosine modes.

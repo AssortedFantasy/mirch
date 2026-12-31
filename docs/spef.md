@@ -224,7 +224,7 @@ a different answer. Keep both nets when their loads interact.
 
 ## Which parts need a transient solve?
 
-For passive trees behind ideal voltage sources, Mirch can solve the
+For passive networks with prescribed drives, Mirch can solve the
 [observed RC modes](../bench/spef/README.md#isolate-work-behind-an-ideal-driver)
 directly. Zero timesteps means Mirch evaluated a continuous response.
 In JSON, `stats.active_states` counts the free wire nodes retained.
@@ -238,6 +238,10 @@ Check `stats.method` to see which calculation ran.
   by mutual capacitance. It [checks the projected response](../bench/spef/README.md#project-a-coupled-network)
   against the original network. Opposite and repeated ramps reuse a
   projection. The dispatch message gives the largest order used.
+- `rc-mesh` and `rc-mesh-krylov` handle loops and resistive terminations.
+  This includes [supply grids with switching current loads](../bench/spef/README.md#check-a-distributed-supply-and-return).
+  Use PULSE, PWL or DC for the voltage and current sources. Each free
+  junction needs a resistive path to ground or a prescribed voltage.
 
 For receiver timing, add `.measure ready v(y) settled lower=.5`
 beside the first rise. Both methods search for the last entry that
@@ -248,7 +252,7 @@ knots can invalidate an early arrival. A grazing contact may return
 The projection currently tries up to 32,768 free nodes per measured
 component and four independent input patterns. It falls back if the
 estimated error exceeds its share of `tran.atol`. A terminal current,
-saved waveform, resistive loop or unsupported source or probe can
+saved waveform, excessive fill during elimination or unsupported source or probe can
 also change the method. Use `tran.method=bdf` for an independent
 numerical replay.
 

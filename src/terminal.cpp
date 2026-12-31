@@ -140,8 +140,10 @@ string reason(const string& m) {
     if (m=="pulse-rc") return "One ramped pulse period propagated analytically across repeated cycles.";
     if (m=="line-periodic") return "Repeated lossless line reflections evaluated by period.";
     if (m=="line-bounded") return "Delayed echoes summed until discarded voltage and slope tails are bounded.";
-    if (m=="rc-krylov") return "Rational projection checked against the original passive RC network.";
-    if (m=="rc-forest") return "RC modes on the observed trees behind independent voltage drives.";
+    if (m=="rc-krylov" || m=="rc-mesh-krylov")
+        return "Rational projection checked against the original passive RC network.";
+    if (m=="rc-mesh") return "Continuous RC modes of the observed resistor meshes and their coupling.";
+    if (m=="rc-forest") return "Continuous RC modes on the observed trees behind independent drives.";
     if (m=="coupled-grid" || m=="coupled-edit") return "Continuous RC modes on a coupled array with structured ports.";
     if (m=="projected-rc") return "Reduced passive RC dynamics checked against the original equations.";
     if (m=="line-matched")
