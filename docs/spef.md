@@ -303,7 +303,7 @@ returns a diagnostic. Increase the order, select fewer nets or omit
 ## How bad can the glitch get?
 
 A simultaneous switch can miss the worst case. With one voltage
-`max` or `min` and PWL drives, try
+`max` or `min` and PWL or PULSE drives, try
 `out/mirch skew deck.cir --all 0:150p --gap 1u --limit 125m`.
 This checks a continuous family of shifts and returns a concrete
 schedule in seconds. Group sources that must move together.

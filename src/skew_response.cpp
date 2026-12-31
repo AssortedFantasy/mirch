@@ -15,19 +15,43 @@ Driver port(const Device& d,Delay window,double stop) {
     out.name = d.name;
     static_cast<Delay&>(out)=window;
     if (d.source.wave == Wave::DC) return out;
-    if (d.source.wave != Wave::PWL)
-        bad(d.name + " requires a DC or PWL waveform.");
-    const Vec& v = d.source.args;
-    for (size_t j=3;j<v.size();j+=2) if (v[j]!=v[1]) out.changing=true;
+    auto reachable=[&](double start) {
+        // A later edge cannot spend any of the voltage gap, even if
+        // its slope is unresolved on this machine.
+        return start<stop && window.lo<stop && (Box(start)+window.lo).lo<stop;
+    };
+    // Reuse the source clock. Translate its entire resolved waveform,
+    // never retime individual pulse edges or repeatedly add a period.
+    Vec knots;
+    if (d.source.wave==Wave::Pulse) {
+        const auto& s=d.source;
+        out.changing=s.args[0]!=s.args[1];
+        if (!out.changing) return out;
+        knots={0,s.args[0]};
+        for (double t=0;reachable(t);) {
+            if (knots.size()>=8192) bad(d.name+" has too many pulse edges. Shorten the skew window.");
+            double end=s.next(t);
+            if (!(end>t && std::isfinite(end))) bad("Unresolved pulse on "+d.name);
+            knots.push_back(end);
+            knots.push_back(s.at(end,d.value));
+            t=end;
+        }
+    } else if (d.source.wave!=Wave::PWL) bad(d.name+" requires a DC, PWL or PULSE waveform.");
+    const Vec& v = knots.empty() ? d.source.args : knots;
+    if (knots.empty())
+        for (size_t j=3;j<v.size();j+=2) if (v[j]!=v[1]) out.changing=true;
     Box previous;
-    for (size_t j=0; j<v.size(); j+=2) {
-        // A launch cannot influence the receiver before the earliest
-        // permitted delay. An arbitrarily steep *later* edge should
-        // cost neither arithmetic range nor response error budget.
-        if (v[j]>=stop || window.lo>=stop || (Box(v[j])+window.lo).lo>=stop) break;
+    for (size_t j=0; j<v.size() && reachable(v[j]); j+=2) {
         Box next;
-        if (j+2<v.size() && v[j+3]!=v[j+1])
-            next = (Box(v[j+3])-v[j+1])/(Box(v[j+2])-v[j]);
+        if (j+2<v.size() && v[j+3]!=v[j+1]) {
+            next=(Box(v[j+3])-v[j+1])/(Box(v[j+2])-v[j]);
+            // Only the reachable prefix of this segment contributes
+            // to the cost of a constant term in the RC residual.
+            R last=(Box(stop)-window.lo).hi;
+            Box end(v[j+3]);
+            if (v[j+2]>last) end=Box(v[j+1])+next*(Box(last)-v[j]);
+            out.excursion=std::max(out.excursion,(end-v[1]).mag());
+        }
         Box change = next-previous;
         if (!change.zero()) out.edges.push_back({v[j],change});
         previous = next;
@@ -88,7 +112,8 @@ Network::Network(const Circuit& c, input::Map<Delay> shifts, bool extract) {
         Delay window;
         auto it=shifts.find(d.name);
         if (it!=shifts.end()) {
-            if (d.source.wave!=Wave::PWL) bad("Delay needs a PWL source, got "+d.name);
+            if (d.source.wave!=Wave::PWL && d.source.wave!=Wave::Pulse)
+                bad("Delay needs a PWL or PULSE source, got "+d.name);
             window=it->second;
             shifts.erase(it);
         }

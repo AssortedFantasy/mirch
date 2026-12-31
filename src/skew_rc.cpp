@@ -24,7 +24,6 @@ struct Port {
     vector<std::pair<int,Box>> p, q;
     int polarity=1;
     Box direct;
-    const Source* stimulus=nullptr;
 };
 
 struct System {
@@ -53,7 +52,6 @@ struct System {
                 continue;
             }
             auto& port=ports[j];
-            port.stimulus=&d.source;
             if (d.kind==Kind::V) {
                 fixed[std::max(d.pin[0],d.pin[1])]=int(j);
                 port.polarity=d.pin[0]<0 ? -1 : 1;
@@ -344,18 +342,7 @@ void Network::rc_response(const Circuit& c,const Row& initial) {
         // multiplier is the input excursion, independent of how long
         // the last plateau lasts. Each nonlinear remainder is driven
         // by one change in slope.
-        R excursion=0;
-        const auto& v=port.stimulus->args;
-        R last=(Box(c.queries[0].to)-d.lo).hi;
-        for (size_t k=2;k<v.size() && v[k-2]<last;k+=2) {
-            Box end(v[k+1]);
-            if (v[k]>last) {
-                Box fraction=(Box(last)-v[k-2])/(Box(v[k])-v[k-2]);
-                end=Box(v[k-1])+fraction*(end-v[k-1]);
-            }
-            excursion=std::max(excursion,(end-initial[j]).mag());
-        }
-        total+=Box(p_norm)*check.slope*excursion;
+        total+=Box(p_norm)*check.slope*d.excursion;
         Box cost=Box(p_norm)*check.dynamic+Box(plate)*check.sensor;
         for (auto e:d.edges) total+=cost*e.slope.mag();
     }

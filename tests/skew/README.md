@@ -1,4 +1,4 @@
-# Worst overlap of continuous PWL launches
+# Worst overlap of continuous launch times
 
 An isolated aggressor is safe. Both aggressors launching together are
 safe. Can a different legal timing cross 360 mV?
@@ -35,10 +35,10 @@ Use a transient initialized at its operating point and one voltage
 deck declares several outputs. The measurement window is closed.
 [Checked experiments](../frontend/README.md#two-launches-one-observation) require
 units such as `--delay Drive=0s:1ns --gap 1nV --limit 360mV`.
-Each `--delay NAME=LO:HI` lets a PWL source shift **as a whole** by any
+Each `--delay NAME=LO:HI` lets a PWL or PULSE source shift **as a whole** by any
 nonnegative number of seconds between LO and HI. Before launch the source
 holds its initial value. Unspecified shifts are zero. `--all LO:HI`
-provides defaults for all PWL sources. Explicit per-source windows
+provides defaults for all PWL and PULSE sources. Explicit per-source windows
 override the defaults. List several sources in one argument to share
 a single unknown delay. For example, `--delay Va,Vb=0:2n` moves both
 waveforms in lockstep even if their shapes differ. Distinct groups and
@@ -47,11 +47,22 @@ Nested jitter trees and other timing correlations remain outside the
 model. An independent upper bound can be conservative when extra clock
 constraints make the witness infeasible.
 
+A pulse train shifts as one waveform. First Mirch resolves the nominal
+corners with the transient source clock. Then it translates all of them
+by the same delay, including earlier cycles that can leave residual
+charge. This may differ by rounding from editing the delay parameter
+and regenerating each corner. At most 4096 PULSE time/value pairs,
+including the initial pair, are expanded per driver.
+
+```sh
+out/mirch skew examples/spef/pair.cir --ask 'dip v(y) min' --observe dip --all 0:500p
+```
+
 The result encloses the continuous extremum in volts between `lower`
 and `upper` within `--gap` (default 10 µV). `witness.time` and
 `witness.delays` are seconds. The nested bounds enclose the voltage at
 that time for those shifts. Round-trip the numbers as binary64. Every
-nonconstant PWL source has a delay entry. A constant input with no entry
+nonconstant switching source has a delay entry. A constant input with no entry
 uses zero shift.
 
 With `--limit`, a maximum must be at most the limit, a minimum at least
@@ -106,7 +117,7 @@ one fails. The reported gap and decision rules are the same.
    shared schedule and multiplicity-weighted bounds.
 
 The dense calculation covers positive R, L and C, grounded V, independent I, and grounded E
-buffers. Use DC or PWL excitation. It requires resolvable conductance and
+buffers. Use DC, PWL or PULSE excitation. It requires resolvable conductance and
 capacitance systems after elimination. Limits include 96 free nodes plus inductor currents before
 static elimination, 8,192 impulse slabs and work caps for projection,
 stationary brackets and time subdivision. Stiff, ill-conditioned or

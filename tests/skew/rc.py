@@ -95,7 +95,38 @@ Cb b x 2f
     run(binary, deck.replace("Ca a x 1f", "La a x 1n"), "--extract", code=3)
 
 
+def pulses(run, binary):
+    # Integer source clocks make the listed PWL corners exact. The
+    # second source changes direction with no low plateau at all.
+    ramp = """Va a 0 pulse(1 -1 1 1 1 1 4)
+Ib 0 x pulse(0 1 0 1 2 1 4)
+R1 a x 1
+C1 x 0 1
+.tran to=11
+.measure crest v(x) max from=7
+"""
+    pwl = ramp.replace("pulse(1 -1 1 1 1 1 4)",
+                       "pwl(0 1 1 1 2 -1 3 -1 4 1 5 1 6 -1 7 -1 8 1 9 1 10 -1 11 -1 12 1)")
+    pwl = pwl.replace("pulse(0 1 0 1 2 1 4)",
+                      "pwl(0 0 1 1 2 1 4 0 5 1 6 1 8 0 9 1 10 1 12 0)")
+    for delays in (["--all", "0:2"], ["--delay", "Va,Ib=0:2"]):
+        control = run(binary, pwl, "--gap", "100n", *delays)
+        got = run(binary, ramp, "--extract", "--gap", "100n", *delays)
+        assert max(got["lower"], control["lower"]) <= min(got["upper"], control["upper"])
+        w = got["witness"]
+        assert 7 <= w["time"] <= 11 and set(w["delays"]) == {"Va", "Ib"}
+        if delays[0] == "--delay":
+            assert len(set(w["delays"].values())) == 1
+        else:
+            assert abs(w["delays"]["Va"]-w["delays"]["Ib"]) > .25
+    # First knot lies after stop. The best voltage is the DC value.
+    late = ramp.replace("1 -1 1 1 1 1 4", "1 -1 100 1 1 1 4").replace("0 1 0 1 2 1 4", "0 1 50 1 2 1 4")
+    row = run(binary, late, "--all", "0:2", "--extract")
+    assert row["lower"] <= 1 <= row["upper"] and len(row["witness"]["delays"]) == 2
+
+
 def routes(run, binary):
+    pulses(run, binary)
     # The capacitor island x,y floats in the AC storage matrix. Static
     # common mode and a resistive chord still have to be represented.
     deck = """Va a 0 pwl(0 0 1n .2 3n -.1)

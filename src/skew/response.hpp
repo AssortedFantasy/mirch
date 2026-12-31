@@ -22,6 +22,7 @@ struct Driver : Delay {
     Row deficit;
     vector<Edge> edges;
     bool changing=false, finite_ramp=false;
+    R excursion=0;
 };
 
 // One adjoint impulse, shared by every port. On slab j use z=(t-j*dt)/dt.

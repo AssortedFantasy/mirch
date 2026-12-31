@@ -268,7 +268,7 @@ int run(int argc,char** argv, bool& solving) {
     }
 
     if (all)
-        for (auto& d : c.devices) if (d.source.wave==Wave::PWL)
+        for (auto& d : c.devices) if (d.source.wave==Wave::PWL || d.source.wave==Wave::Pulse)
             shifts.try_emplace(d.name,defaults);
     auto eligible=[](const Device& d) {
         return d.kind==Kind::V || d.kind==Kind::I || d.kind==Kind::R || d.kind==Kind::C;
@@ -306,7 +306,7 @@ int skew_cli(int argc,char** argv) {
     if (argc == 2 && help::option(argv[1])) {
         std::cout << skew::usage << R"(
 
-Bound the peak as PWL launches shift in time. Comma-separated sources
+Bound the peak as PWL or PULSE launches shift in time. Comma-separated sources
 share one delay. Repeat --delay for independent groups. --gap is in volts.
 --extract requests the checked passive RC path for distributed wiring.
 
