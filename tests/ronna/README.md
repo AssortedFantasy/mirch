@@ -36,6 +36,32 @@ python3 tests/ronna/replay.py out/mirch --case 3 --case 5 --case 23
 | 24 | The two-tone cascode originally had no measurements. The replay also measures 2.40 and 2.41 GHz and the 2.39 and 2.42 GHz products. The latter are 4.72460 and 4.95994 µV versus 4.72456 and 4.95988 µV from an ngspice transient at 0.25 ps over 50–150 ns. Both engines report conductance resets. |
 | 25–27 | [BDF winding checks](../bdf/README.md) compare averages to 20× refinement. Switching detail is harder. At 55 sampled times on 27 the secondary can move 0.30 V even when the average changes by less than 1 µV. Its reset winding is labeled inverted but wired in phase. In the first 30 µs reversing only that winding changes the modeled switch peak from 1727 V to 604 V. The replay keeps the supplied polarity. |
 
+## Case 14 at clamp release
+
+Run `python3 tests/ronna/replay.py out/mirch-models --case 14`. On
+`7ae62a1` the original ring failed at zero time on Linux arm64. Changing
+all NMOS widths from 2 to 1.95 µm and all loads from 10 to 8 fF exposed
+the same `E_SWITCH` on x86-64. At the last NMOS the intrinsic drain
+and source moved together. Rounding changed which was higher, so BSIM4
+interchanged the terminal computed by charge conservation. On arm64 the
+drain charge changed by 8.84 × 10⁻³⁴ C, smaller than a rounding unit
+of the opposing gate and body charges near 2.62 × 10⁻¹⁶ C.
+
+The [event check](../../src/event_charge.cpp) includes the operands of
+that sum only for the device's intrinsic drain and source on reversal.
+The original ring now gives a 931.34372 ps period on arm64. Both CPUs
+give 898.61713 ps to within 0.00001 ps on the lighter ring. In ngspice
+47 Gear with `maxord=2 reltol=1e-6 vntol=1e-9 abstol=1e-12 itl4=100`,
+halving the step ceiling from 0.1 to 0.05 ps moved the latter period
+from 898.61727 to 898.61716 ps. Measure between the fifth and sixth
+0.6 V rising crossings of n1. Both simulators share BSIM4 device laws.
+
+The fix leaves other projection failures open. For a startup screen set
+`.tran to=1f` and cross NMOS widths 1.95, 1.99, 2, 2.01, 2.05 µm with
+loads 8, 10, 12 fF, supplies 1.18, 1.2, 1.22 V and temperatures 0, 27,
+80 °C. The 135 cases lost all 33 arm64 and 21 x86-64 charge refusals.
+The 36 and 33 respective `E_CONVERGENCE` failures remained.
+
 ## Still open
 
 * **08** spends 588,413 steps on warmup and 390,034 on the first period.

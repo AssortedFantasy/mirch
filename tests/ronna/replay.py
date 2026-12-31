@@ -115,6 +115,13 @@ def check(i, replay):
                            ".measure b v(n1) rise=6 level=.6\n.end")
             near("edge (ns)", edges["a"]*1e9, 3.758917, 1e-5)
             near("period (ps)", (edges["b"]-edges["a"])*1e12, 931.344, .01)
+            # A width and load change exposes the same BSIM4 charge
+            # cancellation at clamp release on other CPUs.
+            ring = control.read_text().replace("w=2u", "w=1.95u").replace("0 10f", "0 8f")
+            control.write_text(ring)
+            edges = measure(control)
+            near("lighter ring edge (ns)", edges["a"]*1e9, 3.625894, 1e-5)
+            near("lighter ring period (ps)", (edges["b"]-edges["a"])*1e12, 898.617, .01)
         if i == 24:
             orders = [(1, 0), (0, 1), (2, -1), (-1, 2)]
             spectra = edited(".end", "".join(f".measure a{j} v(d2) mag k={k} l={l}\n"
