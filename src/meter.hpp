@@ -96,6 +96,8 @@ class Meter {
 public:
     explicit Meter(const Circuit&, struct Stats* = nullptr, const vector<int>& trace = {});
     ~Meter();
+    // Lifted voltage probes read the resistor current, not two node voltages.
+    bool lifted(size_t query) const { return arrivals[query].contact >= 0; }
     void observe(const MosSamples& samples) { mos = &samples; }
     // Optional stage means replace trapezoids for complete branch-current integrals.
     // When the meter is the sole consumer, intermediate samples of

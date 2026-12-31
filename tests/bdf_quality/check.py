@@ -143,6 +143,22 @@ C1 out 0 1p
                 raise AssertionError((key, points, dense))
 
 
+    # The endpoint polynomial can be exact while linear interpolation
+    # between two interior output samples misses by several microamps.
+    for branch in ("B1 in 0 I=0.05*v(in)*v(in)*v(in)", "C1 in 0 Q=1n*x+0.5n*x*x*x ic=0"):
+        for method in ("bdf", "trap"):
+            row = solve(binary, f"""V1 in 0 PWL(0 0 100n 2)
+{branch}
+.tran to=100n init=given rtol=1e-9
+.measure late i(V1) at=99n
+.measure early i(V1) at=80.013n
+.measure same i(V1) at=99n
+""", method)
+            for key, v in (("late", 1.98), ("early", 1.60026), ("same", 1.98)):
+                expected = -.05*v**3 if branch.startswith("B") else -.02*(1+1.5*v*v)
+                check(row, key, expected, 5e-10, "A")
+
+
 def trap_latch(binary):
     # The initial differential is so small that the predictor defect
     # rounds to exactly zero on some steps. PI must still make progress.

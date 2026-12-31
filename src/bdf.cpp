@@ -529,6 +529,9 @@ struct Observations {
     const Circuit& c;
     vector<Signal> signals;
     vector<const Device*> transistors;
+    struct Strobe { size_t query; double value = 0; };
+    vector<Strobe> strobes;
+    size_t next = 0;
     explicit Observations(const Circuit& c) : c(c) {
         // Keep the voltage-constraint tree (branch >= 0) distinct from
         // other current paths. A fixed capacitor can bound a charge cut.
@@ -630,6 +633,37 @@ struct Observations {
             int first=m.sign<0;
             if (fixed && !side(d.pin[first],d.pin[1-first],m.sign))
                 side(d.pin[1-first],d.pin[first],-m.sign);
+        }
+    }
+
+    void schedule(const Meter& meter) {
+        for (size_t i=0; i<c.queries.size(); ++i) {
+            const auto& q=c.queries[i];
+            if (q.metric==Metric::Value && q.device_current<0 && q.at>0 && !meter.lifted(i))
+                strobes.push_back({i});
+        }
+        std::sort(strobes.begin(),strobes.end(),[&](const Strobe& a,const Strobe& b) {
+            return c.queries[a.query].at<c.queries[b.query].at;
+        });
+    }
+
+    // A point on an MNA coordinate needs only the accepted polynomial.
+    // Re-interpolating two trace samples linearly discards higher orders
+    // even on an exactly cubic branch. Keep the same grid for reductions
+    // and traces, and the incoming value when a probe coincides with a jump.
+    void points(const Formula& f, const std::deque<Point>& past, double end, const Vec& x) {
+        while (next<strobes.size()) {
+            auto& s=strobes[next];
+            const auto& q=c.queries[s.query];
+            if (q.at>end) break;
+            double u=(q.at-past[0].t)/f.h;
+            double y=read(x,q);
+            s.value=y;
+            if (q.at<end) for (int i=0; i<f.k; ++i)
+                s.value+=f.weight(i,u)*(read(past[i].x,q)-y);
+            s.value+=c.offset(q.index,q.negative);
+            if (!std::isfinite(s.value)) throw Error("E_TRACE","Nonfinite sample for "+q.name);
+            ++next;
         }
     }
 
@@ -738,6 +772,7 @@ struct Observations {
         }
     }
     void finish(Results& out) const {
+        for (size_t i=0; i<next; ++i) out[strobes[i].query].value=strobes[i].value;
         for (const auto& m : signals) if (m.sign || !m.capacitors.empty() || m.drain_area) {
             const auto& q = c.queries[m.query];
             double value = double(m.integral/(q.metric == Metric::Avg ? q.to-q.from : 1));
@@ -2297,6 +2332,7 @@ public:
                     mos.projected(*observations.transistors[i],points[i].point.f);
             }
         }
+        observations.schedule(meter);
         sample(0,x);
         double t=0, edge=boundary(t);
         const bool mos_converter = !trap && !switches && (!channels.empty() || compact) &&
@@ -2650,6 +2686,7 @@ public:
             // End dense output on the incoming side. The jump has zero
             // duration and starts a fresh polynomial at fixed charge.
             if (!arrival.empty()) x.swap(arrival);
+            observations.points(f,past,end,x);
             if (meter.needs_interior(end)) interpolate(f,end,pins);
             else sample(end,x);
             if (!arrival.empty()) {

@@ -20,8 +20,12 @@ python3 tests/bdf/check.py out/mirch
 When an untraced transient asks only for point samples, BDF and trap
 skip interior interpolation on steps without a sample. They still
 deliver every accepted endpoint and jump to the meter. A step containing
-a request uses the full dense grid, preserving both the sample value
-and its bracket. Traces, shooting warmup and continuous measurements
+a request uses the full dense grid for sampling brackets. For direct
+node, voltage difference and branch-current values, evaluate the step
+polynomial at the requested instant. Linear interpolation between grid
+points had discarded the higher orders. At 99 ns on a 0–2 V ramp over
+100 ns, a 0.05 V³ current law now draws 0.3881196 A within 0.5 nA.
+The corresponding charge-law test checks dQ/dt separately. Traces, shooting warmup and continuous measurements
 still receive every point. Compare the point-only and average requests
 with `python3 tests/bdf_quality/check.py out/mirch`.
 
