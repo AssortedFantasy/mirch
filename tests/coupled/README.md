@@ -90,3 +90,27 @@ Xyce's AT matching window. A default-window trial moved the 540 ps
 sample by 2.18 mV compared with the trace at the requested time.
 These comparisons test the finite circuit and measurement semantics.
 They cannot establish that any particular cable has these poles.
+
+## The quiet end of a long line
+
+`early_crosstalk` samples the first 66 ps after the drive starts. Both
+modes take 419 ps to traverse the line. Their impedances differ, so the
+two 50 Ω loads reflect them differently even at equal velocity.
+
+An independent calculation splits the finite ladder into even and odd
+modes with section parameters `(1.25 L, C)` and `(.75 L, 5 C/3)`.
+For each mode drive through 50 Ω with half the source voltage, integrate
+`L di/dt = v_left - v_right` and `C dv/dt = i_left - i_right` using
+half capacitors at both ends, then subtract the two mode voltages.
+Fourth-order Runge–Kutta at 12.5 and 6.25 fs gave a near-end crest
+of 64.43928602 mV at 143.366 ps. Doubling the section count and length
+leaves this early peak unchanged. The 128-section far end reaches
+9.99656137 mV at 994.054 ps.
+
+The block solve initially failed at a row with scale 2.64e−167. After
+the usual three selective corrections, Mirch continues only if the
+largest failing row scale drops by more than 16-fold per group of
+three. Each correction still has to pass the original equations.
+The 128-section run to 1.6 ns at `rtol=1e-6 atol=1e-9` took 1,670
+accepted Radau steps. Earlier, a discarded Radau trial sent the same
+deck through 156,085 SDIRK2 steps.

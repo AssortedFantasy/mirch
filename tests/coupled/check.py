@@ -105,6 +105,30 @@ def dispersed_ramp(t_ps):
     return (integral(t_ps - 300) - integral(t_ps - 700)) / 400
 
 
+def early_crosstalk():
+    # The edge has scarcely entered the line. Almost all of the far
+    # end is quiet, even while the input sees a sizeable reflection.
+    pair = wire(length_m=.075, r_per_m=0, g_per_m=0, l_per_m=250e-9,
+                c_per_m=100e-12, mutual_l_per_m=62.5e-9, mutual_g_per_m=0,
+                mutual_c_per_m=100e-12/3, max_hz=1e9, max_error=.03,
+                method="pi", min_sections=64)
+    assert pair.sections == 64
+    deck = pair.subckt("line") + """Xp a b y z 0 line
+V1 src 0 pulse(0 1 100p 30p 30p 2n 5n)
+R1 src a 50
+R2 y 0 50
+R3 b 0 50
+R4 z 0 50
+.tran to=166p maxsteps=500 rtol=1e-6 atol=1e-9
+.measure near max v(b)
+.measure far max v(z)
+"""
+    row = solve(deck, "-")
+    assert row["stats"]["method"] == "radau6", row
+    assert abs(row["results"]["near"]["value"]-.06443928602226) < 1e-9
+    assert abs(row["results"]["far"]["value"]) < 1e-12
+
+
 def dispersion():
     spec = dict(length_m=.04, r_per_m=12.5, l_per_m=250e-9, g_per_m=.005,
                 c_per_m=100e-12, ohms=50, max_hz=1.5e9, max_error=.004, method="pi")
@@ -177,4 +201,5 @@ assert refined_error < .26 * wide_error and wide_error < SPEC["max_error"]
 a, b = step(coarse), step(fine)
 assert a["before"] < b["before"] < -.01, (a, b)
 
+early_crosstalk()
 dispersion()

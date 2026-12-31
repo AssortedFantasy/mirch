@@ -1554,15 +1554,35 @@ struct GuardedSolver {
     }
 
     void refine(const Vec& rhs, Stats& s, double& eta, bool selective) {
-        for (int it = 0; it < 3 && eta > error_limit && std::isfinite(eta); ++it) {
+        long double frontier = 0;
+        // Preserve the static solve's earlier pivot retry. Near-ideal
+        // clamps there can require a different order for accuracy even
+        // when further corrections meet the backward error threshold.
+        const int budget = selective && a.last_alpha ? 36 : 3;
+        for (int it = 0; it < budget && eta > error_limit && std::isfinite(eta); ++it) {
             // A clamped node can separate KCL rows with wildly different
             // scales. Solving again for roundoff on an already balanced
             // large row can swamp every correction on a small row. On a
             // last retry mask ONLY the correction RHS. Recompute and check
             // every original equation after each solve.
             if (selective) {
-                for (int i = 0; i < a.n; ++i)
+                long double largest = 0;
+                for (int i = 0; i < a.n; ++i) {
                     if (std::abs(residual[i]) <= error_limit * denominator[i]) residual[i] = 0;
+                    else largest = std::max(largest,denominator[i]);
+                }
+                // At the quiet end of a distributed line the maximum
+                // *relative* error can stay near one while corrections
+                // settle hundreds of decades of progressively smaller
+                // rows. Continue only while the largest failing row
+                // shrinks rapidly. This never changes the acceptance test.
+                if (it%3 == 0) {
+                    if (it && !(largest < frontier/16)) {
+                        eta = error<true>(rhs); // restore the unmasked residual
+                        break;
+                    }
+                    frontier = largest;
+                }
             }
             // A subnormal residual can round to zero on conversion,
             // even when the corresponding correction is representable.
@@ -1750,7 +1770,7 @@ struct GuardedSolver {
             separate_drives(rhs,s,eta);
             if (eta > error_limit) {
                 refine(rhs, s, eta, false);
-                if (!ready && eta > error_limit) refine(rhs, s, eta, true);
+                if ((!ready || a.last_alpha) && eta > error_limit) refine(rhs, s, eta, true);
                 if (!ready && eta > error_limit && std::isfinite(eta) && recover_leaves(rhs))
                     eta = error(rhs);
                 // Matched drives can cancel exactly at a differential
