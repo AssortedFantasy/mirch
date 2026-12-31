@@ -159,6 +159,46 @@ Run the [algebraic tap and independent-source tests](../../tests/extracted/fores
 with `python3 tools/test.py extracted`. For a comparison on fully
 observed trees use `--methods extract bdf` in the command below.
 
+## Project a coupled network
+
+With essentially the entire design connected by capacitance, splitting at
+ideal drives saves little. Repeating the same three-run comparison with
+the [rational projection](../../src/extraction/rc_projection.hpp) on base
+`f790720` against the original `55437ce` core gave these end-to-end times.
+
+| Input | Largest component | BDF | RC Krylov | Largest crossing change |
+|---|---:|---:|---:|---:|
+| SKY130 GCD | 1,445 | 0.519 s | 0.215 s | 0.0042 fs |
+| IHP I²C | 4,457 | 4.558 s | 0.489 s | 0.0033 fs |
+
+Use tree sweeps to apply M = BᵀCB without forming its matrix. Build a
+basis from the input using shifted solves and polynomial steps. For
+the shifted solves, grounding the mutual plates gives an inexpensive
+tree preconditioner. The actual operator retains both plates. Each
+input direction gets at most 126 modes. For a unit slope with projected
+modes u, time constants τ and weights a, the residual is
+
+    M(f − Σ a u) + Σ a (M u − τ u) (1 − exp(−t/τ)).
+
+The residual vectors are often almost parallel. Keep signed sums on
+their dominant axis and bound the other components by their norms.
+The [envelope](../../src/extraction/rc_bound.hpp) bounds the signed
+exponential and its scaled derivative between samples. A finite ramp
+uses two opposite changes of slope. Accumulate their allowances and
+return to the sampled solver if the voltage allowance exceeds a quarter
+of the absolute tolerance. This is an a posteriori estimate in floating
+point. It does not bound timing error on an arbitrarily flat waveform.
+
+For a denser independent check, run the command below. On Linux x86-64,
+100 networks selected the projection, with a largest voltage difference
+of 57 pV over 36,582 samples. The test also reports fallbacks separately.
+The [191-terminal bus](../../tests/extracted/forest.py) checks five pulses
+and a fifth crossing against the cosine modes of a path Laplacian.
+
+```sh
+OPENBLAS_NUM_THREADS=1 uv run --no-project --with numpy python bench/spef/modes.py out/mirch --count 100 --nodes 128 512 --stride 6 --methods extract --jobs 4
+```
+
 ## Independent prediction
 
 ```sh

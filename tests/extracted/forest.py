@@ -160,3 +160,67 @@ Cx x 0 1f
         assert row["stats"]["method"] == "coupled-pwl"
         assert row["results"]["event"]["status"] == "no_crossing_in_window", row
         assert row["results"]["end"]["value"] == 2.0-1.9
+
+    # A 191-pin bus with independently timed launches at opposite ends.
+    # Grounded conductances are identical (some split between two vias).
+    # The path Laplacian of the mutual plates has known cosine modes.
+    # There are more modes than the largest allowed reduction.
+    count = 191
+    bus = ["Va a 0 pulse(0 1 5p 10p 8p 20p 80p)",
+           "Vb 0 b pulse(0 .6 20p 10p 8p 20p 80p)"]
+    for i in range(count):
+        source = "a" if i == 0 else "b" if i == count-1 else "0"
+        bus.append(f"C{i} n{i} 0 5f")
+        if i % 3:
+            bus.append(f"R{i} n{i} {source} 1k")
+        else:
+            bus.extend(f"R{i}_{side} n{i} {source} 2k" for side in range(2))
+        if i:
+            bus.append(f"Cc{i} n{i} n{i-1} 10f")
+    bus += [".tran to=360p", ".measure fifth v(n0) rise=5 level=.5"]
+    samples = [(0, 12), (1, 15), (count-2, 30), (count-1, 37),
+               (1, 49), (4, 72), (0, 189), (count-1, 330), (0, 360)]
+    for i, (node, t) in enumerate(samples):
+        bus.append(f".measure v{i} v(n{node}) at={t}p")
+
+    def exact(node, t):
+        def pulse(t, tau):
+            def segment(age, width):
+                if age <= 0:
+                    return 0
+                dt = min(width, age)
+                return (dt + tau*math.expm1(-dt/tau)*math.exp((dt-age)/tau))/width
+            return sum(segment(t-j*80, 10)-segment(t-j*80-30, 8) for j in range(5))
+
+        total = 0
+        for k in range(count):
+            angle = math.pi*k/count
+            tau = 5 + 20*(1-math.cos(angle))
+            forcing = pulse(t-5, tau) - (-1)**k*.6*pulse(t-20, tau)
+            total += (2 if k else 1)*math.cos((node+.5)*angle)*math.cos(.5*angle)*forcing
+        return total/count
+
+    body = "\n".join(bus)+"\n"
+    row = solve(body)
+    assert row["stats"]["method"] == "rc-krylov", row["stats"]
+    assert row["stats"]["active_states"] == count
+    for i, (node, t) in enumerate(samples):
+        check(row["results"], f"v{i}", "V", exact(node, t), 2e-10)
+    t = row["results"]["fifth"]["value"]*1e12
+    assert 325 < t < 355 and abs(exact(0, t)-.5) < 2e-9, t
+    assert solve(body, "tran.method=bdf")["stats"]["method"] == "bdf"
+    # A response whose compression alone exceeds the requested budget
+    # must be recomputed on the sampled path, even under --extract.
+    strict = body.split(".tran")[0]+".tran to=19p atol=1e-14\n.measure tap v(n0) at=12p\n"
+    replay = solve(strict, "--extract")
+    assert replay["stats"]["steps"] > 0
+    check(replay["results"], "tap", "V", exact(0, 12), 1e-5)
+
+    # A one-mode proposal rounds this weak victim to zero. Its actual
+    # excursion near 10 ps is (1-exp(-1))*Cc/Ca, above the threshold.
+    # Empty pole sets still carry the full residual uncertainty.
+    tiny = "Va a 0 pwl(0 0 10p 1)\nRa a x 1k\nCa x 0 10f\nRy y 0 1k\nCc x y 1e-29\n"
+    tiny += "".join(f"R{i} tap{i} x 1k\n" for i in range(47))
+    tiny += ".tran to=100p\n.measure event v(y) rise=1 level=1e-16\n"
+    row = solve(tiny, success=False)
+    assert row["results"]["event"]["status"] == "uncertain_crossing", row

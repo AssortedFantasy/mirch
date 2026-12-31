@@ -118,16 +118,24 @@ a different answer. Keep both nets when their loads interact.
 
 For passive trees behind ideal voltage sources, Mirch can solve the
 [observed RC modes](../bench/spef/README.md#isolate-work-behind-an-ideal-driver)
-directly. The JSON reports `stats.method` as `rc-forest` and
-`stats.active_states` counts the free wire nodes retained. Zero timesteps
-means a continuous response was evaluated. Automatic selection requires
-an unobserved region. Use `--extract` to try the method on fully observed
-trees as well. The direct eigensolve covers up to 48 free nodes per
-measured component, including neighboring wires linked by capacitance.
-Larger components, terminal-current requests, traces and unsupported
-source or probe types keep the other solver paths. A saved waveform can
-therefore exercise a different method. Use `tran.method=bdf` for an
-independent numerical replay.
+directly. Zero timesteps means Mirch evaluated a continuous response.
+In JSON, `stats.active_states` counts the free wire nodes retained.
+Check `stats.method` to see which calculation ran.
+
+- `rc-forest` diagonalizes up to 48 nodes per measured component.
+  Automatic selection requires an unobserved region on these small
+  trees. Use `--extract` to try it on fully observed ones.
+- `rc-krylov` handles larger components, including many nets joined
+  by mutual capacitance. It [checks the projected response](../bench/spef/README.md#project-a-coupled-network)
+  against the original network. Opposite and repeated ramps reuse a
+  projection. The dispatch message gives the largest order used.
+
+The projection currently tries up to 32,768 free nodes per measured
+component and four independent input patterns. It falls back if the
+estimated error exceeds its share of `tran.atol`. A terminal current,
+saved waveform, resistive loop or unsupported source or probe can
+also change the method. Use `tran.method=bdf` for an independent
+numerical replay.
 
 ## Scope and checks
 

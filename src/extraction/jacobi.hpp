@@ -6,9 +6,9 @@
 namespace mirch::extraction {
 // Cyclic Jacobi rotations. The row vectors u[p] store the eigenvectors,
 // allowing unit-stride triangular solves when returning to physical units.
-inline bool diagonalize(vector<vector<long double>>& h, vector<vector<long double>>& u,
-                        long double absolute = 0) {
-    using Real = long double;
+template<class Real>
+inline bool diagonalize(vector<vector<Real>>& h, vector<vector<Real>>& u,
+                        Real absolute = 0) {
     constexpr Real eps = std::numeric_limits<Real>::epsilon();
     const int n = h.size();
     for (int i = 0; i < n; ++i) u[i][i] = 1;

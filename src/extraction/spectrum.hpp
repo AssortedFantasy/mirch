@@ -41,7 +41,7 @@ class Spectrum {
     std::map<int,Octave> bins;
     vector<Pole> poles;
     Real norm = 0;
-    Real guard = 0, slope_guard = 0, peak_limit = infinity;
+    Real guard = 0, slope_guard = 0, slope_decay = 0, peak_limit = infinity;
     Real shortest = 0, duration = 0, rise = 0;
 
     static Real phi(Real x) { return x ? -std::expm1(-x)/x : 1; }
@@ -55,9 +55,14 @@ public:
 
     // Limit the trajectory error separately from the error allowed
     // while searching for a peak on that trajectory.
+    void charge(Real value_error,Real scaled_derivative) {
+        guard+=value_error;
+        slope_decay+=scaled_derivative;
+    }
+
     bool within(Real tolerance) {
         peak_limit=tolerance/4;
-        return guard<=tolerance/4;
+        return guard<=tolerance/4 && std::isfinite(slope_decay);
     }
 
     void add(Real rate, Real weight) {
@@ -206,7 +211,7 @@ public:
             int& remaining=count ? *count:local;
             if (edge) {
                 result.status = "no_crossing_in_window";
-                if (poles.empty() && slope_guard && std::abs(peak-level)<=guard)
+                if (poles.empty() && (slope_guard || slope_decay) && std::abs(peak-level)<=guard)
                     result.status = "uncertain_crossing";
             }
             while (!stack.empty() && (!poles.empty() || rise)) {
@@ -219,7 +224,11 @@ public:
                 Real error = second(a)*h*h/8;
                 Real high = std::max(l,r) + error, low = std::min(l,r) - error;
                 Real swing = r-l;
-                bool monotone = std::abs(swing) > 4*error + 2*guard + h*slope_guard;
+                // A projection may only guarantee t |e'(t)| <= D
+                // since its last drive corner. All earlier corners are
+                // at least as old. Subdivide before asserting monotonicity.
+                Real drift=slope_guard+(slope_decay ? (a ? slope_decay/a : infinity) : 0);
+                bool monotone = std::abs(swing) > 4*error + 2*guard + h*drift;
                 if (!edge) {
                     Real allowance=std::min(peak_limit,32*guard);
                     if (monotone || high <= peak + allowance) continue;

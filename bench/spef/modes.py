@@ -10,7 +10,7 @@ import numpy as np
 
 def test(seed):
     rng = random.Random(seed)
-    n = rng.randint(3, 20)
+    n = rng.randint(*args.nodes)
     # kOhm, fF, ps. One driver per tree. Coupling can dominate the shunts.
     g = np.zeros((n,n))
     c = np.zeros((n,n))
@@ -57,7 +57,7 @@ def test(seed):
         x = width*rate
         # Error left over from a unit ramp, followed by free decay.
         v = modes @ (steady * (width/10) * (1+np.expm1(-x)/x*np.exp(-rate*(t-10-width))))
-        for node in range(n):
+        for node in range(0, n, args.stride):
             name = f"e{node}t{t}"
             deck.append(f".measure {name} v(n{node}) at={t}p")
             expected[name] = v[node]
@@ -81,6 +81,8 @@ if __name__ == "__main__":
     cli.add_argument("mirch", type=Path)
     cli.add_argument("--count", type=int, default=128)
     cli.add_argument("--jobs", type=int, default=1)
+    cli.add_argument("--nodes", type=int, nargs=2, metavar=("MIN", "MAX"), default=(3, 20))
+    cli.add_argument("--stride", type=int, default=1, help="measure every Nth receiver")
     cli.add_argument("--methods", nargs="+", choices=("auto", "bdf", "trap", "sdirk2", "extract"),
                      default=["auto", "sdirk2"])
     args = cli.parse_args()
@@ -89,9 +91,9 @@ if __name__ == "__main__":
     valid = [r for r in records if r]
     print(len(valid), "paired cases,", sum(n for _,n in valid), "probes")
     for index, method in enumerate(args.methods):
-        if method == "extract":
-            print(sum(r[index][3] == "rc-forest" for r,_ in valid), "forest solves")
-        print("worst (V, probe, seed, method, steps)", max(r[index] for r,_ in valid),
-              "total steps", sum(r[index][-1] for r,_ in valid))
+        for actual in sorted({r[index][3] for r,_ in valid}):
+            group = [r[index] for r,_ in valid if r[index][3] == actual]
+            print(len(group), method, "solves via", actual, "worst (V, probe, seed, method, steps)",
+                  max(group), "total steps", sum(row[-1] for row in group))
     if len(valid) != args.count or any(r[0][0] > 1e-5 for r,_ in valid):
         raise SystemExit(1)

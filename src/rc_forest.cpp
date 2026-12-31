@@ -2,7 +2,8 @@
 // resistance-normalized coordinates, so the conductance matrix becomes
 // the identity without ever subtracting two large contact conductances.
 #include "analysis.hpp"
-#include "extraction/jacobi.hpp"
+#include "extraction/rc_projection.hpp"
+#include "extraction/rc_bound.hpp"
 #include "extraction/timeline.hpp"
 #include "node_groups.hpp"
 
@@ -34,13 +35,15 @@ struct Resistance {
 };
 
 struct Region {
-    struct Cap { int a,b; Real c; };
     vector<int> nodes; // parents before children
-    vector<Cap> caps;
+    vector<rc::Cap> caps;
     std::map<std::pair<int,int>,vector<size_t>> probes;
 };
 
+constexpr int direct_limit=48;
+
 struct Forest {
+    bool large=false;
     vector<Resistance> tree;
     vector<Region> regions;
     int active = 0, free = 0;
@@ -136,12 +139,13 @@ struct Forest {
             int id=region[sets.find(i)];
             if (id<0) continue;
             auto& nodes=regions[id].nodes;
-            if (nodes.size()>=48) return false; // direct eigensolve cost
+            if (nodes.size()>=32768) return false; // bound projection workspace
+            if (nodes.size()>=direct_limit) large=true;
             tree[i].local=int(nodes.size());
             nodes.push_back(i);
             ++active;
         }
-        if (!requested && active==free) return false;
+        if (!requested && active==free && !large) return false;
         for (const auto& d : c.devices) if (d.kind==Kind::C) {
             int a=std::max(d.pin[0],d.pin[1]), b=node(std::min(d.pin[0],d.pin[1]));
             int id=region[sets.find(a)];
@@ -156,41 +160,29 @@ struct Forest {
 // zero. B^-T B^-1 is G. In these coordinates the actual equations are
 // M y' + y = f, M = B^T C B >= 0, f_root = source / sqrt(R_root).
 // M can be singular. Its zero modes follow the input without a delay.
-struct Modes {
+struct Modes : rc::Metric {
     const Region& group;
     const vector<Resistance>& tree;
-    int n;
-    vector<int> parent, rail, sources;
-    Row root_r, tau, path, defect;
+    vector<int> rail, sources;
+    Row tau, path, defect;
     Matrix q, volts;
 
     Modes(const Region& r, const vector<Resistance>& t)
-        : group(r), tree(t), n(int(r.nodes.size())), parent(n), rail(n), root_r(n),
-          tau(n), path(n), defect(n), q(n,Row(n)), volts(n) {}
+        : Metric(r.caps,int(r.nodes.size())),group(r),tree(t),rail(n),path(n) {}
 
     Row voltage(const Row& y) const {
         Row x(n);
-        for (int i=0; i<n; ++i)
-            x[i]=root_r[i]*y[i]+(parent[i]<0 ? 0 : x[parent[i]]);
+        Metric::voltage(y,x);
         return x;
     }
 
     Row mass(const Row& v) const {
         Row z(n);
-        for (auto [a,b,c] : group.caps) {
-            Real charge=c*(v[a]-(b<0 ? 0 : v[b]));
-            z[a]+=charge;
-            if (b>=0) z[b]-=charge;
-        }
-        for (int i=n-1; i>=0; --i) {
-            if (parent[i]>=0) z[parent[i]]+=z[i];
-            z[i]*=root_r[i];
-        }
+        Metric::mass(v,z);
         return z;
     }
 
     bool decompose() {
-        Real trace=0;
         for (int i=0; i<n; ++i) {
             const auto& t=tree[group.nodes[i]];
             parent[i]=tree[t.parent].local;
@@ -201,6 +193,12 @@ struct Modes {
         }
         std::sort(sources.begin(),sources.end());
         sources.erase(std::unique(sources.begin(),sources.end()),sources.end());
+        if (n>direct_limit) return true;
+        Real trace=0;
+        q.assign(n,Row(n));
+        volts.resize(n);
+        tau.resize(n);
+        defect.resize(n);
         Matrix m(n);
         for (int i=0; i<n; ++i) {
             Row unit(n);
@@ -222,73 +220,183 @@ struct Modes {
         return true;
     }
 
+    // Evaluate a reduced trajectory in the full equations. For a unit
+    // unbounded ramp the residual is
+    //   M (drive - sum a_k u_k) + sum a_k (M u_k-tau_k u_k) (1-exp(-t/tau_k)).
+    // This includes all missing directions, inexact shifted solves,
+    // approximate eigenvectors and modes clamped to zero. A finite
+    // ramp costs at most twice the bound divided by the ramp width.
+    bool project(const Row& drive,Row& amplitude,rc::Bound& error) {
+        rc::Projection proposal;
+        if (!proposal.build(*this,drive)) return false;
+        tau=std::move(proposal.tau);
+        const int m=int(tau.size());
+        volts.resize(m);
+        amplitude.resize(m);
+        Matrix residual(m);
+        Row missing=drive;
+        int axis=0;
+        Real largest=0;
+        // The longest accumulation chain in the two tree sweeps.
+        vector<int> additions(n);
+        for (auto [a,b,c] : caps) {
+            ++additions[a];
+            if (b>=0) ++additions[b];
+        }
+        for (int p:parent) if (p>=0) ++additions[p];
+        for (int i=0; i<n; ++i)
+            additions[i]+=4+(parent[i]<0 ? 0 : additions[parent[i]]);
+        Real rounding=eps*(12+*std::max_element(additions.begin(),additions.end()));
+        for (int k=0; k<m; ++k) {
+            Row u=proposal.lift(k);
+            amplitude[k]=dot(u,drive);
+            volts[k]=voltage(u);
+            auto& r=residual[k];
+            r=mass(volts[k]);
+            for (int i=0; i<n; ++i) {
+                missing[i]-=amplitude[k]*u[i];
+                r[i]-=tau[k]*u[i];
+                u[i]=std::abs(u[i]);
+            }
+            Row magnitude(n);
+            Metric::mass<true>(voltage(u),magnitude);
+            Real round=rounding*std::abs(amplitude[k])*(norm(magnitude)+tau[k]);
+            error.add(round,round);
+            if (Real length=norm(r); length>largest) {
+                largest=length;
+                axis=k;
+            }
+        }
+        error.add(norm(mass(voltage(missing))));
+        if (largest>0) {
+            Row direction=residual[axis], beta(m);
+            for (Real& x:direction) x/=largest;
+            for (int k=0; k<m; ++k) {
+                auto& r=residual[k];
+                Real p=dot(direction,r);
+                beta[k]=p*amplitude[k];
+                for (int i=0; i<n; ++i) r[i]-=p*direction[i];
+                Real off=std::abs(amplitude[k])*norm(r);
+                error.add(off,off);
+            }
+            if (!rc::envelope(tau,beta,error)) return false;
+        }
+        error.value*=2;
+        error.slope*=2;
+        return std::isfinite(error.value) && std::isfinite(error.slope);
+    }
+
     Real dc(int i, double t) const {
         return i<0 ? 0 : tree[rail[i]].voltage(rail[i],t);
     }
 
-    // Response to one ramp. With M positive semidefinite each scalar
-    // mode is a unit-gain low pass, including instantaneous feedthrough.
-    // For a fixed residual vector r times a bounded scalar h(t), output
-    // in y-norm is bounded by ||r|| max|h|. Each modal derivative of
-    // a unit ramp is bounded by 1/width. Apply the triangle inequality
-    // before summing modes, then convert to volts at the requested pin.
-    bool run(const Circuit& c, Timeline& timeline) {
+    // One spectrum per distinct input direction. Store weights only at
+    // requested pins, then walk one probe history at a time. Additional
+    // samples and opposite or repeated edges require no new projections.
+    struct Block {
+        Row poles;
+        Matrix weights;
+        rc::Bound error; // in y per unit slope
+    };
+    struct Segment { double start,end; int block; Real scale; };
+
+    bool response(const Row& step,Block& block) {
+        Row drive(n), amplitude(n);
+        for (int i=0; i<n; ++i)
+            if (parent[i]<0) drive[i]=step[i]/root_r[i];
+        if (n>direct_limit) {
+            if (!project(drive,amplitude,block.error)) return false;
+        } else {
+            // Direct modes. Bound each scalar response by its unit DC
+            // gain, including instantaneous algebraic feedthrough.
+            Row missing=drive;
+            for (int k=0; k<n; ++k) {
+                amplitude[k]=dot(q[k],drive);
+                for (int j=0; j<n; ++j) missing[j]-=amplitude[k]*q[k][j];
+                block.error.value+=std::abs(amplitude[k])*defect[k];
+            }
+            block.error.value+=norm(mass(voltage(missing)));
+        }
+        block.poles=tau;
+        for (const auto& [pins,_] : group.probes) {
+            int a=tree[pins.first].local, b=pins.second<0 ? -1 : tree[pins.second].local;
+            auto& w=block.weights.emplace_back(tau.size()+1);
+            w.back()=step[a]-(b<0 ? 0 : step[b]);
+            for (size_t k=0; k<tau.size(); ++k)
+                w[k]=-amplitude[k]*(volts[k][a]-(b<0 ? 0 : volts[k][b]));
+        }
+        return true;
+    }
+
+    bool run(const Circuit& c,Timeline& timeline,int& order) {
         if (!decompose()) return false;
-        vector<Spectrum> state(group.probes.size());
-        auto local=[&](int i) { return i<0 ? -1 : tree[i].local; };
-        auto read=[&](const Row& x,int i) { return i<0 ? Real(0) : x[i]; };
-        double start=0;
-        for (int piece=0; start<c.opt.stop; ++piece) {
-            if (piece>=256) return false;
+        vector<Segment> segments;
+        vector<Block> blocks;
+        std::map<Row,int> patterns;
+        for (double start=0; start<c.opt.stop;) {
+            if (segments.size()>=256) return false;
             double end=c.opt.stop;
-            for (int s : sources) end=std::min(end,tree[s].drive->source.next(start));
+            for (int s:sources) end=std::min(end,tree[s].drive->source.next(start));
             if (!(end>start)) return false;
-            // Spectrum::advance accumulates the guards across ramps.
-            // Estimate only this increment, never the running sum.
-            Real width=Real(end)-start, bound=0;
-            Row drive(n), step(n), amplitude(n);
+            // Differencing rounded absolute voltages at unrelated knots
+            // can turn equal slopes into a differential pulse.
+            Real scale=0;
+            Row step(n);
             for (int i=0; i<n; ++i) {
-                // An unrelated knot (or stop time) can cut both ramps.
-                // Differencing rounded absolute voltages at this point
-                // can turn equal slopes into a differential pulse.
                 if (parent[i]>=0) step[i]=step[parent[i]];
                 else if (const auto* d=tree[rail[i]].drive)
-                    step[i]=d->source.right_slope(start)*(rail[i]==d->pin[0] ? width : -width);
-                if (parent[i]<0) drive[i]=step[i]/root_r[i];
+                    step[i]=d->source.right_slope(start)*(rail[i]==d->pin[0] ? 1 : -1);
+                if (!std::isfinite(step[i])) return false;
+                if (std::abs(step[i])>std::abs(scale)) scale=step[i];
             }
-            const bool changed=std::any_of(drive.begin(),drive.end(),[](Real v){return v!=0;});
-            if (changed) {
-                Row missing=drive;
-                for (int k=0; k<n; ++k) {
-                    amplitude[k]=dot(q[k],drive);
-                    for (int j=0; j<n; ++j) missing[j]-=amplitude[k]*q[k][j];
-                    bound+=std::abs(amplitude[k])*defect[k]/width;
+            int id=-1;
+            if (scale) {
+                for (Real& s:step) s/=scale;
+                auto [it,fresh]=patterns.try_emplace(step,int(blocks.size()));
+                id=it->second;
+                if (fresh) {
+                    size_t cost=std::min(n,rc::max_order)*group.probes.size()*patterns.size();
+                    if (cost>4000000 || (n>direct_limit && patterns.size()>4)) return false;
+                    if (!response(step,blocks.emplace_back())) return false;
+                    if (n>direct_limit) order=std::max(order,int(tau.size()));
                 }
-                bound+=norm(mass(voltage(missing)))/width;
             }
-            size_t p=0;
-            for (const auto& [pins,indices] : group.probes) {
-                int a=local(pins.first), b=local(pins.second);
-                auto& response=state[p++];
-                if (!piece) response.constant=dc(a,0)-dc(b,0);
-                Spectrum change;
-                if (changed) {
-                    change.constant=step[a]-read(step,b);
-                    Real initial=change.constant;
-                    for (int k=0; k<n; ++k) if (tau[k]>0) {
-                        Real v=-amplitude[k]*(volts[k][a]-read(volts[k],b));
-                        initial+=v;
-                        change.add(1/tau[k],v);
-                    }
-                    Real error=bound*(std::sqrt(path[a])+std::sqrt(read(path,b)));
-                    if (!change.finish(initial,error)) return false;
-                }
-                response.advance(changed ? &change : nullptr,1,width);
-                if (!response.within(c.opt.atol)) return false;
-                for (size_t j : indices)
-                    if (!timeline.record(j,response,start,end)) return false;
-            }
+            segments.push_back({start,end,id,scale});
             start=end;
+        }
+
+        size_t p=0;
+        for (const auto& [pins,indices] : group.probes) {
+            int a=tree[pins.first].local, b=pins.second<0 ? -1 : tree[pins.second].local;
+            Real gain=std::sqrt(path[a])+(b<0 ? 0 : std::sqrt(path[b]));
+            Spectrum state;
+            state.constant=dc(a,0)-dc(b,0);
+            vector<Spectrum> changes(blocks.size());
+            for (size_t j=0; j<blocks.size(); ++j) {
+                const auto& z=blocks[j];
+                auto& change=changes[j];
+                const auto& w=z.weights[p];
+                change.constant=w.back();
+                Real initial=w.back();
+                for (size_t k=0; k<z.poles.size(); ++k) if (z.poles[k]>0) {
+                    initial+=w[k];
+                    change.add(1/z.poles[k],w[k]);
+                }
+                if (!change.finish(initial)) return false;
+            }
+            for (auto [start,end,id,scale]:segments) {
+                Real width=Real(end)-start;
+                state.advance(id<0 ? nullptr : &changes[id],scale*width,width);
+                if (id>=0) {
+                    const auto& err=blocks[id].error;
+                    Real factor=gain*std::abs(scale);
+                    state.charge(factor*err.value,factor*err.slope);
+                }
+                if (!state.within(c.opt.atol)) return false;
+                for (size_t j:indices)
+                    if (!timeline.record(j,state,start,end)) return false;
+            }
+            ++p;
         }
         return true;
     }
@@ -299,13 +407,15 @@ bool forest(const Circuit& c, Results& results, Stats& stats, bool requested) {
     Forest top;
     if (!top.bind(c,requested)) return false;
     Timeline timeline(c);
+    int order=0;
     for (auto& group : top.regions)
-        if (!Modes(group,top.tree).run(c,timeline)) return false;
+        if (!Modes(group,top.tree).run(c,timeline,order)) return false;
     if (!timeline.finish(results)) return false;
-    stats.method="rc-forest";
+    stats.method=order ? "rc-krylov" : "rc-forest";
     stats.active_states=top.active;
-    stats.dispatch="Ideal voltage boundaries isolate the requested RC trees. Retained "+
+    stats.dispatch="Passive RC trees behind ideal drives. Retained "+
                    std::to_string(top.active)+" of "+std::to_string(top.free)+" free nodes.";
+    if (order) stats.dispatch+=" Checked up to "+std::to_string(order)+" projected modes per input.";
     return true;
 }
 } // namespace mirch::extraction
