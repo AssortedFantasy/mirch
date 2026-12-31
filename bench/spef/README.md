@@ -603,3 +603,35 @@ uses `f`. Reapply the original capacitor equations and charge the
 residual `r` at both ramp corners. Capacitive islands with no driven
 plates need no inverse. A [rank-one hub](../../tests/extracted/forest.py)
 checks both kinds of drive and an isolated capacitor between taps.
+
+### Mix plates, pads and current pulses
+
+```sh
+OPENBLAS_NUM_THREADS=1 python3 bench/spef/irregular.py --jobs 4
+```
+
+The [irregular test](irregular.py) stamps a dense nodal reference with
+SciPy. Eleven independent waveforms excite plates, current injections
+and resistive pads. Some capacitor islands float and some nodes carry
+no capacitor. Diagonalize the pair `(C,G)` and integrate every input
+ramp analytically. Check differential samples at and between corners,
+including against a moving pad.
+
+Two changes make this family less expensive to solve.
+
+- A difficult shifted solve can factor `G + C/s` directly. Try this
+  after 20 iterations with diagonal-capacitance preconditioning. Keep
+  both plates, reuse the symbolic fill and retain the iterative path
+  when the union graph is too dense.
+- A vector in `ker C` is constant on each floating capacitor island.
+  With `L` expanding island voltages, the Gram matrix of these static
+  directions in the resistive metric is `Lᵀ G L`. This is just a
+  [contracted resistor graph](../../src/extraction/rc_metric.hpp).
+  Project these directions out while building the basis. Keep the
+  instantaneous response and check residuals on **all** original nodes.
+
+On Linux x86-64, `a77dd79` used SDIRK2 on 18 of 108 cases. With these
+changes all 108 used projection. The largest difference from the dense
+reference among 7,344 samples was 0.89 pV. These cases have 53, 151 and
+271 internal nodes. Use `--first`, `--seeds` and `--sizes` to change
+the population, and `--keep out/decks` to save the actual inputs.

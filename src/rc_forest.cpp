@@ -206,6 +206,7 @@ struct Modes : rc::Metric {
     const vector<Resistance>& tree;
     vector<int> rail, sources;
     Row tau, path, defect;
+    std::unique_ptr<rc::Workspace> workspace;
     Matrix q, modes; // B u, or the normalized vectors u for reciprocal solves
 
     Modes(const Region& r, const vector<Resistance>& t)
@@ -294,7 +295,8 @@ struct Modes : rc::Metric {
     bool project(const Input& input,Row& amplitude,rc::Bound& error,bool reciprocal=false) {
         rc::Projection proposal;
         const int limit=reciprocal ? rc::receiver_order : rc::max_order;
-        if (!proposal.build(*this,input.seed(),limit)) return false;
+        if (!workspace) workspace=std::make_unique<rc::Workspace>(*this);
+        if (!proposal.build(*workspace,input.seed(),limit)) return false;
         tau=std::move(proposal.tau);
         const int m=int(tau.size());
         modes.resize(m);

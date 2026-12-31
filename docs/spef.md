@@ -326,7 +326,9 @@ many staggered inputs and up to four voltage probes, it can instead
 [solve from the receivers](../bench/spef/README.md#stagger-the-neighbors).
 The reciprocal path handles resistive drives, current loads and
 prescribed outside plates. It checks the charge delivered by those
-plates separately.
+plates separately. The projection can also handle
+[irregular floating capacitor islands](../bench/spef/README.md#mix-plates-pads-and-current-pulses)
+with instantaneous voltage changes on the resistive nodes.
 Either calculation falls back if the estimated error exceeds its share
 of `tran.atol`. A terminal current,
 saved waveform, excessive fill during elimination or unsupported source or probe can

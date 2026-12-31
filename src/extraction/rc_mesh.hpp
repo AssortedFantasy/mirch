@@ -24,16 +24,17 @@ struct Mesh : stars::Plan {
     struct Update { int first, at, end; };
     vector<vector<Update>> previous;
 
-    template<class T> bool factor(Factor<T>& f,const vector<T>* shunt=nullptr) const {
+    template<class T> bool factor(Factor<T>& f,const vector<T>* shunt=nullptr,T rate=0) const {
+        auto value=[&](size_t k) { return T(edges[k].g)+rate*T(edges[k].c); };
         vector<T> g(order.size()), raw(spokes.size());
         f.weight.resize(spokes.size());
         f.root.resize(order.size());
         for (auto [first,_,count]:order) {
             const int i=spokes[first];
             const size_t end=first+count;
-            T ground=T(edges[i].g)+(shunt ? (*shunt)[i] : 0);
+            T ground=value(i)+(shunt ? (*shunt)[i] : 0);
             for (size_t j=first+1; j<end; ++j)
-                g[neighbor[j]]=T(edges[stars::slot(spokes[j])].g);
+                g[neighbor[j]]=value(stars::slot(spokes[j]));
             for (auto [src,at,last]:previous[i]) {
                 T value=raw[at];
                 ground+=value*f.weight[src];
@@ -52,9 +53,9 @@ struct Mesh : stars::Plan {
         return true;
     }
 
-    bool build(int n,const vector<Wire>& wires,Row& gain2) {
+    template<class Stamp> bool prepare(int n,Stamp stamp) {
         if (!compile<512,false>(n,vector<bool>(n),0,[&](auto connect) {
-            for (auto [a,b,_,g]:wires) edges[stars::slot(connect(a,b))].g+=g;
+            stamp(connect);
             original=edges.size();
         })) return false;
         neighbor.resize(spokes.size());
@@ -75,7 +76,13 @@ struct Mesh : stars::Plan {
                 previous[k].push_back({int(first),int(j),int(end)});
             }
         }
-        if (!factor(base)) return false;
+        return true;
+    }
+
+    bool build(int n,const vector<Wire>& wires,Row& gain2) {
+        if (!prepare(n,[&](auto connect) {
+            for (auto [a,b,_,g]:wires) edges[stars::slot(connect(a,b))].g+=g;
+        }) || !factor(base)) return false;
         for (auto it=order.rbegin(); it!=order.rend(); ++it) {
             int i=spokes[it->first];
             Real bound=0;
@@ -124,25 +131,25 @@ struct Mesh : stars::Plan {
         }
     }
 
-    // With D the capacitive diagonal, precondition by
-    // B^-1 (G+D/s)^-1 B^-T. Use the same symbolic order on every shift.
-    void precondition(const Factor<double>& shifted,const Vec& v,Vec& y,Vec& tmp) const {
+    // Inverse of the base voltage transform and its transpose.
+    template<class T> void drops(const vector<T>& x,vector<T>& y) const {
+        for (auto [first,_,count]:order) {
+            int i=spokes[first];
+            T z=x[i];
+            for (size_t j=first+1; j<first+count; ++j)
+                z-=T(base.weight[j])*x[neighbor[j]];
+            y[i]=z/T(base.root[i]);
+        }
+    }
+
+    template<class T> void currents(const vector<T>& v,vector<T>& tmp) const {
         std::fill(tmp.begin(),tmp.end(),0.);
         for (auto [first,_,count]:order) {
             int i=spokes[first];
-            double z=v[i]/double(base.root[i]);
+            T z=v[i]/T(base.root[i]);
             tmp[i]+=z;
             for (size_t j=first+1; j<first+count; ++j)
-                tmp[neighbor[j]]-=double(base.weight[j])*z;
-        }
-        transpose(shifted,tmp);
-        voltage(shifted,tmp,tmp);
-        for (auto [first,_,count]:order) {
-            int i=spokes[first];
-            double z=tmp[i];
-            for (size_t j=first+1; j<first+count; ++j)
-                z-=double(base.weight[j])*tmp[neighbor[j]];
-            y[i]=z/double(base.root[i]);
+                tmp[neighbor[j]]-=T(base.weight[j])*z;
         }
     }
 };

@@ -1,6 +1,7 @@
 #include "analysis.hpp"
 #include "extraction/residual.hpp"
 #include "extraction/rc_bound.hpp"
+#include "extraction/rc_metric.hpp"
 
 #include <cassert>
 
@@ -86,6 +87,21 @@ int main(int argc,char** argv) {
             return 1;
         }
     }
+    // Two floating capacitor islands. Only y0, y2 and y4 change
+    // a stored voltage. Reversing the plates leaves this unchanged.
+    for (int reverse=0; reverse<2; ++reverse) {
+        std::vector<rc::Cap> caps{{0,-1,1e-12},{1,2,1e-15},{3,4,1e-14}};
+        if (reverse) std::swap(caps[1].a,caps[1].b);
+        rc::Metric tree(caps,5);
+        tree.root_r={1,2,3,4,5};
+        tree.parent={-1,0,1,-1,3};
+        rc::ChargeSpace space(tree);
+        mirch::Vec v{1,2,3,4,5};
+        space.remove_static(tree,v);
+        assert(space.dimension()==3);
+        for (int i=0; i<5; ++i) assert(std::abs(v[i]-(i%2 ? 0 : i+1))<1e-13);
+    }
+
     // Total variation on a reciprocal ramp includes the algebraic
     // jump. Two opposing exponentials rise to 1/4 then return to zero.
     rc::Bound jump, pulse;

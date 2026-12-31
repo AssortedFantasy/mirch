@@ -1,6 +1,5 @@
 #pragma once
-#include "extraction/rc_projection.hpp"
-#include "node_groups.hpp"
+#include "extraction/rc_metric.hpp"
 
 namespace mirch::extraction::rc {
 
@@ -48,19 +47,7 @@ struct PlateLift {
         cap.transpose(cap.base,charge);
         cap.voltage(cap.base,charge,potential);
         for (int i=0; i<system.n; ++i) if (local[i]>=0) x[i]=potential[local[i]];
-        if (system.mesh) {
-            const auto& mesh=*system.mesh;
-            for (auto [first,_,count]:mesh.order) {
-                int i=mesh.spokes[first];
-                Real value=x[i];
-                for (size_t j=first+1; j<first+count; ++j)
-                    value-=mesh.base.weight[j]*x[mesh.neighbor[j]];
-                u[i]=value/mesh.base.root[i];
-            }
-        } else for (int i=0; i<system.n; ++i) {
-            int p=system.parent[i];
-            u[i]=(x[i]-(p<0 ? 0 : x[p]))/system.root_r[i];
-        }
+        system.drops(x,u);
         // Account for the actual rounded change to f. Each residual
         // is a rectangular pulse through a unit-L1 filter in every
         // eigenmode. Charge the value and scaled-derivative errors at

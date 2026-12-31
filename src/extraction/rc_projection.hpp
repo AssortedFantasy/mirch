@@ -1,53 +1,11 @@
 #pragma once
 #include "extraction/jacobi.hpp"
-#include "extraction/rc_mesh.hpp"
+#include "extraction/rc_metric.hpp"
 
 // Matrix-free rational Krylov projection for passive RC networks. The
 // subspace is only a proposal. Check it in the original equations before
 // using any of its poles or reporting a measurement.
 namespace mirch::extraction::rc {
-struct Cap { int a,b; double c; };
-
-struct Metric {
-    const vector<Cap>& caps;
-    int n;
-    vector<int> parent;
-    Row root_r;
-    std::unique_ptr<Mesh> mesh;
-
-    Metric(const vector<Cap>& caps,int n) : caps(caps),n(n),parent(n,-1),root_r(n) {}
-
-    // B y, then B^T C x. Parents always precede children.
-    template<class T> void voltage(const vector<T>& y,vector<T>& x) const {
-        if (mesh) return mesh->voltage(mesh->base,y,x);
-        for (int i=0; i<n; ++i)
-            x[i]=T(root_r[i])*y[i]+(parent[i]<0 ? T(0) : x[parent[i]]);
-    }
-
-    // Known far-plate voltages enter the forcing term only. Every
-    // operator application holds them fixed at zero.
-    template<bool absolute=false,class T>
-    void mass(const vector<T>& v,vector<T>& z,const T* plates=nullptr) const {
-        std::fill(z.begin(),z.end(),T(0));
-        for (size_t k=0; k<caps.size(); ++k) {
-            auto [a,b,c]=caps[k];
-            T other=b>=0 ? v[b] : (plates ? plates[k] : T(0));
-            T charge=c*(absolute ? v[a]+other : v[a]-other);
-            z[a]+=charge;
-            if (b>=0) z[b]+=absolute ? charge : -charge;
-        }
-        transpose(z);
-    }
-
-    template<class T> void transpose(vector<T>& z) const {
-        if (mesh) return mesh->transpose(mesh->base,z);
-        for (int i=n-1; i>=0; --i) {
-            if (parent[i]>=0) z[parent[i]]+=z[i];
-            z[i]*=T(root_r[i]);
-        }
-    }
-};
-
 inline double dot(const Vec& a,const Vec& b) {
     return std::inner_product(a.begin(),a.end(),b.begin(),0.);
 }
@@ -62,8 +20,46 @@ class Shift {
     Vec d, inverse, load, x;
     std::map<double,Mesh::Factor<double>> shifts;
     Mesh::Factor<double>* active=nullptr;
+    // For hard shifts, include both plates in the factor. The union
+    // may be much denser than either original graph, so respect the
+    // sparse work and memory limits and keep CG available.
+    bool attempted=false;
+    std::unique_ptr<Mesh> joint;
+    std::map<double,Mesh::Factor<double>> full;
+
+    bool prepare() {
+        if (attempted) return bool(joint);
+        attempted=true;
+        auto m=std::make_unique<Mesh>();
+        if (!m->prepare(n,[&](auto connect) {
+            tree.resistors([&](int a,int b,double g) {
+                m->edges[stars::slot(connect(a,b))].g+=g;
+            });
+            for (auto [a,b,c]:tree.caps) m->edges[stars::slot(connect(a,b))].c+=c;
+        })) return false;
+        joint=std::move(m);
+        return true;
+    }
+
+    void apply(const Mesh& graph,const Mesh::Factor<double>& factor,const Vec& v,Vec& y) {
+        tree.currents(v,x);
+        graph.transpose(factor,x);
+        graph.voltage(factor,x,x);
+        tree.drops(x,y);
+    }
+
+    bool direct(const Vec& v,double s,Vec& y) {
+        if (!prepare()) return false;
+        auto [it,added]=full.try_emplace(s);
+        auto& factor=it->second;
+        if (added && !joint->factor<double>(factor,nullptr,1/s)) factor.root.clear();
+        if (factor.root.empty()) return false;
+        apply(*joint,factor,v,y);
+        return true;
+    }
+
     void precondition(const Vec& v,Vec& y) {
-        if (active) return tree.mesh->precondition(*active,v,y,x);
+        if (active) return apply(*tree.mesh,*active,v,y);
         std::fill(load.begin(),load.end(),0.);
         for (int i=n-1; i>=0; --i) {
             int p=tree.parent[i];
@@ -80,6 +76,10 @@ public:
     explicit Shift(const Metric& t) : tree(t),n(t.n),d(n),inverse(n),load(n),x(n) {}
 
     Vec solve(const Vec& v,double s) {
+        if (joint) {
+            Vec answer(n);
+            if (direct(v,s,answer)) return answer;
+        }
         std::fill(d.begin(),d.end(),0.);
         for (auto [a,b,c] : tree.caps) {
             d[a]+=c/s;
@@ -100,6 +100,7 @@ public:
         Vec direction=z;
         double rho=dot(residual,z), target=1e-28*rho;
         for (int j=0; j<192 && rho>target; ++j) {
+            if (j==20 && direct(v,s,y)) return y;
             tree.voltage(direction,x);
             tree.mass(x,action);
             for (int i=0; i<n; ++i) action[i]=direction[i]+action[i]/s;
@@ -117,6 +118,15 @@ public:
     }
 };
 
+// The coordinate system and shifted factors depend on the network
+// alone. Reuse them for all input or receiver projections in the region.
+struct Workspace {
+    const Metric& system;
+    ChargeSpace space;
+    Shift shift;
+    explicit Workspace(const Metric& t) : system(t),space(t),shift(t) {}
+};
+
 // Alternate finite shifts across the decades below the slowest pole with
 // a polynomial step for the slow poles. The choice affects cost and
 // acceptance, never the error budget. No dense n-by-n matrix is formed.
@@ -126,14 +136,20 @@ struct Projection {
     vector<Vec> basis, transform;
     Row tau;
 
-    bool build(const Metric& t,const Row& drive,int limit=max_order) {
+    bool build(Workspace& work,const Row& drive,int limit=max_order) {
+        const auto& t=work.system;
         const int n=t.n;
         auto insert=[&](Vec v) {
             double initial=dot(v,v);
             if (!(initial>0) || !std::isfinite(initial)) return false;
-            for (int pass=0; pass<2; ++pass) for (const auto& q : basis) {
-                double a=dot(v,q);
-                for (int i=0; i<n; ++i) v[i]-=a*q[i];
+            // Reproject on both passes. A nearly dependent new
+            // direction can amplify even roundoff-sized static terms.
+            for (int pass=0; pass<2; ++pass) {
+                work.space.remove_static(t,v);
+                for (const auto& q : basis) {
+                    double a=dot(v,q);
+                    for (int i=0; i<n; ++i) v[i]-=a*q[i];
+                }
             }
             double square=dot(v,v);
             if (!(square>1e-28*initial)) return false;
@@ -143,7 +159,6 @@ struct Projection {
             return true;
         };
         if (!insert(Vec(drive.begin(),drive.end()))) return false;
-        Shift shift(t);
         // Estimate the slow end of B^T |C| B. Using the absolute
         // stencil keeps an in-phase drive from hiding a coupling mode.
         Vec x(n,1.),z(n);
@@ -156,9 +171,9 @@ struct Projection {
             for (double& a:x) a/=slow;
         }
         constexpr double scales[]={1,.1,.01,.001,.0001,.00001,.000001};
-        for (int k=1; k<std::min(limit,n); ++k) {
+        for (int k=1; k<std::min(limit,work.space.dimension()); ++k) {
             const Vec& q=basis.back();
-            if (k%11 && insert(shift.solve(q,(slow/12)*scales[(k-1)%7]))) continue;
+            if (k%11 && insert(work.shift.solve(q,(slow/12)*scales[(k-1)%7]))) continue;
             t.voltage(q,x);
             t.mass(x,z);
             if (!insert(z)) break;

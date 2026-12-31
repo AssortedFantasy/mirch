@@ -1,0 +1,132 @@
+#pragma once
+#include "extraction/rc_mesh.hpp"
+#include "node_groups.hpp"
+
+// Coordinates shared by the RC tree and mesh solvers. In y=B^-1 v,
+// the resistive energy is ||y||^2 and storage is M=B^T C B.
+namespace mirch::extraction::rc {
+struct Cap { int a,b; double c; };
+
+struct Metric {
+    const vector<Cap>& caps;
+    int n;
+    vector<int> parent;
+    Row root_r;
+    std::unique_ptr<Mesh> mesh;
+
+    Metric(const vector<Cap>& caps,int n) : caps(caps),n(n),parent(n,-1),root_r(n) {}
+
+    // B y, then B^T C x. Parents always precede children.
+    template<class T> void voltage(const vector<T>& y,vector<T>& x) const {
+        if (mesh) return mesh->voltage(mesh->base,y,x);
+        for (int i=0; i<n; ++i)
+            x[i]=T(root_r[i])*y[i]+(parent[i]<0 ? T(0) : x[parent[i]]);
+    }
+
+    template<class T> void drops(const vector<T>& x,vector<T>& y) const {
+        if (mesh) return mesh->drops(x,y);
+        for (int i=0; i<n; ++i)
+            y[i]=(x[i]-(parent[i]<0 ? 0 : x[parent[i]]))/T(root_r[i]);
+    }
+
+    template<class T> void currents(const vector<T>& v,vector<T>& tmp) const {
+        if (mesh) return mesh->currents(v,tmp);
+        for (int i=0; i<n; ++i) {
+            T z=v[i]/T(root_r[i]);
+            tmp[i]=z;
+            if (parent[i]>=0) tmp[parent[i]]-=z;
+        }
+    }
+
+    template<class F> void resistors(F add) const {
+        if (mesh) {
+            for (size_t k=0; k<mesh->original; ++k) {
+                const auto& e=mesh->edges[k];
+                if (e.g) add(e.a,e.b,e.g);
+            }
+        } else for (int i=0; i<n; ++i) {
+            double r=double(root_r[i]);
+            add(i,parent[i],1/(r*r));
+        }
+    }
+
+    // Known far-plate voltages enter the forcing term only. Every
+    // operator application holds them fixed at zero.
+    template<bool absolute=false,class T>
+    void mass(const vector<T>& v,vector<T>& z,const T* plates=nullptr) const {
+        std::fill(z.begin(),z.end(),T(0));
+        for (size_t k=0; k<caps.size(); ++k) {
+            auto [a,b,c]=caps[k];
+            T other=b>=0 ? v[b] : (plates ? plates[k] : T(0));
+            T charge=c*(absolute ? v[a]+other : v[a]-other);
+            z[a]+=charge;
+            if (b>=0) z[b]+=absolute ? charge : -charge;
+        }
+        transpose(z);
+    }
+
+    template<class T> void transpose(vector<T>& z) const {
+        if (mesh) return mesh->transpose(mesh->base,z);
+        for (int i=n-1; i>=0; --i) {
+            if (parent[i]>=0) z[parent[i]]+=z[i];
+            z[i]*=T(root_r[i]);
+        }
+    }
+};
+
+// Remove algebraic directions from a Krylov proposal. A voltage in
+// ker(C) is constant on each floating capacitor island and zero on the
+// grounded ones. If L expands those island voltages, the corresponding
+// y vectors are B^-1 L. Their Gram matrix L^T G L is just the resistive
+// graph contracted by island. Never contract the circuit for evaluation.
+class ChargeSpace {
+    Mesh kernel;
+    vector<int> index;
+    Vec rhs, potential, drop;
+
+public:
+    explicit ChargeSpace(const Metric& t) {
+        NodeGroups parts(t.n+1);
+        for (auto [a,b,c]:t.caps) parts.join(a,b<0 ? t.n:b);
+        const int ref=parts.find(t.n);
+        vector<int> id(t.n+1,-1);
+        int count=0;
+        index.resize(t.n);
+        for (int i=0; i<t.n; ++i) {
+            int k=parts.find(i);
+            if (k!=ref && id[k]<0) id[k]=count++;
+            index[i]=id[k];
+        }
+        if (!count || count==t.n) return;
+        vector<Wire> wires;
+        t.resistors([&](int a,int b,double g) {
+            a=index[a];
+            b=b<0 ? -1 : index[b];
+            if (a==b) return;
+            if (a<0) std::swap(a,b);
+            wires.push_back({a,b,-1,g});
+        });
+        Row scratch(count);
+        // High fill or an ill-conditioned quotient leaves the original
+        // full-space proposal available with the same residual check.
+        if (!kernel.build(count,wires,scratch)) return;
+        rhs.resize(count);
+        potential.resize(t.n);
+        drop.resize(t.n);
+    }
+
+    int dimension() const { return int(index.size()-rhs.size()); }
+
+    void remove_static(const Metric& t,Vec& v) {
+        if (rhs.empty()) return;
+        t.currents(v,potential);
+        std::fill(rhs.begin(),rhs.end(),0.);
+        for (int i=0; i<t.n; ++i) if (index[i]>=0) rhs[index[i]]+=potential[i];
+        kernel.transpose(kernel.base,rhs);
+        kernel.voltage(kernel.base,rhs,rhs);
+        for (int i=0; i<t.n; ++i) potential[i]=index[i]<0 ? 0 : rhs[index[i]];
+        t.drops(potential,drop);
+        for (int i=0; i<t.n; ++i) v[i]-=drop[i];
+    }
+};
+} // namespace mirch::extraction::rc
