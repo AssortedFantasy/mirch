@@ -286,6 +286,32 @@ def corners(deck):
         check(row, "y", load / (row["step"]["r"] + load))
 
 
+def closed_input():
+    # Force the worker to finish *before* attempting the first write.
+    # A queued startup rejection remains valid. An unsolicited plan cannot.
+    sys.path.insert(0, str(DIVIDER.parents[2] / "python"))
+    from mirch._worker import Worker, WorkerError, startup_error
+    worker = Worker([EXE, "--stream", "--reuse", "--json", "--threads", "0"], None)
+    try:
+        assert worker.proc.wait(timeout=5) == 2
+        row = worker.start("plan - --step-plan\n", 5)
+        assert startup_error(row) and row["error"]["code"] == "E_OPTION", row
+    finally:
+        worker.close()
+    plan = json.dumps(dict(case="plan", status="ok", solve="not_run"))
+    worker = Worker([sys.executable, "-c", "print(" + repr(plan) + ")"], None)
+    try:
+        assert worker.proc.wait(timeout=5) == 0
+        try:
+            worker.start("plan - --step-plan\n", 5)
+        except WorkerError as error:
+            assert "unsolicited" in str(error), error
+        else:
+            raise AssertionError("accepted a plan before sending the request")
+    finally:
+        worker.close()
+
+
 def startup(deck):
     bad_env = dict(os.environ, MIRCH_THREADS="0")
     for flags, env in ((["--threads", "1", "--threads", "2"], None),
@@ -367,5 +393,6 @@ with tempfile.TemporaryDirectory() as root:
     recovery(deck)
     frozen(deck)
     corners(deck)
+    closed_input()
     startup(deck)
     malformed(deck)

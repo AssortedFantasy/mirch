@@ -10,7 +10,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 from tools.cli_errors import Once, Parser, invalid, validate_threads
-from mirch._worker import Worker, WorkerError, arguments, decode, reply
+from mirch._worker import Worker, WorkerError, arguments, reply, startup_error
 
 
 def options(argv):
@@ -150,15 +150,18 @@ def run(args):
     try:
         # A single grid response can exceed the interactive study's 16 MiB
         # cap. Read one complete case at a time, independent of product size.
-        def ask(case, path, fields):
-            command = case + " " + arguments(path, fields) + "\n"
-            return worker.batch([command], math.inf)[0]
+        def command(case, path, fields):
+            return case + " " + arguments(path, fields) + "\n"
 
         try:
-            plan = decode(ask("plan", args.deck, ["--step-plan"]))
+            plan = worker.start(command("plan", args.deck, ["--step-plan"]), math.inf)
             # Startup failures (e.g. model loading) precede the plan request.
-            if plan["case"] == "default" and plan["status"] == "invalid" and plan["solve"] == "not_run":
-                return reject_plan(args, plan, code=2)
+            if startup_error(plan):
+                # The native CLI exits after this row. Drain and reap it
+                # before cleanup can race its exit on Darwin.
+                worker.exit_code = 2
+                worker.finish(5)
+                return reject_plan(args, plan, code=worker.exit_code)
             if plan["case"] != "plan" or plan["solve"] != "not_run":
                 raise WorkerError("inconsistent .step plan reply")
             if plan["status"] != "ok":
@@ -170,7 +173,8 @@ def run(args):
         for i, point in enumerate(points, 1):
             case = str(i)
             fields = [*fixed, *(f"{name}={value}" for name, value in point.items())]
-            row = reply(ask(case, "-", fields), case, "-", fields, "", args.record)
+            data = worker.batch([command(case, "-", fields)], math.inf)[0]
+            row = reply(data, case, "-", fields, "", args.record)
             worker.exit_code |= int(row["status"] != "ok")
             print_case(row, point, args.json or args.record)
             if row.get("error", {}).get("code") == "E_INTERNAL":

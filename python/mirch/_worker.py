@@ -106,6 +106,13 @@ def decode(data, decoder=None):
         raise WorkerError(f"bad worker JSON ({error})") from error
 
 
+def startup_error(row):
+    return (isinstance(row, dict) and row.get("case") == "default"
+            and row.get("status") == "invalid" and row.get("solve") == "not_run"
+            and isinstance(row.get("error"), dict) and isinstance(row["error"].get("code"), str)
+            and isinstance(row["error"].get("message"), str))
+
+
 def verify_request(row, path, args, experiment):
     # A matching ID alone cannot detect a worker that ignored an edit.
     bound = row["record"]["request"]
@@ -419,17 +426,21 @@ class Worker:
         self.ready.register(self.proc.stderr, selectors.EVENT_READ)
         os.set_blocking(self.proc.stdin.fileno(), False)
 
-    def _send(self, data):
+    def _send(self, data, startup):
         try:
             sent = os.write(self.proc.stdin.fileno(), data)
         except BlockingIOError:
             sent = 0
         except BrokenPipeError:
+            # A startup error can already be queued on stdout. Empty bytes
+            # stop write polling but keep the request marked as unsent.
+            if startup:
+                return b""
             raise WorkerError("worker closed stdin") from None
         return None if sent == len(data) else memoryview(data)[sent:]
 
     def _pump(self, line, deadline, replies=1, limit=16 * 1024 * 1024, per_reply=None,
-              consume=None):
+              consume=None, startup=False):
         proc = self.proc
         ready = self.ready
         if line is None:
@@ -438,18 +449,20 @@ class Worker:
             # The usual single-line edit fits in the empty pipe. Try it
             # once before polling, while preserving full-duplex progress
             # when a worker writes diagnostics before consuming a big row.
-            unsent = self._send(line)
+            unsent = self._send(line, startup)
             if unsent:
                 ready.register(proc.stdin, selectors.EVENT_WRITE)
         out = bytearray()
         while ready.get_map():
+            if startup and unsent == b"":
+                deadline = min(deadline, time.monotonic() + 5)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise WorkerError("worker timed out")
             for event, _ in ready.select(min(remaining, 86400)):
                 stream = event.fileobj
                 if stream == proc.stdin:
-                    unsent = self._send(unsent)
+                    unsent = self._send(unsent, startup)
                     if not unsent:
                         ready.unregister(stream)
                     continue
@@ -475,10 +488,17 @@ class Worker:
                             if received and per_reply is not None:
                                 deadline = time.monotonic() + per_reply
                             continue
-                        if replies < 0 or unsent or not chunk.endswith(b"\n"):
+                        if replies < 0 or not chunk.endswith(b"\n"):
+                            raise WorkerError("unsolicited worker output")
+                        if unsent is not None and not (startup and startup_error(decode(out))):
                             raise WorkerError("unsolicited worker output")
                         return out
         return out
+
+    def start(self, command, timeout):
+        """The first reply may reject the invocation before reading stdin."""
+        return decode(self._pump(command.encode(), time.monotonic() + timeout,
+                                 limit=None, startup=True), self.decoder)
 
     def batch(self, requests, timeout):
         # Compare accepts a complete round of arbitrary size. Keep the
