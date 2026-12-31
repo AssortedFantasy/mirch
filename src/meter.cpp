@@ -492,9 +492,13 @@ void Meter::unresolved(double end, const Vec& exempted, const Vec& mean) {
                 // weights are valid for solved quantities, not device laws.
                 auto& interval = arrivals[j];
                 interval.unresolved = true;
-                interval.stage_mean = !mean.empty() && q.device_current < 0 &&
-                                      q.from <= time && end <= q.to
-                                      ? read(mean,q) + circuit.offset(q.index,q.negative) : infinity;
+                interval.stage_mean = infinity;
+                if (!mean.empty() && q.from <= time && end <= q.to) {
+                    if (q.device_current < 0)
+                        interval.stage_mean = read(mean,q) + circuit.offset(q.index,q.negative);
+                    else if (dc_source_power(circuit,q))
+                        interval.stage_mean = dc_source_voltage(circuit,q)*mean[q.index]/q.current_copies;
+                }
             }
             continue;
         }

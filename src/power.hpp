@@ -22,6 +22,18 @@ inline bool bind_power(Query& q, const Circuit& c, int device, Analysis analysis
     return true;
 }
 
+// The work of a DC voltage source is its physical voltage times
+// transferred charge, even for a floating or translated supply.
+inline bool dc_source_power(const Circuit& c, const Query& q) {
+    if (!q.power || q.index < 0) return false;
+    const auto& d = c.devices[q.device_current];
+    return d.kind == Kind::V && d.source.wave == Wave::DC;
+}
+
+inline double dc_source_voltage(const Circuit& c, const Query& q) {
+    return c.devices[q.device_current].value + c.power_offset(q.device_current);
+}
+
 // Reference each port to the same local terminal. The three independent
 // drops of a four-terminal device suffice by terminal current conservation.
 struct PowerPoint {

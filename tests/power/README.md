@@ -25,6 +25,21 @@ transfer. For C(V) = C₀(1+aV+bV²), the stored work from zero is
 C₀(V²/2 + aV³/3 + bV⁴/4). The test clips the voltage ramp and checks
 both signs, the average power and the voltage source work.
 
+## Work at a fixed supply
+
+The [check](check.py) puts a −2 V source between a 5 V reference and a
+3 V rail. The load draws 3 pC while a buffer returns 1 pC. The source
+absorbs 4 pJ. At `d643c49`, SDIRK2 could integrate the current but
+reported `unresolved_jump` for the work. It now multiplies the complete
+interval's stage current mean by the fixed voltage at each unresolved
+corner. A clipped unresolved interval still withholds its result.
+
+BDF and trap use the same conduction integral and terminal charge
+difference as the corresponding current measurement. With BSIM4 enabled,
+the check switches an inverter. Requesting only work on its 1 V supply
+formerly hit the time resolution limit. Work and charge now both take
+2,343 BDF steps and give −19.276 fJ and −19.276 fC.
+
 ## What does a transistor in cutoff absorb?
 
 The [gate ramp](gate.cir) stays below threshold. With a 700 mV drain

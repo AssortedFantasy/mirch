@@ -8,7 +8,7 @@
 #include "shooting.hpp"
 #include "meter.hpp"
 #include "mos_steps.hpp"
-#include "probe.hpp"
+#include "power.hpp"
 #include "device_plan.hpp"
 #include "bsim_stall.hpp"
 #include "differential_charge.hpp"
@@ -1418,7 +1418,7 @@ public:
         };
         sine_steps.spectrum(c.queries);
         for (const auto& q : c.queries) {
-            if (q.area() && q.device_current < 0) solved_integrals = true;
+            if (q.area() && (q.device_current < 0 || dc_source_power(c,q))) solved_integrals = true;
             // A terminal current can jump when a charge derivative changes.
             if (q.current || q.thermal) continue;
             track(q.index, q.negative);

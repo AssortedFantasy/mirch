@@ -59,6 +59,50 @@ with tempfile.TemporaryDirectory() as directory:
     for r in records:
         assert math.isclose(float(r["work[W]"]), -float(r["heat[W]"]), abs_tol=1e-20)
 
+# The 3 V rail supplies 3 pC to R1 and receives 1 pC when the
+# buffer rises by 2 V. Vdc absorbs (-2 V)*(-2 pC). The tap leaves
+# SDIRK without a slope projection at either end of the ramp.
+rail = """Vret ret 0 5
+Vdc rail ret -2
+Vin in 0 pwl(0 0 1n 0 2n 1 3n 1)
+Rtap in tap 1k
+E1 buf 0 tap 0 2
+C1 buf rail .5p
+R1 rail 0 3k
+.tran to=3n
+.measure energy p(Vdc) integral
+.measure mean p(Vdc) avg
+"""
+for method in ("sdirk2", "bdf", "trap"):
+    for extra in ("", ".measure charge i(Vdc) integral\n"):
+        row = run(rail+extra, edits=["tran.method="+method])
+        check(row, "energy", 4e-12, "J")
+        check(row, "mean", 4e-3/3)
+        if extra:
+            check(row, "charge", -2e-12, "C")
+        if method == "sdirk2":
+            assert row["stats"]["jump_quadratures"]["energy"] == 2, row
+
+# A switching BSIM4 inverter has displacement current even on its
+# fixed rail. Its 1 V source transfers numerically equal J and C.
+if json.loads(subprocess.check_output([solver, "--version", "--json"]))["models"]["bsim4"]:
+    inverter = """.model n4 nmos level=54 version=4.8.2 capmod=2 igcmod=0 toxe=1.5n vth0=.35
+.model p4 pmos level=54 version=4.8.2 capmod=2 igcmod=0 toxe=1.5n vth0=-.35
+Vdd vdd 0 1
+Vin in 0 pulse(0 1 10p 10p 10p 40p 100p)
+Mp out in vdd vdd p4 w=2u l=.1u
+Mn out in 0 0 n4 w=1u l=.1u
+Cload out 0 5f
+.tran to=300p maxstep=1p rtol=1e-7 atol=1e-12 method=bdf
+"""
+    def supply(signal):
+        return run(inverter + f".measure supply {signal}(Vdd) integral from=100p to=200p\n")
+    current, power = supply("i"), supply("p")
+    transferred = value(current, "supply", "C")
+    assert transferred < -5e-15, current
+    check(power, "supply", transferred, "J")
+    assert power["stats"]["steps"] == current["stats"]["steps"]
+
 # Differential capacitance C0*(1+v+2*v^2). Energy is integral V dQ.
 for cap, energy in (("1p", lambda v: 1e-12*v*v/2),
                     ("c0=1p vc1=1 vc2=2", lambda v: 1e-12*(v*v/2+v**3/3+v**4/2))):

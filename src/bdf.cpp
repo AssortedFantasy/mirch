@@ -15,7 +15,7 @@
 #include "junction_diode.hpp"
 #include "prebias.hpp"
 #include "prescribed_bridge.hpp"
-#include "probe.hpp"
+#include "power.hpp"
 #include "mos_steps.hpp"
 #include "corner.hpp"
 #include "driven_capacitor.hpp"
@@ -535,9 +535,10 @@ struct Observations {
         // Keep the voltage-constraint tree (branch >= 0) distinct from
         // other current paths. A fixed capacitor can bound a charge cut.
         struct Path { int node, branch; double cap = 0; };
-        bool returns=std::any_of(c.queries.begin(),c.queries.end(),[](const auto& q) {
-            return q.current && !q.power && q.area() && q.index>=0;
-        });
+        auto branch_area=[&](const Query& q) {
+            return q.current && q.area() && q.index>=0 && (!q.power || dc_source_power(c,q));
+        };
+        bool returns=std::any_of(c.queries.begin(),c.queries.end(),branch_area);
         vector<vector<Path>> graph(returns ? c.nodes : 0);
         vector<const Device*> constraint(returns ? c.size() : 0);
         vector<bool> other(graph.size()), load(graph.size());
@@ -558,6 +559,18 @@ struct Observations {
                 fixed |= cap!=0;
                 connect(-1,cap);
                 for (int pin : {p,n}) if (pin >= 0) load[pin]=true;
+                continue;
+            }
+            // A complete level-1 MOS stays on one side of the cut:
+            // its channel and both overlap currents cancel internally.
+            // An isolated domain can then exchange charge solely via C.
+            if (mos_drain(d) && d.model.level==1 && !d.physics && !d.model.uses_osdi()) {
+                for (int pin : d.pin) {
+                    if (pin>=0) other[pin]=true;
+                    if (pin==p) continue;
+                    if (p>=0) graph[p].push_back({pin,-1});
+                    if (pin>=0) graph[pin].push_back({p,-1});
+                }
                 continue;
             }
             // Combine only ports with equal and opposite terminal currents.
@@ -596,7 +609,7 @@ struct Observations {
                 m.drain_area = !q.power && q.area();
                 continue;
             }
-            if (q.power || !q.area() || q.index<0 || !constraint[q.index]) continue;
+            if (!branch_area(q) || !constraint[q.index]) continue;
             const auto& d = *constraint[q.index];
             auto side = [&](int first, int opposite, int sign=0) {
                 if (first<0) return false;
@@ -786,7 +799,9 @@ struct Observations {
         for (size_t i=0; i<next; ++i) out[strobes[i].query].value=strobes[i].value;
         for (const auto& m : signals) if (m.sign || !m.capacitors.empty() || m.drain_area) {
             const auto& q = c.queries[m.query];
-            double value = double(m.integral/(q.metric == Metric::Avg ? q.to-q.from : 1));
+            long double area = m.integral;
+            if (q.power) area *= dc_source_voltage(c,q)/q.current_copies;
+            double value = double(area/(q.metric == Metric::Avg ? q.to-q.from : 1));
             if (!std::isfinite(value)) throw Error("E_TRACE","Nonfinite projected charge integral.");
             out[m.query].value = value;
             out[m.query].sampling[0].segments = m.segments;
