@@ -243,6 +243,8 @@ public:
         phase(rest,0);
     }
 
+    Real at(Real t) const { return t<=delay ? initial.value(t) : sample(t-delay); }
+
     bool measure(const Query& q,Result& out) const {
         out=Result{unit(q)};
         if (q.metric==Metric::Value && q.at<=delay) return initial.measure(q,out);

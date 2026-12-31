@@ -18,7 +18,7 @@ struct CliInput : InputSpec {
     vector<string> modules;
     unsigned threads = 0;
 
-    static unsigned thread_count(const char* source, std::string_view value) {
+    static unsigned positive_count(const char* source, std::string_view value) {
         unsigned n;
         auto end = value.data()+value.size();
         auto [p,ec] = std::from_chars(value.data(),end,n);
@@ -29,14 +29,14 @@ struct CliInput : InputSpec {
 
     void configure_threads() const {
         const char* value = threads ? nullptr : std::getenv("MIRCH_THREADS");
-        compact_threads = value ? thread_count("MIRCH_THREADS",value) : threads;
+        compact_threads = value ? positive_count("MIRCH_THREADS",value) : threads;
     }
 
     bool option(int argc, char** argv, int& i) {
         std::string_view arg = argv[i];
         if (arg == "--threads") {
             if (threads) throw Error("E_OPTION","Choose one --threads limit per command.");
-            threads = thread_count("--threads",i+1 < argc ? argv[++i] : "");
+            threads = positive_count("--threads",i+1 < argc ? argv[++i] : "");
             return true;
         }
         if (arg == "--experiment" && !experiment.empty())

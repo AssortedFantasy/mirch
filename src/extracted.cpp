@@ -11,7 +11,7 @@
 
 namespace mirch {
 namespace extraction {
-bool forest(const Circuit&, Results&, Stats&, bool requested);
+bool forest(const Circuit&, Results&, Stats&, bool requested, Samples*);
 }
 namespace {
 using namespace extraction;
@@ -357,8 +357,8 @@ struct Grid {
 using Groups = std::map<std::pair<int,int>,vector<size_t>>;
 
 bool segmented(const Circuit& c, Grid& g, const Groups& groups,
-               const vector<const Query*>& queries, Results& results, Stats& stats) {
-    Timeline timeline(c);
+               const vector<const Query*>& queries, Results& results, Stats& stats,Samples* samples) {
+    Timeline timeline(c,samples);
     auto response=[&](vector<Spectrum>& block) {
         g.transform();
         if (g.delta) return g.edited(queries,block);
@@ -397,8 +397,13 @@ bool segmented(const Circuit& c, Grid& g, const Groups& groups,
         size_t p=0;
         for (const auto& [_,indices]:groups) {
             Periodic pulse(state[p],step[p],first.args,c.opt);
-            for (size_t i:indices)
+            for (size_t i:indices) {
                 if (!pulse.measure(c.queries[i],output[i])) return false;
+                if (samples && samples->wants(i)) {
+                    auto& y=samples->columns[samples->slot[i]];
+                    for (size_t j=0; j<y.size(); ++j) y[j]=pulse.at(samples->time[j]);
+                }
+            }
             ++p;
         }
         results=std::move(output);
@@ -455,7 +460,7 @@ bool segmented(const Circuit& c, Grid& g, const Groups& groups,
     return true;
 }
 
-bool grid(const Circuit& c, Results& results, Stats& stats) {
+bool grid(const Circuit& c, Results& results, Stats& stats,Samples* samples) {
     Grid g;
     if (!g.match(c)) return false;
     Groups probes;
@@ -466,15 +471,17 @@ bool grid(const Circuit& c, Results& results, Stats& stats) {
     vector<Spectrum> out(probes.size());
     vector<const Query*> queries;
     for (const auto& [_,indices] : probes) queries.push_back(&c.queries[indices.front()]);
-    if (!g.varying.empty()) return segmented(c,g,probes,queries,results,stats);
+    if (!g.varying.empty()) return segmented(c,g,probes,queries,results,stats,samples);
     if (!c.opt.given) return false;
     g.transform();
     if (g.delta && !g.edited(queries,out)) return false;
     size_t p=0;
     for (const auto& [_,indices] : probes) {
         if (!g.delta && !g.response(*queries[p],out[p])) return false;
-        for (size_t i : indices)
+        for (size_t i : indices) {
             if (!out[p].measure(c.queries[i], answer[i])) return false;
+            if (samples) samples->record(i,out[p],0,c.opt.stop);
+        }
         ++p;
     }
     results = std::move(answer);
@@ -483,21 +490,21 @@ bool grid(const Circuit& c, Results& results, Stats& stats) {
 }
 } // namespace
 
-bool extracted(const Circuit& c, Results& results, Stats& stats, bool requested) {
+bool extracted(const Circuit& c, Results& results, Stats& stats, bool requested, extraction::Samples* samples) {
     if (c.opt.analysis != Analysis::Tran || c.queries.empty()) return false;
     if (auto reduced=extraction::rc::contract(c)) {
-        if (!extraction::forest(*reduced,results,stats,true)) return false;
+        if (!extraction::forest(*reduced,results,stats,true,samples)) return false;
         stats.dispatch+=" Contracted "+std::to_string(c.nodes-reduced->nodes)+
                         " zero-volt branches for voltage measurements.";
         return true;
     }
     if (std::any_of(c.queries.begin(),c.queries.end(),[](const Query& q) {
         return q.metric==Metric::Settled;
-    })) return extraction::forest(c,results,stats,true);
-    if (grid(c, results, stats)) return true;
-    if (!c.opt.given) return extraction::forest(c,results,stats,requested);
+    })) return extraction::forest(c,results,stats,true,samples);
+    if (grid(c, results, stats,samples)) return true;
+    if (!c.opt.given) return extraction::forest(c,results,stats,requested,samples);
     try {
-        return extraction::reduction::reduce(c, results, stats);
+        return extraction::reduction::reduce(c, results, stats,samples);
     } catch (const Error&) {
         return false; // Let the full solver diagnose conditioning or topology.
     }

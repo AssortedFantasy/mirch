@@ -1,4 +1,5 @@
 #pragma once
+#include "extraction/samples.hpp"
 #include "analysis.hpp"
 #include "linear.hpp"
 #include "extraction/jacobi.hpp"
@@ -284,7 +285,7 @@ struct Basis {
     }
 };
 
-inline bool reduce(const Circuit& circuit, Results& results, Stats& stats) {
+inline bool reduce(const Circuit& circuit, Results& results, Stats& stats,Samples* samples) {
     Network net;
     if (!net.init(circuit)) return false;
     vector<Projection> probes;
@@ -331,6 +332,7 @@ inline bool reduce(const Circuit& circuit, Results& results, Stats& stats) {
                     out.add(basis.lambda[i],p(basis.modes[i]));
                 if (!out.finish(p.offset,basis.error*p.gain,basis.derivative*p.gain) ||
                     !out.measure(circuit.queries[q],answer[q])) return false;
+                if (samples) samples->record(q,out,0,circuit.opt.stop);
             }
             stats.method="projected-rc";
             results=std::move(answer);

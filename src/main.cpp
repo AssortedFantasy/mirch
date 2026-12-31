@@ -847,6 +847,8 @@ int dispatch(int argc, char** argv) {
             flags.trace = argv[++k];
         else if (arg == "--trace-probe" && operands(1))
             flags.trace_names.emplace_back(argv[++k]);
+        else if (arg == "--trace-points" && !flags.trace_points && operands(1))
+            flags.trace_points = CliInput::positive_count("--trace-points",argv[++k]);
         else if (arg == "--trace-window" && flags.window_start.empty() && operands(2)) {
             flags.window_start = argv[++k];
             flags.window_end = argv[++k];
@@ -889,12 +891,16 @@ int dispatch(int argc, char** argv) {
     if (flags.trace.empty() && (!flags.trace_names.empty() || !flags.window_start.empty())) {
         throw Error("E_OPTION","--trace-probe and --trace-window require --trace FILE.");
     }
-    if (!flags.trace.empty() && flags.specialized()) {
+    if (flags.trace_points && (flags.trace.empty() || flags.trace_names.empty() || flags.trace_points<2))
+        throw Error("E_OPTION","--trace-points N needs --trace FILE, at least one --trace-probe NAME and N >= 2.");
+    const bool incompatible_trace=flags.specialized() &&
+                                  !(flags.trace_points && flags.strategy==Strategy::Extract);
+    if (!flags.trace.empty() && incompatible_trace) {
         throw Error("E_OPTION","--trace requires a complete trajectory. Remove the specialized solver option.");
     }
     if ((!flags.race_names.empty() && (flags.strategy != Strategy::Logic || flags.check || flags.inspect)) ||
         (flags.check && flags.inspect) || (flags.reuse && !flags.batch) ||
-        (!flags.trace.empty() && (flags.specialized() || flags.batch || flags.check || flags.inspect)) ||
+        (!flags.trace.empty() && (incompatible_trace || flags.batch || flags.check || flags.inspect)) ||
         (flags.batch ? flags.human || !args.empty() || flags.check : args.empty())) {
         throw Error("E_OPTION",usage);
     }

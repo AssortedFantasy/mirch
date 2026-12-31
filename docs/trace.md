@@ -31,6 +31,34 @@ print(x["time"][-1], x["high[V]"][-1])
 | `.npy` | One structured NumPy array with named float64 fields in CSV order. Each record is one sample. The header declares byte order. |
 | Any other | CSV with a header and 17 significant digits. |
 
+## Sample a passive RC waveform
+
+```sh
+out/mirch run examples/spef/quiet.cir --trace glitch.npy --trace-points 3001 \
+  --trace-probe bump --trace-probe neighbor --trace-window 10p 310p
+out/mirch plot glitch.npy -o glitch.html
+```
+
+`--trace-points N` evaluates the continuous [extracted RC](spef.md)
+solution at N evenly spaced times, including both endpoints. Use at
+least two points and one `--trace-probe`. The window defaults to the
+transient output start and stop. `--record` saves the point count.
+The same option is available as [`points=` in Python](../lib/README.md#in-memory-waveforms).
+
+In the example, five samples over the full nanosecond all fall below
+120 mV. The receiver still crosses that threshold at 112.667 ps.
+The scalar measurements use the continuous solution even when the
+saved grid misses a pulse. Use the reported peak time to pick a
+smaller window.
+
+This option requires a circuit and measurements supported by the
+extracted solvers. It buffers up to 16,777,216 values including time.
+Ineligible cases and timestamps too close to distinguish fail before
+creating a file. Omit `--trace-points` and `--extract` to save the
+ordinary accepted steps.
+
+## Trace conventions
+
 Suffix matching ignores ASCII case. The full trace contains node
 potentials and branch unknowns, including internal states. Selecting
 probes records the physical signal behind each named primitive measurement,

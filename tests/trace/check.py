@@ -153,3 +153,95 @@ with tempfile.TemporaryDirectory() as tmp:
             result = json.loads(record(*deck, "--trace", dest, code=1))
             assert result["error"]["code"] == "E_IO" and dest.read_bytes() == data
         assert not list(root.glob(".mirch-trace-*"))
+
+# A sparse plotting grid can miss the crossing entirely. The scalar
+# measurement must still come from the continuous trajectory.
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    pair = "examples/spef/quiet.cir"
+    flags = ("--extract", "--trace-probe", "neighbor", "--trace-probe", "bump")
+    sparse = root/"sparse.csv"
+    data = record(pair, "--trace", sparse, "--trace-points", "5", *flags, "--record")
+    assert data["record"]["request"]["trace_points"] == 5
+    assert data["stats"]["method"] == "rc-forest" and data["stats"]["steps"] == 0
+    assert data["results"]["unsafe"]["status"] == "ok"
+    assert max(float(y) for t, z, y in rows(sparse)[1:]) < .12 < data["results"]["bump"]["value"]
+    assert data["results"] == record(pair, "--extract")["results"]
+    assert abs(data["stats"]["extremum_at"]["bump"]-149.130061111e-12) < 1e-18
+    assert "at 149.1301 ps" in subprocess.check_output([sys.argv[1], "run", pair, "--extract"], text=True)
+
+    # Ramp the neighboring wire. Common and differential modes have
+    # 100 ps and 200 ps time constants. Include the corner and both
+    # ends of the selected window in all three file formats.
+    grid = compare(root, [pair], [("v(neighbor)", "voltage"), ("v(bump)", "voltage")],
+                   *flags, "--trace-points", "4097", "--trace-window", "10p", "266p")
+    assert len(grid) == 4097
+    for j, row in enumerate(grid):
+        t, z, y = map(float, row)
+        age = t*1e12-10
+        assert abs(age-j/16) < 1e-12
+        width = min(1., age)
+        for tau, v in ((100, z+y), (200, z-y)):
+            expected = width+tau*math.expm1(-width/tau)*math.exp((width-age)/tau)
+            assert abs(v-expected) < 2e-13, (t, tau, v, expected)
+
+    # The trace extends far beyond the only requested point. Two
+    # unequal sections and a zero-volt join require the graph solver.
+    deck = """Va a 0 pwl(0 0 1p 0 11p 1 2n 1)
+R1 a m 600
+R2 m y 400
+Vs y tap 0
+C0 tap 0 100f
+.tran to=2n
+.measure early v(m,tap) at=0
+"""
+    file = root/"tap.csv"
+    data = record("-", "--trace-points", "2001", "--trace-probe", "early",
+                  "--trace", file, stdin=deck)
+    assert data["stats"]["method"] == "rc-forest"
+    assert data["results"]["early"]["value"] == 0
+    for j, (t, v) in enumerate(rows(file)[1:]):
+        width = min(10, max(j-1, 0))
+        expect = -4*math.expm1(-width/100)*math.exp(-(j-1-width)/100)
+        assert abs(float(t)-j*1e-12) < 1e-24 and abs(float(v)-expect) < 2e-13
+    assert j == 2000
+
+    # A late window includes the final pulse of a billion-cycle train.
+    # Its period and all offsets are exactly representable in seconds.
+    train = """Va p 0 pulse(0 1 0 1 1 6 16)
+R1 p y 1k
+C1 y 0 1m
+.tran to=16G
+.measure first v(y) at=0
+"""
+    pulse = root/"late.csv"
+    data = record("-", "--trace", pulse, "--trace-probe", "first",
+                  "--trace-points", "17", "--trace-window", "15999999984", "16G", stdin=train)
+    assert data["stats"]["method"] == "ladder-periodic", data
+    # Iterate just enough periods for the startup residual to vanish.
+    v = 0.
+    for _ in range(4):
+        path = [v]
+        for start, stop, dt in ((0, 1, 1), (1, 1, 6), (1, 0, 1), (0, 0, 8)):
+            slope = (stop-start)/dt
+            for j in range(dt):
+                u = start+slope*j
+                v = u+(v-u+slope)/math.e
+                path.append(v)
+    for j, (t, value) in enumerate(rows(pulse)[1:]):
+        assert float(t) == 15999999984+j and abs(float(value)-path[j]) < 1e-12
+    assert j == 16
+
+    # Refuse unsupported circuits, grids and options before creating
+    # a file. Never silently substitute the adaptive accepted grid.
+    file = root/"missing.npy"
+    cli = (pair, "--trace", file, "--trace-probe", "bump", "--trace-points")
+    for invalid in ("1", "0", "2.5", "-1", "200m"):
+        record(*cli, invalid, code=2)
+    record(*cli, "9999999", code=1)
+    record(*cli, "9", "--trace-window", "1e-10", "1.0000000000000002e-10", code=1)
+    record(*cli, "9", "tran.method=trap", code=1)
+    record(pair, "--trace", file, "--trace-points", "21", code=2)
+    record("tests/current/pad.cir", "--trace", file, "--trace-probe", "peak",
+           "--trace-points", "101", code=1)
+    assert not file.exists()

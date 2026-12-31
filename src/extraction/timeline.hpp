@@ -1,6 +1,6 @@
 #pragma once
 #include "circuit.hpp"
-#include "extraction/spectrum.hpp"
+#include "extraction/samples.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -71,12 +71,13 @@ struct DrivePattern {
 // once for point samples.
 class Timeline {
     const Circuit& circuit;
+    Samples* samples;
     Results answers;
     vector<int> remaining;
     Row integral;
     vector<bool> seen;
 public:
-    explicit Timeline(const Circuit& c) : circuit(c), answers(c.queries.size()),
+    Timeline(const Circuit& c,Samples* grid) : circuit(c), samples(grid), answers(c.queries.size()),
         remaining(answers.size()), integral(answers.size()), seen(answers.size()) {
         for (size_t i=0; i<answers.size(); ++i) reset(i);
     }
@@ -97,7 +98,33 @@ public:
         return answers[i].status=="uncertain_crossing" || answers[i].status=="uncertain_settling";
     }
 
+    double horizon(const vector<size_t>& indices) const {
+        double last=0;
+        for (size_t i:indices) {
+            const auto& q=circuit.queries[i];
+            last=std::max(last,q.metric==Metric::Value ? q.at : q.to);
+            if (samples && samples->wants(i)) last=std::max(last,samples->time.back());
+        }
+        return last;
+    }
+
+    // A late-time error estimate must cover the trace window as
+    // well as every scalar request still open on the same terminal.
+    double first(const vector<size_t>& indices,double start) const {
+        double t=circuit.opt.stop;
+        for (size_t i:indices) {
+            const auto& q=circuit.queries[i];
+            if (q.metric==Metric::Value) {
+                if (q.at>start) t=std::min(t,q.at);
+            } else if (q.to>=start) t=std::min(t,q.from);
+            if (samples && samples->wants(i) && samples->time.back()>start)
+                t=std::min(t,samples->time.front());
+        }
+        return t;
+    }
+
     bool record(size_t i, const Spectrum& state, double start, double end) {
+        if (samples) samples->record(i,state,start,end);
         Query q=circuit.queries[i];
         auto& r=answers[i];
         if (q.metric==Metric::Value) {

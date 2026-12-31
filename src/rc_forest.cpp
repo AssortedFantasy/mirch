@@ -695,15 +695,6 @@ struct Modes : rc::Metric {
         return true;
     }
 
-    static double horizon(const Circuit& c,const vector<size_t>& indices) {
-        double end=0;
-        for (size_t j:indices) {
-            const auto& q=c.queries[j];
-            end=std::max(end,q.metric==mirch::Metric::Value ? q.at : q.to);
-        }
-        return end;
-    }
-
     bool run(const Circuit& c,Timeline& timeline,int& order,bool& reversed) {
         if (!decompose()) return false;
         vector<Segment> segments;
@@ -712,7 +703,7 @@ struct Modes : rc::Metric {
         // Validate the schedule through stop in bind(), but do not build
         // projections for unused future edges.
         double stop=0;
-        for (const auto& [_,indices]:group.probes) stop=std::max(stop,horizon(c,indices));
+        for (const auto& [_,indices]:group.probes) stop=std::max(stop,timeline.horizon(indices));
         for (double start=0; start<stop;) {
             if (segments.size()>=256) return false;
             double end=stop;
@@ -806,7 +797,7 @@ struct Modes : rc::Metric {
             Real remaining=dual ? blocks[p].error.variation*inputs.spread : infinity;
             Spectrum state;
             state.constant=dc(pins,p,0);
-            const double last=horizon(c,indices);
+            const double last=timeline.horizon(indices);
             if (last==0) {
                 for (size_t j:indices)
                     if (!timeline.record(j,state,0,0)) return false;
@@ -837,15 +828,7 @@ struct Modes : rc::Metric {
                 } else {
                     const auto& err=blocks[dual ? p : id].error;
                     Real factor=(dual ? inputs.gains[id] : gain)*std::abs(scale);
-                    // Take a late-time bound only if every remaining
-                    // observation opens after this entire ramp.
-                    double first=c.opt.stop;
-                    for (size_t j:indices) {
-                        auto& q=c.queries[j];
-                        if (q.metric==mirch::Metric::Value) {
-                            if (q.at>start) first=std::min(first,q.at);
-                        } else if (q.to>=start) first=std::min(first,q.from);
-                    }
+                    double first=timeline.first(indices,start);
                     state.advance(&changes[id],scale*width,width,Real(first)-end);
                     Real bound=err.after(width,Real(first)-end);
                     // Take the smaller of the cumulative segment
@@ -871,10 +854,10 @@ struct Modes : rc::Metric {
 };
 } // namespace
 
-bool forest(const Circuit& c, Results& results, Stats& stats, bool requested) {
+bool forest(const Circuit& c, Results& results, Stats& stats, bool requested, Samples* samples) {
     Forest top;
     if (!top.bind(c,requested)) return false;
-    Timeline timeline(c);
+    Timeline timeline(c,samples);
     int order=0;
     bool reversed=false;
     for (auto& group : top.regions)

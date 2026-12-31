@@ -157,6 +157,8 @@ NumPy (.npy) or CSV (other names) to a new file. Tracing can change the
 solution method. Compare with --generic on both runs.
 Use --trace-window START END and repeat --trace-probe NAME to save only
 the raw signals behind named measurements, on accepted samples in that interval.
+For extracted RC probes, --trace-points N samples the continuous solution
+on an evenly spaced grid including both endpoints. See docs/trace.md.
 On a single-frequency AC deck, --ac dec|oct|lin N START STOP requests
 a frequency grid. In a stream, append this option at the end of the row.
 Use --generic --profile for transient timing and retries without transmission lines.

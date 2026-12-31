@@ -20,6 +20,7 @@ struct Request {
     string trace;
     vector<int> trace_probes; // primitive observation indices, empty for all unknowns
     double trace_from = 0, trace_to = infinity;
+    unsigned trace_points = 0; // optional uniform grid on a continuous RC trajectory
     vector<std::pair<int,int>> races; // indices in this circuit's primitive queries
     TransientProfile* profile = nullptr;
     Stability* stability = nullptr; // optional AC verdict at the solved bias

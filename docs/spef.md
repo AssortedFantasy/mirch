@@ -355,7 +355,9 @@ neighbor drives the receiver above 120 mV at 112.667 ps. The maximum
 is 124.99974 mV at 149.130 ps (`stats.extremum_at.bump` in seconds).
 It falls back below the limit for good at 193.758 ps. The peak time
 is a witness you can replay. The voltage error bound alone cannot
-tell you how precisely the peak was timed.
+tell you how precisely the peak was timed. To plot that interval, use a
+[uniform probe trace](trace.md#sample-a-passive-rc-waveform) or
+[read it into NumPy](../lib/README.md#in-memory-waveforms).
 
 For receiver timing, add `.measure ready v(y) settled lower=.5`
 beside the first rise. Both methods search for the last entry that

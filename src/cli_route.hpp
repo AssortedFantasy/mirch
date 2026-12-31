@@ -18,7 +18,7 @@ inline int after_shared_options(int argc, char** argv, int start) {
             arg=="--delvto" || arg=="--compact-geometry" || arg=="--no-compact-geometry" ||
             arg=="--experiment-only" || arg=="--reuse") continue;
         if (arg=="--threads" || arg=="--osdi" || arg=="--seed" || arg=="--sampling" || arg=="--ask" || arg=="--experiment" ||
-            arg=="--trace" || arg=="--trace-probe" || arg=="--race" || arg=="--wrt") {
+            arg=="--trace" || arg=="--trace-points" || arg=="--trace-probe" || arg=="--race" || arg=="--wrt") {
             ++i;
             continue;
         }

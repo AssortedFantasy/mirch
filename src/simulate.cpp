@@ -1,6 +1,8 @@
 #include "probe.hpp"
 #include "switches.hpp"
 #include "simulate.hpp"
+#include "extraction/samples.hpp"
+#include "trace.hpp"
 #include "analysis.hpp"
 #include "ac_ports.hpp"
 #include "stability.hpp"
@@ -141,6 +143,34 @@ Results simulate(const Circuit& c, const Request& request, RunStats& stats) {
     if (request.trace_sink && (!request.trace.empty() || c.opt.analysis != Analysis::Tran ||
                                request.specialized() || !request.races.empty()))
         throw Error("E_OPTION","A trace callback needs a direct transient run without another trace destination.");
+    if (request.trace_points) {
+        if (!request.tracing() || (request.strategy!=Strategy::Auto && request.strategy!=Strategy::Extract) ||
+            c.opt.analysis!=Analysis::Tran || c.opt.method!=TranMethod::Auto || !request.races.empty())
+            throw Error("E_OPTION","--trace-points needs a passive RC transient with automatic method selection or --extract.");
+        extraction::Samples grid(c.queries.size(),request.trace_probes,request.trace_from,
+                                 std::min(request.trace_to,c.opt.stop),request.trace_points);
+        if (c.prebias || !c.nodeset.empty() || !c.cascades.empty() || !c.voltage_origin.empty() ||
+            std::any_of(c.queries.begin(),c.queries.end(),[](const Query& q) {
+                return q.power || q.thermal || q.device_current>=0;
+            }) ||
+            std::any_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
+                return d.physics || driven_storage(d);
+            }) || !extracted(c,out,stats,true,&grid))
+            throw Error("E_TRACE","Cannot evaluate this circuit and its measurements on a continuous RC trajectory. "
+                                  "Remove --trace-points and --extract to save accepted steps.");
+        for (const auto& y:grid.columns) for (double v:y)
+            if (!std::isfinite(v)) throw Error("E_TRACE","Incomplete or nonfinite extracted trace.");
+        Vec row(c.queries.size());
+        TraceFile trace(c,request);
+        for (size_t j=0; j<grid.time.size(); ++j) {
+            for (size_t k=0; k<grid.columns.size(); ++k)
+                row[request.trace_probes[k]]=grid.columns[k][j];
+            trace.row(grid.time[j],row);
+        }
+        trace.finish();
+        stats.dispatch+=" Sampled "+std::to_string(grid.time.size())+" points per selected probe.";
+        return out;
+    }
     if (c.opt.method != TranMethod::Auto) {
         string selected = string("method=") + method_name(c.opt.method);
         if (c.opt.analysis != Analysis::Tran || request.specialized() || !request.races.empty())

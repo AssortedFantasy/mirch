@@ -64,6 +64,7 @@ string RunRecord::encode(const InputSpec& spec, const BoundCase& bound, const Re
         for (int i : request.trace_probes) probes.push_back(bound.circuit().queries.at(i).name);
         array("trace_probes",probes);
     }
+    if (request.trace_points) out << ",\"trace_points\":" << request.trace_points;
     if (request.trace_to != infinity)
         out << ",\"trace_window\":[" << request.trace_from << ',' << request.trace_to << ']';
     array("asks",spec.asks);

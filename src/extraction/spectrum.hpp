@@ -175,6 +175,30 @@ public:
         return sum;
     }
 
+    // On [a,b] with midpoint m and radius h <= a/7, expand in
+    // u=(t-m)/h. Each step pole's order-N remainder is bounded by
+    // |w| (h/a)^N since exp(-x) x^N/N! <= 1. For a ramp the bound
+    // is |ramp| (h/duration) (h/a)^(N-1)/N. At N=20 either factor
+    // is below 1.3e-17, before coefficient and evaluation rounding.
+    std::array<Real,20> series(Real m,Real h) const {
+        std::array<Real,20> c{};
+        c[0]=value(m);
+        Real fraction=duration ? h/duration : 0;
+        c[1]=rise*fraction;
+        for (auto [r,w,ramp]:poles) {
+            // m<=8a/7, so omitted motion is below exp(-112)
+            // per unit weight over the entire interval.
+            if (r*m>128) break;
+            Real x=-r*h;
+            Real term=std::exp(-r*m)*(x*w+fraction*ramp);
+            for (size_t k=1; k<c.size(); ++k) {
+                c[k]+=term;
+                term*=x/Real(k+1);
+            }
+        }
+        return c;
+    }
+
     // Work with the original absolute modal weights, so derivative bounds
     // do not rely on the sign or sharpness of interpolated coefficients.
     Real second(Real t) const {
