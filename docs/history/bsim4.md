@@ -3,6 +3,26 @@
 > Historical evidence. Timings, solver choices and failures refer to the
 > revisions tested. See the [current guide](../../models/bsim4/README.md) before replaying.
 
+## A quiet terminal and two clock edges
+
+Run `python3 tests/exa/replay.py out/mirch-models --case 21`.
+On the 27 °C bounded filter at `46cabbb`, an ARM64 build stopped at
+60 ns and a tighter run stopped at 120 ns. One clock ends a ramp one
+binary64 tick before the next clock starts. Fusing multiply-adds just
+in the BSIM4 evaluator reproduced the failure on x86-64.
+
+On one such step both tangents for a source terminal predicted about
+2 × 10⁻⁴² C. Their relative disagreement vetoed the Jacobian integral
+for the whole connected component. Subtracting two stored charges on
+an active terminal then injected roundoff into Newton over 1.32 × 10⁻²³ s.
+SDIRK2 now also admits a quiet terminal when its two predictions and
+sampled increment are each so small that either choice on both stages
+can change the current by at most 1% of the absolute Newton allowance.
+The sampled-charge consistency test, group decision and endpoint
+current checks still apply. At 200 ns the two hosts agreed within
+25 pV at default tolerances. Tightening both tolerances tenfold moved
+the answer by 35 nV, a much larger effect than the platform difference.
+
 ## Gate-current resolution in weak inversion
 
 Run `python3 tests/transient/compact_feedback.py out/mirch-models`.

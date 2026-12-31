@@ -1326,8 +1326,13 @@ class Integrator {
                 for (int i = 0; i < c.size(); ++i) delta_q[i] = sys.q[i] - accepted.q[i];
                 plan.add_storage(dx,delta_q);
                 if (plate_charge) plan.add_storage(increment_tail,delta_q);
-                if (try_average)
-                    differential.apply(c,plan,accepted,sys,x,state,dx,delta_q,second,0,increment_tail);
+                if (try_average) {
+                    // Switching between two increments of this size changes
+                    // alpha*(dQ2 - ratio*dQ1) by at most 1% of the absolute
+                    // Newton budget. Keep both stage and endpoint KCL tests.
+                    double limit = .01*(.01*1e-3*c.opt.atol)/(2*(1+ratio)*alpha);
+                    differential.apply(c,plan,accepted,sys,x,state,dx,delta_q,second,0,increment_tail,limit);
+                }
                 for (auto d : coils) {
                     int i = d->branch;
                     delta_q[i] = coil_delta(*d,x[i],state[i],dx[i]);

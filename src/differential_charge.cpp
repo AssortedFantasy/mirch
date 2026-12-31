@@ -67,7 +67,8 @@ void DifferentialCharge::group_storage(const System& accepted, const Circuit& c)
 void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePlan& plan,
                                const System& accepted, const System& sys, const Vec& x,
                                [[maybe_unused]] const Vec& state, const Vec& dx, Vec& delta_q,
-                               bool second, double alpha, std::span<const double> low) {
+                               bool second, double alpha, std::span<const double> low,
+                               double negligible_charge) {
     constexpr double eps = std::numeric_limits<double>::epsilon();
     struct Row { double start = 0, end = 0, motion = 0, bias = 0; bool small = true, valid = true; };
     if (charge_group.empty()) group_storage(accepted,c);
@@ -194,9 +195,17 @@ void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePl
         if (alpha>0 && size_t(i)<operands.size() &&
             std::abs(r.end-r.start)<=std::min(1e-6,relative)*r.motion)
             roundoff += 64*eps*operands[i];
+        // A quiet terminal can veto the whole connected network when
+        // a nearly zero tangent changes by a large relative fraction.
+        // Require the sampled change and both independent tangents to
+        // be negligible even after scaling into the stage equations.
+        // The ordinary subtraction and group checks still apply.
+        const bool negligible = negligible_charge > 0 && i < c.nodes &&
+            std::abs(delta_q[i]) <= negligible_charge &&
+            std::abs(r.start) <= negligible_charge && std::abs(r.end) <= negligible_charge;
         if (!(r.small && std::isfinite(change) && std::isfinite(roundoff) &&
               (!second || choices[i].first) &&
-              std::abs(r.end-r.start) <= change &&
+              (negligible || std::abs(r.end-r.start) <= change) &&
               std::abs(delta_q[i]-average) <= roundoff))
             rows[charge_group[i]].valid = false;
     }

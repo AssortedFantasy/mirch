@@ -121,6 +121,19 @@ def check(args, i, work):
                              "tran.rtol=1e-4", "tran.atol=1e-7")
             for key, value in (("v20", .872344), ("v100", .772505), ("vo", .726119)):
                 near(bounded["results"][key]["value"], value, 1e-5)
+            # The two phase clocks are one double apart at 60 ns and
+            # 120 ns. On the simpler access network a quiet terminal used
+            # to veto Jacobian integration at the first of those edges.
+            warm = work / "warm.cir"
+            source = (CASES.parent / "bounded_filter.cir").read_text()
+            warm.write_text(source.replace("0.395 u0=0.0461", "0.398 u0=0.0443")
+                            .replace("-0.395 u0=0.0182", "-0.440 u0=0.0165")
+                            .replace("rgatemod=3 rbodymod=1", "rgatemod=0 rbodymod=0")
+                            .replace(".temp -40", ".temp 27"))
+            for method in ("sdirk2", "bdf"):
+                check_warm = invoke("run", warm, "tran.method=" + method)
+                for key, value in (("v20", .87386430), ("v100", .77870817), ("vo", .73093533)):
+                    near(check_warm["results"][key]["value"], value, 3e-6)
         if i == 32:
             # A zero-volt series ammeter cannot change the physics.
             control = work / "gate.cir"

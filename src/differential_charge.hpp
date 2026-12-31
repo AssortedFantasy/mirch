@@ -36,6 +36,7 @@ public:
     bool reversal(int i) const { return !empty() && choices[i].current && choices[i].reversal; }
     void apply(const Circuit&, const DevicePlan&, const System& accepted, const System& trial,
                const Vec& x, const Vec& state, const Vec& dx, Vec& delta_q,
-               bool second = false, double alpha = 0, std::span<const double> low = {});
+               bool second = false, double alpha = 0, std::span<const double> low = {},
+               double negligible_charge = 0);
 };
 } // namespace mirch
