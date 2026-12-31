@@ -1764,12 +1764,20 @@ is −3976.788 V with 3.244 V on the secondary. This kilovolt transient
 belongs to the idealized model. The shunt control changes primary
 current, while k = 0.9 leaves the channel in triode at the same time.
 
-The unchanged report reaches 0.54754133 V at 1 µs and 1.55248069 V
+The unchanged report reaches 0.54754133 V at 1 µs and 1.5524807 V
 at 3 µs with auto and explicit BDF. Trap differs by 21.4 µV at 3 µs.
 Only the winding check has an independent physical prediction.
 Explicit SDIRK2 still stops at turn-on. Setting CJO to zero leaves
-this new charged-junction path and can fail there too. Tightening
-only atol to 1e−10 can still stall BDF on a later switching edge.
+this new charged-junction path and can fail there too.
+
+On the third turn-on, rounding from successive gate ramps can exceed
+the error of one terminal subtraction. Switching back to the rounded
+gate drop then produced a false winding spike on Linux ARM64 at
+k = 0.9 and on trap at k = 0.99. Both the iterate and the prescribed
+bias must lie in the well-conditioned region (0 < overdrive ≤ 2 Vds)
+to keep using the ideal drive beyond that rounding bound. KVL is still
+checked separately. The regression also tightens only atol to 1e−10,
+which exposed the same failure on x86-64.
 
 The winding restart requires an ideal saturation plateau. With finite
 channel-length modulation the current still depends on winding voltage.

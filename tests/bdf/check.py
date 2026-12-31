@@ -20,7 +20,7 @@ def run(deck, *options, status="ok", method="bdf"):
                            capture_output=True, timeout=15)
     row = json.loads(trial.stdout)
     if row["status"] != status or trial.returncode != int(status != "ok"):
-        raise AssertionError((deck, options, row, trial.stderr))
+        raise AssertionError((options, row.get("error", trial.stderr), deck, row))
     if status in ("invalid", "failed"):
         return row["error"]["code"]
     work = row["stats"]
@@ -40,7 +40,7 @@ def check(row, key, expected, budget):
 
 
 # A source-referenced MOS1 drives a coupled winding and a charged diode bridge.
-def charged_bridge(method="auto", coupling=.99, snubber=False, reverse=False, rtol=1e-5):
+def charged_bridge(method="auto", coupling=.99, snubber=False, reverse=False, rtol=1e-5, atol=1e-9):
     driver = "Vgate p g pulse(0 -10" if reverse else "Vgate g p pulse(0 10"
     deck = f"""Vrail in 0 pulse(0 12 0 5n 5n 500n 1u)
 {driver} 0 5n 5n 500n 1u)
@@ -57,7 +57,7 @@ Dan 0 a rect
 Dbn 0 b rect
 Cbus bus 0 10u
 Rbus bus 0 10
-.tran to=3u method={method} rtol={rtol} atol=1e-9
+.tran to=3u method={method} rtol={rtol} atol={atol}
 .measure primary v(p) at=509n
 .measure secondary v(a,b) at=509n
 .measure winding i(Lp) at=509n
@@ -86,7 +86,8 @@ Rbus bus 0 10
 
 reference = charged_bridge("bdf", rtol=1e-6)
 assert .54 < reference[0] < .56 and 1.54 < reference[1] < 1.56, reference
-for trial in (charged_bridge(), charged_bridge(reverse=True), charged_bridge("trap")):
+for trial in (charged_bridge(), charged_bridge(reverse=True), charged_bridge("trap"),
+              charged_bridge(atol=1e-10)):
     assert max(abs(a-b) for a,b in zip(trial, reference)) < 3e-5, (trial, reference)
 charged_bridge(coupling=.95)
 charged_bridge(coupling=.9)

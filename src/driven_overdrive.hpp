@@ -121,9 +121,14 @@ public:
             if (bias.vds<0 || (!near_saturation && std::abs(bias.over)>std::cbrt(eps)*scale)) continue;
             auto exact=(d->kind==Kind::NMOS ? s : -s)*affine_overdrive(*v,t,s*d->model.vto,dt);
             double over=double(exact);
-            // Substitute the prescribed difference only when it agrees
-            // with the Newton iterate to terminal rounding error.
-            if (std::abs(over-bias.over)>64*eps*scale) continue;
+            // Incremental KVL can accumulate more than one subtraction's
+            // rounding error over successive ramps. While both biases
+            // are on the well-conditioned side of the knee, eliminate
+            // the prescribed Vgs throughout Newton. Switching back to
+            // rounded terminals here injects L*delta(I)/h into the next
+            // tick. The driver still has to pass its own KVL check.
+            bool prescribed=near_saturation && over>0 && bias.vds>=.5*over;
+            if (!prescribed && std::abs(over-bias.over)>64*eps*scale) continue;
             near=true;
             bool knee=near_saturation && bias.vds<over && over-bias.vds<1e-4*scale;
             auto old=level1_channel(*d,bias);
