@@ -23,6 +23,8 @@ Python 3.10+ is required for Python and the CLI helpers. Linux uses the OpenSSL 
 - A low-order harmonic balance run can now return `E_HB_ORDER` when a requested phasor changes materially at higher order. Check `stats.hb_order_probe` for skipped comparisons. Some regenerative startups now return `E_GROWTH` when the accepted trajectory misses the growing mode.
 - Regenerate fitted channel includes to benefit from the new treatment of dielectric relaxation and propagation delay.
 
-See the [qualification cases](https://github.com/AssortedFantasy/mirch/tree/v0.2.0/tests/zepto) for electrical checks and remaining limits. Some magnetic circuits still need a larger step budget.
+Release tests now check [two BSIM4 oscillator startups](https://github.com/AssortedFantasy/mirch/tree/v0.2.0/tests/ronna) on every target. A charge roundoff fix prevents a false switching error when the channel reverses near zero drain–source voltage.
+
+See the [release checks](https://github.com/AssortedFantasy/mirch/tree/v0.2.0/bench/qualification) and [Zepto cases](https://github.com/AssortedFantasy/mirch/tree/v0.2.0/tests/zepto) for electrical checks and remaining limits. Some magnetic circuits still need a larger step budget.
 
 Mirch acknowledges the UC Berkeley BSIM Research Group for developing BSIM4. See the included notices for third-party components.
