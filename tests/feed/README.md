@@ -19,15 +19,32 @@ ground-referenced DC or monotone PWL within the rails, starting at a rail.
 Use operating-point initialization. Feedback, coupling, gate charge, PULSE
 or a second edge all reject this optimization.
 
-Supported queries include node voltages and voltage differences at specified
-times, crossings at interior levels against a fixed reference in either polarity,
-and full-run source charge.
-Additional measurements such as current samples, extrema and two moving
-pins in a differential event use linear interpolation between accepted samples. Windowed charge
-uses linear interpolation of the cumulative RK integral, so adjacent
-windows recover the total. Sampling can miss narrow features. Refine the
-grid before interpreting a small peak or an event near a rail. Requesting a
-trace uses a separate, general MNA run without the feed strategy.
+Voltage samples and crossings against a fixed reference in either polarity
+use monotone cubic Hermite arcs. For a supply current sample, evaluate the
+PMOS law on those arcs. For MIN and MAX, clip each step to the window and
+check both ends, its midpoint and turns bracketed by the current derivative
+on each half. The derivative sums contributions from all gates. Several
+turns in one half can escape this test. Events with two moving pins still
+use linear interpolation between accepted samples. Requesting a trace
+uses a separate, general MNA run without the feed strategy.
+
+Windowed supply charge uses a monotone cubic between cumulative RK
+integrals with the supply currents as endpoint derivatives. Adjacent windows
+recover the original total. This preserves the integration error of the
+underlying grid, especially when a transistor changes region during a step.
+
+### Checking a supply pulse
+
+Run `python3 tests/feed/check.py out/mirch`. On the 50 fF inverter there,
+the 200–400 ps ramp makes both devices conduct. An independent scalar
+check used the drop d from the rail, starting at zero, with
+`50 fF d′ = In(input, 1.8−d) − Ip(1.8−input, d)`. With a 1 fs RK4 grid
+integrating −Ip over 310–370 ps gives −176.486363 aC. The largest draw
+is 5.71080742 µA at 323.481 ps. At revision `d643c49` replay gave
+−176.423826 aC and 5.70532861 µA. With the same grid the dense measurements
+give −176.487808 aC and 5.71080734 µA. Capping the step at 0.5 ps gives
+−176.486367 aC. The test also checks the exact cubic charge during a
+falling drive with the PMOS in saturation.
 
 ## Why a directed graph helps
 

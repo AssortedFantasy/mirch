@@ -49,7 +49,50 @@ def close(r, name, expected, error):
         raise AssertionError(f"{name} = {got} vs {expected} ± {error}")
 
 
+def supply():
+    # During this short falling ramp the PMOS is saturated after turn-on.
+    # Its current in mA is (t/100ps - .25)^2 / 2, so a cut on either side
+    # of an accepted knot has an exactly cubic primitive.
+    ramp = circuit(True, stop="10n", ramp="100p") + (
+        ".measure cut i(Vhigh) integral from=46.2p to=81.7p\n")
+    expected = -1e-13*((.817-.25)**3 - (.462-.25)**3)/6
+    # Now the rising drive makes a short supply pulse with its minimum
+    # strictly between knots. Reference by integrating the scalar load
+    # equation on a 1 fs grid (see README).
+    pulse = """Vrail rail 0 1.8
+Vgate in 0 pwl(0 0 200p 0 400p 1.8)
+.model n nmos (vto=.4 kp=200u lambda=.05)
+.model p pmos (vto=-.4 kp=100u lambda=.05)
+mn out in 0 0 n w=2u l=1u
+mp out in rail rail p w=4u l=1u
+c1 out 0 50f
+.tran to=5n rtol=1e-6
+.measure tran cut integ i(Vrail) from=310p to=370p
+.measure tran peak min i(Vrail) from=310p to=370p
+.measure tran clip min i(Vrail) from=310p to=323p
+.measure tran high max i(Vrail) from=323p to=324p
+.measure tran point min i(Vrail) from=323p to=323p
+.measure left i(Vrail) at=323p
+.measure right i(Vrail) at=324p
+"""
+    for flags, method in [((), "feed-replay"), (("--feed",), "feed-rk4")]:
+        close(run(ramp, *flags)["results"], "cut", expected, 1e-28)
+        for step, budget in [("", 2e-21), (" maxstep=.5p", 1e-23)]:
+            data = run(pulse.replace("rtol=1e-6", "rtol=1e-6"+step), *flags)
+            assert data["stats"]["method"] == method
+            values = data["results"]
+            close(values, "cut", -1.7648636313e-16, budget)
+            close(values, "peak", -5.7108074203e-6, 2e-13)
+            assert values["clip"] == values["left"] == values["point"]
+            assert values["high"] == values["right"]
+            t = data["stats"]["extremum_at"]["peak"]
+            assert abs(t-323.480563e-12) < 1e-17
+            lo, hi = data["stats"]["sampling"]["peak"][0]
+            assert lo < t < hi
+
+
 def main():
+    supply()
     # After the fast input ramp, the sink is in saturation until 3/4 V.
     # At unit normalized time C/KP the saturation slope is -9/32.
     # Triode discharge follows 1.5/(1+exp(.75*(t-8/9))).

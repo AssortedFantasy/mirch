@@ -25,11 +25,17 @@ inline double replay_cap(const Options& opt, double tau) {
 struct Mos {
     double beta, threshold, lambda;
     bool operator==(const Mos&) const = default;
-    double current(double gate, double drain) const {
+    struct Partial { double current, gm, gds; };
+    Partial eval(double gate, double drain) const {
         double over = gate - threshold;
-        if (over <= 0) return 0;
+        if (over <= 0) return {};
         double m = std::min(over, drain);
-        return beta * m * (over - 0.5*m) * (1 + lambda*drain);
+        double base = beta*m*(over-0.5*m);
+        double scale = 1 + lambda*drain;
+        return {base*scale, beta*m*scale, beta*(over-m)*scale + lambda*base};
+    }
+    double current(double gate, double drain) const {
+        return eval(gate,drain).current;
     }
     double bound(double vdd) const {
         return beta * (vdd - threshold) * (1 + lambda * vdd);
@@ -43,21 +49,49 @@ struct Gate {
     bool operator==(const Gate&) const = default;
 };
 
+inline double interpolate(double a, double b, double da, double db, double s,
+                          double* slope = nullptr) {
+    // Keep the dense extension monotone where a device switches regions.
+    // In units of secant slope, the four corners of [0,3]^2 all give
+    // nonnegative cubic derivatives. Their convex hull does too.
+    double span = 3*(b-a);
+    da = std::clamp(da, std::min(0.,span), std::max(0.,span));
+    db = std::clamp(db, std::min(0.,span), std::max(0.,span));
+    if (s==1) {
+        if (slope) *slope=db;
+        return b;
+    }
+    double c = span-2*da-db, d = da+db-2*(b-a);
+    if (slope) *slope = da+s*(2*c+s*3*d);
+    return a + s*(da + s*(c + s*d));
+}
+
 // The integration schedule is a property of the circuit. Extra measurements
 // use its accepted knots, while the cubic crossing and RK charge rules remain
 // active for every query they support.
 class Observations {
     const Circuit& circuit;
+    const vector<Gate>& gates;
+    double rail;
+    int supply;
+    Stats& stats;
     vector<size_t> indices;
     std::unique_ptr<Meter> meter;
-    Vec samples, partial;
+    Vec samples;
+    struct Reading {
+        double value = 0, time = -1;
+        Result::Sampling bracket;
+    };
+    vector<Reading> readings;
     double previous = 0, before = 0;
 public:
-    explicit Observations(const Circuit& c) : circuit(c) {}
+    Observations(const Circuit& c, const vector<Gate>& g, double v, int i, Stats& work)
+        : circuit(c), gates(g), rail(v), supply(i), stats(work) {}
     void add(size_t j);
     explicit operator bool() const { return bool(meter); }
     bool has(size_t j) const { return std::binary_search(indices.begin(),indices.end(),j); }
-    void sample(double t, const Vec& x, int supply, double current, double charge);
+    void sample(double t, const Vec& x, double current, double charge,
+                const Vec& left = {}, const Vec& right = {});
     void apply(Results& results) const;
 };
 
@@ -82,15 +116,6 @@ class Forest {
     bool boundary(const Query&, Result&) const;
     double eval(const Vec& x, Vec& f) const;
     bool settled(const Vec& x) const;
-    static double interpolate(double a, double b, double da, double db, double s) {
-        // Keep the dense extension monotone where a device switches regions.
-        // In units of secant slope, the four corners of [0,3]^2 all give
-        // nonnegative cubic derivatives. Their convex hull does too.
-        double span = 3*(b-a);
-        da = std::clamp(da, std::min(0.,span), std::max(0.,span));
-        db = std::clamp(db, std::min(0.,span), std::max(0.,span));
-        return a + s*(da + s*(span-2*da-db + s*(da+db-2*(b-a))));
-    }
 
 public:
     explicit Forest(const Circuit& circuit) : c(circuit), state(c.nodes) {}

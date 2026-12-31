@@ -11,26 +11,88 @@ void Observations::add(size_t j) {
     if (!meter) {
         meter = std::make_unique<Meter>(circuit);
         samples.resize(circuit.size());
-        partial.resize(circuit.queries.size());
+        readings.resize(circuit.queries.size());
     }
     indices.push_back(j);
 }
 
-void Observations::sample(double t, const Vec& x, int supply, double current, double charge) {
+void Observations::sample(double t, const Vec& x, double current, double charge,
+                          const Vec& left, const Vec& right) {
+    const double h = t-previous;
+    const double initial = samples[supply];
+    // Evaluate the physical supply law on the same monotone voltage arcs
+    // used by voltage probes. Its derivative is with respect to step fraction.
+    struct Point { double value, slope; };
+    auto at = [&](double s) {
+        if (left.empty()) return Point{current,0};
+        auto voltage = [&](int pin, double& slope) {
+            return interpolate(samples[pin],x[pin],h*left[pin],h*right[pin],s,&slope);
+        };
+        Point p{};
+        for (const auto& g : gates) {
+            double du, dy;
+            double u = voltage(g.in,du), y = voltage(g.out,dy);
+            auto ip = g.p.eval(rail-u,rail-y);
+            p.value -= ip.current;
+            p.slope += ip.gm*du + ip.gds*dy;
+        }
+        stats.device_evals += gates.size();
+        if (s==0) p.value=initial;
+        if (s==1) p.value=current;
+        return p;
+    };
+    for (auto j : indices) {
+        const auto& q = circuit.queries[j];
+        if (!q.current || q.index!=supply || h==0) continue;
+        auto& r = readings[j];
+        if (q.metric==Metric::Integral) {
+            // dQ/dt = I. Adjacent windows share one cumulative interpolant
+            // and recover the original RK quadrature at every accepted knot.
+            auto cut = [&](double u) {
+                if (u<=previous || u>t) return 0.;
+                if (u==t) return charge;
+                return interpolate(before,charge,h*initial,h*current,(u-previous)/h);
+            };
+            r.value += cut(q.to)-cut(q.from);
+        } else if (q.metric==Metric::Value && q.at>previous && q.at<=t) {
+            r.value = at((q.at-previous)/h).value;
+        } else if (q.metric==Metric::Min || q.metric==Metric::Max) {
+            double a=std::max(previous,q.from), b=std::min(t,q.to);
+            if (a>b || (a==b && q.from!=q.to)) continue;
+            bool minimum=q.metric==Metric::Min;
+            auto consider = [&](double u, double value) {
+                if (r.time<0 || (minimum ? value<r.value : value>r.value))
+                    r = {value,u,{previous,t}};
+            };
+            // Locate turns of the sum, including peaks between grid
+            // knots. Clip first so a cut can itself win the extremum.
+            double lo=(a-previous)/h, hi=(b-previous)/h;
+            auto start=at(lo);
+            consider(a,start.value);
+            if (a==b || left.empty()) continue;
+            auto search = [&](double l, double u, Point first, Point last) {
+                if (first.slope==last.slope) return;
+                if (minimum ? first.slope>0 || last.slope<0
+                            : first.slope<0 || last.slope>0) return;
+                for (int k=0; k<32; ++k) {
+                    double m=std::midpoint(l,u);
+                    if (minimum ? at(m).slope<0 : at(m).slope>0) l=m;
+                    else u=m;
+                }
+                double s=std::midpoint(l,u);
+                consider(std::lerp(previous,t,s),at(s).value);
+            };
+            double mid=std::midpoint(lo,hi);
+            auto center=at(mid), stop=at(hi);
+            search(lo,mid,start,center);
+            consider(std::midpoint(a,b),center.value);
+            search(mid,hi,center,stop);
+            consider(b,stop.value);
+        }
+    }
     std::copy_n(x.begin(),circuit.nodes,samples.begin());
     samples[supply] = current;
     meter->sample(t,samples);
-    // Interpolate cumulative charge at cut boundaries. Adjacent windows
-    // telescope to exactly the same quadrature as the complete interval.
-    for (auto j : indices) {
-        const auto& q = circuit.queries[j];
-        if (!q.current || q.index!=supply || q.metric!=Metric::Integral) continue;
-        auto at = [&](double s) {
-            if (s<=previous || s>t) return 0.;
-            return std::lerp(before,charge,(s-previous)/(t-previous));
-        };
-        partial[j] += at(q.to)-at(q.from);
-    }
     previous=t;
     before=charge;
 }
@@ -40,8 +102,16 @@ void Observations::apply(Results& results) const {
     auto supplemental = meter->finish();
     for (auto j : indices) {
         const auto& q = circuit.queries[j];
-        if (q.current && q.metric==Metric::Integral)
-            supplemental[j].value=partial[j];
+        const auto& r = readings[j];
+        if (q.current && q.index==supply) {
+            if (q.metric==Metric::Integral || q.metric==Metric::Value)
+                supplemental[j].value=r.value;
+            else if (r.time>=0) {
+                supplemental[j].value=r.value;
+                supplemental[j].extremum_at=r.time;
+                supplemental[j].sampling[0]=r.bracket;
+            }
+        }
         results[j] = std::move(supplemental[j]);
     }
 }
@@ -252,7 +322,7 @@ bool Forest::solve(Results& result, Stats& stats) {
     result.reserve(c.queries.size());
     vector<std::pair<size_t,Edge>> edges;
     vector<size_t> samples;
-    Observations extra(c);
+    Observations extra(c,gates,rail,supply,stats);
     for (size_t j=0; j<c.queries.size(); ++j) {
         const Query& q = c.queries[j];
         Result r{unit(q)};
@@ -273,7 +343,7 @@ bool Forest::solve(Results& result, Stats& stats) {
     Vec a(c.nodes), b(c.nodes), d(c.nodes), e(c.nodes), x(c.nodes), next(c.nodes);
     double t = 0, charge = 0;
     double ia = eval(state, a);
-    if (extra) extra.sample(0,state,supply,ia,0);
+    if (extra) extra.sample(0,state,ia,0);
     while (t < c.opt.stop) {
         double end = c.opt.stop;
         for (auto s : sources) end = std::min(end, s->source.next(t));
@@ -347,12 +417,16 @@ bool Forest::solve(Results& result, Stats& stats) {
                 };
                 result[j].value = at(q.index) - at(q.negative);
             }
+            bool quiet = skip || (swing==0 && settled(next));
+            if (extra) {
+                if (skip) extra.sample(u,next,0,charge);
+                else extra.sample(u,next,quiet ? 0. : inext,charge,a,b);
+            }
+            skip = quiet;
             ia = inext;
             a.swap(b);
             state.swap(next);
             t = u;
-            if (!skip && swing == 0) skip = settled(state);
-            if (extra) extra.sample(t,state,supply,skip ? 0. : ia,charge);
         }
     }
     if (!std::isfinite(charge)) return false;

@@ -850,15 +850,6 @@ struct DualStep {
 struct Channel {
     feed_detail::Mos mos{};
     size_t width = 0;
-    struct Partial { double current, gm, gds; };
-    Partial eval(double gate, double drain) const {
-        double over = gate - mos.threshold;
-        if (over <= 0) return {};
-        double v = std::min(over,drain);
-        double base = mos.beta * v * (over-.5*v);
-        double scale = 1 + mos.lambda*drain;
-        return {base*scale, mos.beta*v*scale, mos.beta*(over-v)*scale + mos.lambda*base};
-    }
 };
 
 struct Gate {
@@ -926,8 +917,8 @@ class FeedReverse {
         // One scalar balance f = (Ip-In)/C. The current entering the
         // supply is -Ip. Track log derivatives for W, L and the total C.
         auto local = [&](int k, int s, double u, double y, double df, double dq) {
-            auto p = gate.p.eval(grid.rail-u,grid.rail-y);
-            auto n = gate.n.eval(u,y);
+            auto p = gate.p.mos.eval(grid.rail-u,grid.rail-y);
+            auto n = gate.n.mos.eval(u,y);
             double dp = df/gate.cap - dq, dn = -df/gate.cap;
             pp += dp*p.current;
             pn += dn*n.current;

@@ -229,7 +229,7 @@ bool Forest::replay(Results& result, Stats& stats, FeedTape* tape, Cache* cache,
     double ticks = grid.ramps + std::ceil((grid.stop-grid.ramp_end)/grid.h) + 1;
     if (tape || ticks > c.opt.maxsteps)
         std::fill(can_bound.begin(),can_bound.end(),0);
-    Observations extra(c);
+    Observations extra(c,gates,rail,supply,stats);
     result.reserve(c.queries.size());
     for (size_t j=0; j<c.queries.size(); ++j) {
         const auto& q=c.queries[j];
@@ -338,19 +338,22 @@ bool Forest::replay(Results& result, Stats& stats, FeedTape* tape, Cache* cache,
     if (extra) {
         // Evaluate added probes on the same knots without changing any
         // accepted state or the output rules of previously requested probes.
-        Vec x=state;
-        extra.sample(0,x,supply,0,0);
-        if (grid.start>0) extra.sample(grid.start,x,supply,0,0);
+        Vec x=state, left(c.nodes), right(c.nodes);
+        extra.sample(0,x,0,0);
+        if (grid.start>0) extra.sample(grid.start,x,0,0);
         double sum=0;
         for (int k=1; k<=stats.steps; ++k) {
             const double t=grid.time(k);
             const double h=t-grid.time(k-1);
             x[source]=plane->root.at(k).y[0];
+            left[source]=right[source]=plane->root.at(k-1).slope;
             double current=0;
             for (const auto& r : records) {
                 const auto& g=r.gate;
                 const auto& w=r.wave;
                 x[g.out]=w.at(k).y[0];
+                left[g.out]=w.at(k-1).slope;
+                right[g.out]=w.at(k).slope;
                 if (k<w.end() || t==grid.stop) {
                     current -= g.p.current(rail-x[g.in],rail-x[g.out]);
                     ++stats.device_evals;
@@ -367,9 +370,9 @@ bool Forest::replay(Results& result, Stats& stats, FeedTape* tape, Cache* cache,
                 for (const auto& r : records)
                     if (r.bounded) x[r.gate.out]=rail-r.wave.initial;
             }
-            extra.sample(t,x,supply,current,sum);
+            extra.sample(t,x,current,sum,left,right);
         }
-        if (grid.time(int(stats.steps))<grid.stop) extra.sample(grid.stop,x,supply,0,charge);
+        if (grid.time(int(stats.steps))<grid.stop) extra.sample(grid.stop,x,0,charge);
         extra.apply(result);
     }
     if (tape) {
