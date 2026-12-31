@@ -46,6 +46,34 @@ Rt rx 0 1k
             assert point["results"]["vi"]["value"] == .25, point
 
 
+def check_zero_root(ask):
+    # The inverse drive u(x) is strictly increasing and u(0)=0.
+    # Rewire the same equation as a voltage law or split the lead.
+    for load in ("Rs s x 1k\nB1 x 0 I={1u*(exp(v(x)/.026)-1)}",
+                 "Ra s n 500\nRb n x 500\nB1 x 0 I={1u*(exp(v(x)/.026)-1)}",
+                 "B1 x 0 V={v(s)-.001*(exp(v(x)/.026)-1)}\nRload x 0 1k"):
+        for axis in ("1 0 -.5", "-.1 0 .05", "0 1 .5"):
+            result = ask(f"""Vs s 0 0
+{load}
+.dc Vs {axis}
+.measure q v(x)
+""")
+            for point in result["sweep"]["points"]:
+                x = point["results"]["q"]["value"]
+                u = x + .001*math.expm1(x/.026)
+                assert math.isclose(u, point["value"], rel_tol=1e-10), point
+
+    # The zero root is also exact here, but a nodeset selects the
+    # nearby nonzero root. In the second circuit zero is singular.
+    for factor in ("1", "v(x)"):
+        result = ask(f"""B1 x 0 I={{1m*{factor}*v(x)*(v(x)-1e-18)}}
+.nodeset v(x)=1e-12
+.op
+.measure q v(x)
+""")
+        assert math.isclose(result["results"]["q"]["value"], 1e-18, rel_tol=1e-8), result
+
+
 def check_folds(ask):
     # x^3-x has turning points at ±1/sqrt(3), so either endpoint
     # beyond ±2/(3 sqrt(3)) has a unique root. At zero the history
@@ -301,6 +329,7 @@ def run(binary, reference=None):
 
     check_family(binary, ask, reference)
     check_folds(ask)
+    check_zero_root(ask)
     check_dynamic_sources(ask)
     check_stream_grid(binary)
 

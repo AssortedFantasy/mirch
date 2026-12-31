@@ -707,6 +707,52 @@ bool moving_output(const Device& d, const Vec& x, const Vec& dx, DCCheck* check 
     return true;
 }
 
+// A correction proportional to a vanishing output may never pass a
+// relative test. Probe the exact zero without introducing an absolute
+// acceptance floor, which could hide an inconsistent feedback branch.
+bool zero_output_trial(const Problem& p, const Device& d, Vec& x, const Vec& dx) {
+    Vec trial = x;
+    // Include intermediate nodes and source currents. A split lead
+    // or a voltage source under load can shrink with the output.
+    for (int i=0; i<p.n; ++i) {
+        double limit = i < p.c.nodes ? voltage_limit(0) : update_limit(p,i,0);
+        if (std::abs(x[i]) <= limit && std::abs(x[i]+dx[i]) < std::abs(x[i]))
+            trial[i] = 0;
+    }
+    int a = d.pin[0], b = d.pin[1];
+    if (get(trial,a) == get(x,a) && get(trial,b) == get(x,b)) return false;
+    // Opposite arms of a discontinuity can have identical slopes.
+    for (auto source : p.static_laws) {
+        auto law = source->physics->model->build.target<BehaviorLaw>();
+        if (!law || law->dynamic_condition) return false;
+    }
+    System probe;
+    try {
+        // A tiny nonzero root can coexist with a zero root, even a
+        // singular one. Stay on the same rounded Jacobian. Compare
+        // individual stamps before summation in either solver path.
+        stamp(p.c,x,0,probe);
+        auto before = std::move(probe.df);
+        auto residual = std::move(probe.f);
+        stamp(p.c,trial,0,probe);
+        // Do not erase an unrelated tiny signal. Every changed row
+        // and every affected balance must vanish at the trial.
+        for (int i=0; i<p.n; ++i)
+            if (probe.f[i] && (trial[i] != x[i] || probe.f[i] != residual[i])) return false;
+        if (!std::equal(before.begin(),before.end(),probe.df.begin(),probe.df.end(),
+                        [](Entry a, Entry b) {
+                            return a.row == b.row && a.col == b.col && a.value == b.value;
+                        })) return false;
+    } catch (const Error& e) {
+        if (e.code == "E_DEVICE") return false; // zero outside the law's domain
+        throw;
+    }
+    if (p.refined && !p.refined->v.empty())
+        for (int i=0; i<p.c.nodes; ++i) if (trial[i] != x[i]) p.refined->v[i] = 0;
+    x.swap(trial);
+    return true;
+}
+
 Residual worst(const Problem& p, const Vec& x, const System& s, Vec& scale) {
     scale.resize(p.n, 0);
     if (s.csc && s.csc->pattern) {
@@ -1128,7 +1174,7 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
     const bool check_updates = p.nonlinear || (dc && dc->refine_linear);
     Vec scale, dx, previous, rest, model_scale;
     Vec before_polish;
-    int balanced = 0, stalled = 0, corrections = 0;
+    int balanced = 0, stalled = 0, corrections = 0, shrinking = 0;
     bool allow_hold = true, held = false, tried_coupled = false;
 #ifdef MIRCH_OSDI
     StackCheck stack;
@@ -1291,6 +1337,13 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
             unresolved = d;
             small = false;
             break;
+        }
+        // Give ordinary Newton steps a chance to settle first. After
+        // the trial, check all equations and the undamped update again.
+        if (unresolved && original_balanced && ++shrinking == 4 &&
+            iteration+1 < max_iterations && zero_output_trial(p,*unresolved,x,dx)) {
+            previous.clear();
+            continue;
         }
         // An algebraic feedback control can still move by hundreds of
         // femtovolts at a valid DC solution. Both transient stages then

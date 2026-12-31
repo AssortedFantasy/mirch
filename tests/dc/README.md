@@ -87,6 +87,25 @@ than a 5 mV grid. Check both sweep directions and refine the grid near
 the transition. To claim a switching threshold for a given input slew,
 drive that ramp in a transient.
 
+### Returning to zero in a behavioral sweep
+
+In [sweep.py](sweep.py), a 1 kΩ lead drives the behavioral current
+`1u*(exp(v(x)/.026)-1)`. The drive voltage rises strictly with x and
+equals zero only at x = 0 V. At `d643c49` the reverse sweep from
+1 V failed at zero. The exponential rounded to one while its slope
+remained nonzero, so every Newton step removed a constant fraction
+of the remaining voltage and the relative update never settled.
+
+After repeated small corrections, Mirch can try zero for shrinking
+sub-picovolt nodes and sub-100 fA branch currents. This trial skips
+conditional laws. It checks that the individual Jacobian entries
+are unchanged and that all affected equations vanish. The full solve must still pass the usual
+residual and update tests. Both sweep directions now give exactly
+0 V. An earlier trial without the Jacobian check switched a 1 aV
+quadratic to its other root at zero. The test keeps that nodeset
+and a cubic with a singular zero root. These checks cannot prove
+branch uniqueness for arbitrary behavioral laws.
+
 ## Two-source characteristic curves
 
 In a DC sweep, `ddt` contributes zero and `idt` retains its initial
