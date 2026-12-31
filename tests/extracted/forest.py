@@ -446,3 +446,31 @@ Cm y z 50f
     check(result, "inside", "s", 8e-10, 1e-22)
     assert result["touch"]["status"] == "uncertain_settling", row
     assert result["final"]["status"] == "not_settled", row
+
+    # Ten 1 kΩ arms meet at a single 1 pF hub. The uncharged taps
+    # make the storage matrix rank one. Distinct overlapping launches
+    # plus a pulse of current give eleven independent drive patterns.
+    star = ["Ch h 0 1p", "Iload 0 h pulse(0 2m 9p 4p 4p 1n 3n)"]
+    for i in range(10):
+        star.append(f"Vs{i} s{i} 0 pulse(0 {1 if i%3 else -1} {i+1}p 6p 6p 1n 3n)")
+        prev = f"s{i}"
+        for j in range(8):
+            node = "h" if j == 7 else f"e{i}_{j}"
+            star.append(f"Rs{i}_{j} {prev} {node} 125")
+            prev = node
+    star.append(".tran to=200p")
+    samples = (2, 9, 11, 25, 55, 170)
+    for t in samples:
+        for tag, pins in (("rail", "h"), ("diff", "h,s0"), ("neg", "s0,h"), ("same", "h,h")):
+            star.append(f".measure {tag}{t} v({pins}) at={t}p")
+    row = solve("\n".join(star)+"\n")
+    assert row["stats"]["method"] == "rc-mesh-krylov" and "reciprocity" in row["stats"]["dispatch"]
+
+    for t in samples:
+        def charged(start, width):
+            length = max(0, min(width, t-start))
+            return (length+100*math.expm1(-length/100)*math.exp(-(t-start-length)/100))/width
+        hub = .2*charged(9, 4)+sum((1 if i%3 else -1)*charged(i+1, 6) for i in range(10))/10
+        rail = -min(1, (t-1)/6)
+        for tag, target in (("rail", hub), ("diff", hub-rail), ("neg", rail-hub), ("same", 0.)):
+            check(row["results"], f"{tag}{t}", "V", target, 1e-11)

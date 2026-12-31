@@ -512,3 +512,55 @@ normalized admittance error. For unit voltage and test vectors `x` and
 Divide each block's target by the highest candidate count at its pins.
 [The test](../../tests/spef/compact.py) folds three ladders sharing one
 driver, checks their summed current and exercises a failed projection.
+
+## Stagger the neighbors
+
+```sh
+OPENBLAS_NUM_THREADS=1 python3 bench/spef/stagger.py 48 64 --save out/skew48
+OPENBLAS_NUM_THREADS=1 python3 bench/spef/stagger.py 96 64 --mesh --current --seed 701
+```
+
+Hold the middle driver at zero. Other lanes rise or fall with overlapping
+launch times and different slew rates. The grounded capacitance on each
+lane is 60 fF. Each adjacent pair shares 90 fF. Resistance varies by lane
+from 900 to 1,251 Ω. In the first run, a quiet receiver sees a **393 mV**
+positive glitch. The [generator](stagger.py) includes both copies of each
+mutual capacitor and reads back the SPEF before simulating.
+
+For an independent prediction, use NumPy to diagonalize two small
+matrices. Scale each lane voltage by the inverse square root of its
+section resistance. Then the conductance is a common longitudinal
+Laplacian and capacitance acts across the bus. Each pair of eigenvalues
+gives one scalar decay. Convolve its exponential with every input ramp
+and transform back to the quiet receiver. Compare eleven voltage samples.
+The peak search itself is outside this check. `--mesh` adds longitudinal
+bypass resistors. `--current` excites the far ends with current sources.
+
+With the reciprocal solve added to `526740d`, two Linux machines (ARM64
+and x86-64) each ran 444 cases. Vary the seed, lane and section counts
+from 7 × 9 to 170 × 128 and both flags independently. All 888 runs used
+the projection. The largest sample discrepancy was 1.4 pV. The two
+schedule sets included fixed launch timings and separate random draws.
+
+### Project from the receiver
+
+In normalized coordinates the symmetric equation is `M y' + y = f`.
+A voltage probe reads `gᵀ y` plus a prescribed term. Every response
+operator `r(M)` is symmetric, so `gᵀ r(M) f = fᵀ r(M) g`. One projection
+of `g` serves every independent launch. The time integration fallback
+is unchanged. This is useful on irregular wiring where a separable
+uniform-grid solver cannot apply.
+
+For the error check take one spatial direction `z` of the residual on
+a unit ramp. In the eigenbasis of the original matrix each scalar
+filter has unit integral, including algebraic feedthrough. The L1 norm
+of its step error is at most the variation of its ramp residual,
+including the initial jump. Pair each channel with its largest launch
+slope over time. By Cauchy–Schwarz the output error is at most
+`||z|| TV(b) sqrt(sum_j ||f'_j||²)`, where `b` is the scalar residual
+and `j` ranges over distinct drive directions at their largest slope.
+The sum of squared coordinate maxima is bounded by this sum in any
+orthogonal basis. Sum the bounds for the different residual axes.
+[Combining the signed expansion](../../src/extraction/rc_bound.hpp)
+before taking absolute values across poles avoids counting each
+overlapping launch as a separate worst case.

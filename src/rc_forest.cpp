@@ -205,7 +205,7 @@ struct Modes : rc::Metric {
     const vector<Resistance>& tree;
     vector<int> rail, sources;
     Row tau, path, defect;
-    Matrix q, volts;
+    Matrix q, modes; // B u, or the normalized vectors u for reciprocal solves
 
     Modes(const Region& r, const vector<Resistance>& t)
         : Metric(r.caps,int(r.nodes.size())),group(r),tree(t),rail(n),path(n) {}
@@ -244,7 +244,7 @@ struct Modes : rc::Metric {
         if (!n || n>direct_limit) return true;
         Real trace=0;
         q.assign(n,Row(n));
-        volts.resize(n);
+        modes.resize(n);
         tau.resize(n);
         defect.resize(n);
         Matrix m(n);
@@ -260,8 +260,8 @@ struct Modes : rc::Metric {
         // defect exactly as if it had been any other approximate mode.
         for (int i=0; i<n; ++i) {
             tau[i]=std::max(Real(0),m[i][i]);
-            volts[i]=voltage(q[i]);
-            Row r=mass(volts[i]);
+            modes[i]=voltage(q[i]);
+            Row r=mass(modes[i]);
             for (int j=0; j<n; ++j) r[j]-=tau[i]*q[i][j];
             defect[i]=norm(r)+eps*(8*n+4*group.caps.size())*trace;
         }
@@ -290,12 +290,13 @@ struct Modes : rc::Metric {
     // This includes all missing directions, inexact shifted solves,
     // approximate eigenvectors and modes clamped to zero. A finite
     // ramp costs at most twice the bound divided by the ramp width.
-    bool project(const Input& input,Row& amplitude,rc::Bound& error) {
+    bool project(const Input& input,Row& amplitude,rc::Bound& error,bool reciprocal=false) {
         rc::Projection proposal;
-        if (!proposal.build(*this,input.seed())) return false;
+        const int limit=reciprocal ? rc::receiver_order : rc::max_order;
+        if (!proposal.build(*this,input.seed(),limit)) return false;
         tau=std::move(proposal.tau);
         const int m=int(tau.size());
-        volts.resize(m);
+        modes.resize(m);
         amplitude.resize(m);
         Matrix residual(m);
         Row missing=input.drive;
@@ -317,9 +318,14 @@ struct Modes : rc::Metric {
         for (int k=0; k<m; ++k) {
             Row u=proposal.lift(k);
             amplitude[k]=input.amplitude(u,tau[k]);
-            volts[k]=voltage(u);
             auto& r=residual[k];
-            r=mass(volts[k]);
+            if (reciprocal) {
+                r=mass(voltage(u));
+                modes[k]=u;
+            } else {
+                modes[k]=voltage(u);
+                r=mass(modes[k]);
+            }
             for (int i=0; i<n; ++i) {
                 missing[i]-=amplitude[k]*u[i];
                 r[i]-=tau[k]*u[i];
@@ -482,16 +488,57 @@ struct Modes : rc::Metric {
             auto& w=block.weights.emplace_back(tau.size()+1);
             w.back()=difference(pins,step,change);
             for (size_t k=0; k<tau.size(); ++k)
-                w[k]=-amplitude[k]*difference(pins,volts[k],[](int){return Real(0);});
+                w[k]=-amplitude[k]*difference(pins,modes[k],[](int){return Real(0);});
         }
         return true;
     }
 
-    bool run(const Circuit& c,Timeline& timeline,int& order) {
+    // With many unrelated launches, transpose the question. A voltage
+    // difference is g^T y for g=B^T(e_a-e_b), plus any prescribed rail.
+    // Every function of M is symmetric, so g^T r(M) f = f^T r(M) g.
+    // Project once at the probe and pair that response with each drive.
+    // The same full-equation residual applies, now multiplied by ||f||.
+    using Patterns = std::map<Row,int>;
+    bool reciprocal(Pins pins,const Patterns& patterns,Block& block,Row& gains) {
+        gains.resize(patterns.size());
+        if (pins.first==pins.second) {
+            block.weights.assign(patterns.size(),Row(1));
+            return true;
+        }
+        Input input{Row(n),{},{}};
+        if (int i=tree[pins.first].local; i>=0) input.drive[i]+=1;
+        if (int i=tree[pins.second].local; i>=0) input.drive[i]-=1;
+        transpose(input.drive);
+        Row amplitude;
+        if (!project(input,amplitude,block.error,true)) return false;
+        block.poles=tau;
+        block.weights.resize(patterns.size());
+        for (const auto& [direction,id]:patterns) {
+            auto change=[&](int s) -> Real {
+                if (!tree[s].drive) return 0;
+                auto pos=std::lower_bound(sources.begin(),sources.end(),s);
+                return direction[pos-sources.begin()];
+            };
+            Row step(n), drive(n);
+            bias(change,[&](size_t j,const Device&){return direction[sources.size()+j];},
+                 step,drive);
+            auto& w=block.weights[id];
+            w.resize(tau.size()+1);
+            w.back()=difference(pins,step,change);
+            gains[id]=norm(drive);
+            for (int i=0; i<n; ++i) if (drive[i])
+                for (size_t k=0; k<tau.size(); ++k)
+                    w[k]+=modes[k][i]*drive[i];
+            for (size_t k=0; k<tau.size(); ++k) w[k]*=-amplitude[k];
+        }
+        return true;
+    }
+
+    bool run(const Circuit& c,Timeline& timeline,int& order,bool& reversed) {
         if (!decompose()) return false;
         vector<Segment> segments;
         vector<Block> blocks;
-        std::map<Row,int> patterns;
+        Patterns patterns;
         auto horizon=[&](const vector<size_t>& indices) {
             double end=0;
             for (size_t j:indices) {
@@ -530,13 +577,12 @@ struct Modes : rc::Metric {
             if (!std::isfinite(pattern.scale)) return false;
             int id=-1;
             if (pattern.scale) {
-                auto [it,fresh]=patterns.try_emplace(pattern.direction(),int(blocks.size()));
+                auto [it,fresh]=patterns.try_emplace(pattern.direction(),int(patterns.size()));
                 id=it->second;
                 if (fresh) {
-                    size_t cost=std::min(n,rc::max_order)*group.probes.size()*patterns.size();
-                    if (cost>4000000 || (n>direct_limit && patterns.size()>4)) return false;
-                    if (!response(it->first,blocks.emplace_back())) return false;
-                    if (n>direct_limit) order=std::max(order,int(tau.size()));
+                    int cap=patterns.size()>4 ? rc::receiver_order : rc::max_order;
+                    size_t cost=std::min(n,cap)*group.probes.size()*patterns.size();
+                    if (cost>4000000 || patterns.size()*it->first.size()>8000000) return false;
                 }
             }
             segments.push_back({start,end,id,pattern.scale});
@@ -545,10 +591,42 @@ struct Modes : rc::Metric {
 
         if ((mesh || !group.loads.empty()) && group.probes.size()*(1+segments.size())>4000000)
             return false;
+        const bool dual=n>direct_limit && patterns.size()>4;
+        Row gains;
+        Real spread=0;
+        if (dual) {
+            // Moving capacitor plates inject a derivative as well as a
+            // ramp. The ordinary dual norm alone cannot bound that term.
+            if (group.probes.size()>4 || !group.plates.empty()) return false;
+            for (const auto& [pins,_]:group.probes) {
+                if (!reciprocal(pins,patterns,blocks.emplace_back(),gains)) return false;
+                order=std::max(order,int(blocks.back().poles.size()));
+            }
+            // In an orthogonal eigenbasis of M each channel filters
+            // the reciprocal residual by a kernel of unit L1 norm.
+            // Its step error therefore has L1 <= the variation of the
+            // unbounded ramp residual in that channel. Pair with the
+            // channel's maximum drive slope and sum by Cauchy-Schwarz.
+            // Each coordinate maximum squared is at most the sum of
+            // squares over distinct directions. Orthogonality then
+            // gives this basis-independent bound, even for a singular M.
+            Row rates(gains.size());
+            for (auto [start,end,id,scale]:segments) if (id>=0)
+                rates[id]=std::max(rates[id],std::abs(scale)*gains[id]);
+            spread=norm(rates);
+            reversed=true;
+        } else {
+            blocks.resize(patterns.size());
+            for (const auto& [direction,id]:patterns) {
+                if (!response(direction,blocks[id])) return false;
+                if (n>direct_limit) order=std::max(order,int(tau.size()));
+            }
+        }
         size_t p=0;
         for (const auto& [pins,indices] : group.probes) {
             int a=tree[pins.first].local, b=tree[pins.second].local;
             Real gain=(a<0 ? 0 : std::sqrt(path[a]))+(b<0 ? 0 : std::sqrt(path[b]));
+            Real remaining=dual ? blocks[p].error.variation*spread : infinity;
             Spectrum state;
             state.constant=dc(pins,p,0);
             const double last=horizon(indices);
@@ -558,11 +636,11 @@ struct Modes : rc::Metric {
                 ++p;
                 continue;
             }
-            vector<Spectrum> changes(blocks.size());
-            for (size_t j=0; j<blocks.size(); ++j) {
-                const auto& z=blocks[j];
+            vector<Spectrum> changes(patterns.size());
+            for (size_t j=0; j<patterns.size(); ++j) {
+                const auto& z=blocks[dual ? p : j];
                 auto& change=changes[j];
-                const auto& w=z.weights[p];
+                const auto& w=z.weights[dual ? j : p];
                 change.constant=w.back();
                 Real initial=w.back();
                 for (size_t k=0; k<z.poles.size(); ++k) if (z.poles[k]>0) {
@@ -579,8 +657,8 @@ struct Modes : rc::Metric {
                 // the decaying terms depend on the route taken to it.
                 if (id<0) state.constant=dc(pins,p,start);
                 if (id>=0) {
-                    const auto& err=blocks[id].error;
-                    Real factor=gain*std::abs(scale);
+                    const auto& err=blocks[dual ? p : id].error;
+                    Real factor=(dual ? gains[id] : gain)*std::abs(scale);
                     // Apply a tighter estimate only if every remaining
                     // observation starts after this entire ramp. Earlier
                     // observations are already complete at this point.
@@ -592,7 +670,11 @@ struct Modes : rc::Metric {
                         } else if (q.to>=start) first=std::min(first,q.from);
                     }
                     Real bound=err.after(width,Real(first)-end);
-                    state.charge(factor*bound,factor*err.slope);
+                    // Take the smaller of the cumulative segment
+                    // estimates and the bound for the whole schedule.
+                    Real increment=std::min(factor*bound,remaining);
+                    state.charge(increment,factor*err.slope);
+                    remaining-=increment;
                 }
                 if (!state.within(c.opt.atol)) return false;
                 for (size_t j:indices)
@@ -610,8 +692,9 @@ bool forest(const Circuit& c, Results& results, Stats& stats, bool requested) {
     if (!top.bind(c,requested)) return false;
     Timeline timeline(c);
     int order=0;
+    bool reversed=false;
     for (auto& group : top.regions)
-        if (!Modes(group,top.tree).run(c,timeline,order)) return false;
+        if (!Modes(group,top.tree).run(c,timeline,order,reversed)) return false;
     if (!timeline.finish(results)) return false;
     stats.method=top.meshed ? (order ? "rc-mesh-krylov" : "rc-mesh") :
                               (order ? "rc-krylov" : "rc-forest");
@@ -619,7 +702,8 @@ bool forest(const Circuit& c, Results& results, Stats& stats, bool requested) {
     stats.dispatch=string(top.meshed ? "Passive RC meshes" : "Passive RC trees")+
                    " behind ideal drives. Retained "+
                    std::to_string(top.active)+" of "+std::to_string(top.free)+" free nodes.";
-    if (order) stats.dispatch+=" Checked up to "+std::to_string(order)+" projected modes per input.";
+    if (order) stats.dispatch+=" Checked up to "+std::to_string(order)+
+        (reversed ? " projected modes using reciprocity at receiver probes." : " projected modes per input.");
     return true;
 }
 } // namespace mirch::extraction

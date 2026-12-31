@@ -121,11 +121,12 @@ public:
 // a polynomial step for the slow poles. The choice affects cost and
 // acceptance, never the error budget. No dense n-by-n matrix is formed.
 constexpr int max_order=126;
+constexpr int receiver_order=150;
 struct Projection {
     vector<Vec> basis, transform;
     Row tau;
 
-    bool build(const Metric& t,const Row& drive) {
+    bool build(const Metric& t,const Row& drive,int limit=max_order) {
         const int n=t.n;
         auto insert=[&](Vec v) {
             double initial=dot(v,v);
@@ -155,7 +156,7 @@ struct Projection {
             for (double& a:x) a/=slow;
         }
         constexpr double scales[]={1,.1,.01,.001,.0001,.00001,.000001};
-        for (int k=1; k<std::min(max_order,n); ++k) {
+        for (int k=1; k<std::min(limit,n); ++k) {
             const Vec& q=basis.back();
             if (k%11 && insert(shift.solve(q,(slow/12)*scales[(k-1)%7]))) continue;
             t.voltage(q,x);
