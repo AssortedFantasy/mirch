@@ -1,16 +1,17 @@
 """Turn a designer's requested differences into a Mirch comparison plan."""
 
-import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 
+from tools.cli_errors import Once, Parser, validate_threads
 from mirch._worker import arguments
 
 
 def options(binary):
-    parser = argparse.ArgumentParser(
-        prog="mirch compare",
+    parser = Parser(
+        prog="mirch compare", error_fields={"winner": None},
         description="Compare transient measurements. A margin is the smallest useful improvement.",
         epilog="Example: compare chain.cir --vary C6.c 10f 20f --minimize t50 1ps "
                "--energy charge Vdd 1fJ. See bench/decision/README.md for JSON plans.",
@@ -19,7 +20,7 @@ def options(binary):
     dialect = parser.add_mutually_exclusive_group()
     dialect.add_argument("--mi", action="store_true", help="use checked units even without a .mi extension")
     dialect.add_argument("--legacy", action="store_true", help="skip a SPICE title and use historical scales")
-    parser.add_argument("--experiment", help="select a named .mi experiment")
+    parser.add_argument("--experiment", action=Once, help="select a named .mi experiment")
     parser.add_argument("--ask", action="append", default=[], metavar="MEASUREMENT",
                         help="add a measurement to every design using the deck's syntax")
     edits = parser.add_argument_group("alternatives")
@@ -44,6 +45,8 @@ def options(binary):
     parser.add_argument("--all", action="store_true", help="run every design through every refinement level")
     advanced = parser.add_argument_group("engine controls")
     advanced.add_argument("--mirch", type=Path, default=binary)
+    advanced.add_argument("--threads", metavar="N", action=Once,
+                          help="limit compact-model threads in inspection and simulation")
     advanced.add_argument("--osdi", metavar="FILE", action="append", default=[],
                           help="load one trusted compact model library during inspection and simulation")
     advanced.add_argument("--timeout", type=float, default=120, help="seconds per batch")
@@ -54,6 +57,7 @@ def options(binary):
     for option in ("feed", "generic", "fold", "logic", "memory", "extract"):
         mode.add_argument("--" + option, action="store_const", const="--" + option, dest="mode")
     args = parser.parse_args()
+    validate_threads(parser, args.threads)
     args.direct = any((args.vary, args.a, args.b, args.earlier,
                        args.minimize, args.maximize, args.energy, args.model, args.at_most, args.at_least))
     args.typed = args.mi or args.input.endswith(".mi")
@@ -103,8 +107,10 @@ def alternatives(args):
 
 
 def invoke(args, *tokens):
+    # The quantity parser checks MIRCH_THREADS but takes no --threads.
+    env = dict(os.environ, MIRCH_THREADS=args.threads) if args.threads else None
     result = subprocess.run([args.mirch.absolute(), *tokens], timeout=args.timeout,
-                            text=True, capture_output=True)
+                            text=True, capture_output=True, env=env)
     if result.returncode:
         raise ValueError(result.stderr.strip() or f"Mirch exited {result.returncode}")
     return result.stdout

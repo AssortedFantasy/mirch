@@ -1,10 +1,10 @@
 """Inspect ngspice input without executing commands or running a simulator."""
-import argparse
 from dataclasses import asdict
 import json
 from pathlib import Path
 import sys
 
+from ..cli_errors import Parser
 from . import _plan
 from .files import DirectoryIncludes
 from .source import Includes
@@ -48,7 +48,7 @@ def describe(project, follow_includes):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("deck", help="ngspice file with title on line 1, or - for standard input")
     parser.add_argument("--library", action="store_true", default=None,
                         help="read definitions starting on line 1, without an analysis or title")
@@ -80,7 +80,7 @@ def main():
                   else Includes(includes))
         project = _plan(text, True if args.emit == "LIB" else args.library, inputs, args.strip_control)
     except (OSError, UnicodeError) as exc:
-        parser.error(ascii(str(exc))[1:-1])
+        parser.error(ascii(str(exc))[1:-1], code="E_IO")
     if args.json:
         print(json.dumps(asdict(project), ensure_ascii=True))
     elif args.emit is not None:

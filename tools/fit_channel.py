@@ -10,13 +10,14 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "python"))
+sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
+from tools.cli_errors import Parser, invalid
 from mirch.channel import fit_touchstone
 from mirch.line_fit import fit_uniform_line
 
 
 def arguments():
-    cli = argparse.ArgumentParser(
+    cli = Parser(
         prog="mirch channel", description=__doc__, allow_abbrev=False,
         epilog="""Example
   mirch channel board.s2p --ohms 50 50 --order 3 --max-error .002 -o board.inc
@@ -109,6 +110,8 @@ def main():
         else:
             sys.stdout.write(deck)
     except (OSError, ValueError, ArithmeticError, subprocess.TimeoutExpired) as err:
+        if args.json:
+            invalid("E_CHANNEL", err)
         print(f"channel: {err}", file=sys.stderr)
         return 2
     return 0

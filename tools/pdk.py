@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from bench.academic import convert
 from tools import models
+from tools.cli_errors import Parser, invalid, requested_json
 
 
 @dataclass(frozen=True)
@@ -272,7 +273,7 @@ def verify(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="mirch pdk", description=__doc__, allow_abbrev=False)
+    parser = Parser(prog="mirch pdk", description=__doc__, allow_abbrev=False)
     parser.add_argument("--mirch", type=Path, default=ROOT/"out/mirch", help=argparse.SUPPRESS)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--bsim4-solver", help=argparse.SUPPRESS)
@@ -306,6 +307,7 @@ def main():
     mode.add_argument("--verify", action="store_true", help="regenerate both views offline and compare")
     gf = commands.add_parser("gf180", help="resolve GF180 passive and MOS X calls to a native deck on stdout",
                              allow_abbrev=False)
+    gf.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     gf.add_argument("input", type=Path, help="native deck with a literal .temp and GF180 X calls")
     from bench.gf180 import passives
     gf.add_argument("--mos", choices=passives.gf180.CORNERS, default="typical")
@@ -400,4 +402,6 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError, ImportError, subprocess.SubprocessError) as error:
+        if requested_json():
+            invalid("E_PDK", error)
         sys.exit(f"E_PDK {error}")

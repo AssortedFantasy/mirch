@@ -14,11 +14,18 @@ from bench.pdk import skyhd
 exe = Path(sys.argv[1]).resolve()
 
 
-def pdk(*args, error=None):
+def pdk(*args, error=None, code=None):
     proc = subprocess.run([exe, 'pdk', *args], cwd=root, text=True,
                           stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
     if error:
-        assert proc.returncode and error in proc.stderr and not proc.stdout, proc
+        assert proc.returncode and error in proc.stderr, proc
+        if "--json" in args:
+            row = json.loads(proc.stdout)
+            assert row["status"] == "invalid" and row["solve"] == "not_run", row
+            assert row["error"]["code"] == (code or "E_PDK") and row["error"]["message"] in proc.stderr
+            assert proc.returncode == (2 if code == "E_OPTION" else 1)
+        else:
+            assert not proc.stdout, proc
     else:
         assert not proc.returncode and not proc.stderr, proc
     return proc.stdout
@@ -47,6 +54,9 @@ with tempfile.TemporaryDirectory(prefix="pdk µ ") as tmp:
     pdk("init", "gf180", root, error="already exists")
     (root/"process.json").write_text('{"kit":"../bad"}')
     pdk("verify", root, error="E_PDK")
+    for args in (["--json", "gf180", "board.sp"], ["gf180", "board.sp", "--json"]):
+        pdk(*args, error="does not support --json", code="E_OPTION")
+    pdk("verify", "--json", error="directory", code="E_OPTION")
     (root/"design.ngspice").write_text("edited")
     pdk("init", "gf180", "example", "--cache", root, error="wrong SHA256")
     # Abbreviations of the only network-enabled flag are forbidden.

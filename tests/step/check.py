@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -285,6 +286,33 @@ def corners(deck):
         check(row, "y", load / (row["step"]["r"] + load))
 
 
+def startup(deck):
+    bad_env = dict(os.environ, MIRCH_THREADS="0")
+    for flags, env in ((["--threads", "1", "--threads", "2"], None),
+                       (["--seed", "-1"], None), (["--seed", "1", "--seed", "2"], None),
+                       (["--threads", "0"], None),
+                       (["--threads", "4294967296"], None), ([], bad_env)):
+        proc = subprocess.run([EXE, "step", *flags, DIVIDER, "--json"], env=env, text=True,
+                              capture_output=True, timeout=15)
+        assert proc.returncode == 2
+        row = json.loads(proc.stdout)
+        assert row["case"] == "default" and row["status"] == "invalid" and row["solve"] == "not_run"
+        assert row["error"]["code"] == "E_OPTION" and row["error"]["message"] in proc.stderr
+        assert "step" not in row
+    explicit = subprocess.check_output([EXE, "--threads", "1", "step", DIVIDER, "--json"],
+                                       env=bad_env, text=True, timeout=15)
+    assert len(explicit.splitlines()) == 6
+    assert not invoke("step", "--threads", "0", DIVIDER, code=2).stdout
+    row, = rows("step", "--record", "--seed", "-1", DIVIDER, code=2)
+    assert row["error"]["code"] == "E_OPTION"
+    missing = deck.with_name("missing.osdi")
+    row, = rows("step", "--osdi", missing, DIVIDER, "--json", code=2)
+    assert row["case"] == "default" and row["solve"] == "not_run" and row["status"] == "invalid"
+    assert row["error"]["code"] in ("E_OSDI", "E_OPTION") and "step" not in row
+    text = invoke("step", "--osdi", missing, DIVIDER, code=2)
+    assert not text.stdout and row["error"]["message"] in text.stderr
+
+
 def malformed(deck):
     deck.with_name("bad.inc").write_text(".step param r list 1k\n")
     lines = [
@@ -339,4 +367,5 @@ with tempfile.TemporaryDirectory() as root:
     recovery(deck)
     frozen(deck)
     corners(deck)
+    startup(deck)
     malformed(deck)

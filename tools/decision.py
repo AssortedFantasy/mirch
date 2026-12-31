@@ -17,7 +17,7 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "python"))
+sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 from mirch._worker import Worker, WorkerError, arguments, decode
 
 
@@ -540,7 +540,8 @@ def refine(plan, root, command, exhaustive, automatic, inputs, read):
 
 
 def main():
-    import decision_cli as cli
+    from tools import decision_cli as cli
+    from tools.cli_errors import invalid
     args = cli.options(ROOT / "out/mirch")
     try:
         require(number(args.timeout) > 0, "timeout must be positive")
@@ -548,6 +549,8 @@ def main():
         require(not args.osdi or len(args.osdi) == 1 and args.osdi[0], "supply one --osdi FILE")
         inputs = Inputs()
         base = [args.mirch.absolute(), *args.binding]
+        if args.threads:
+            base.extend(["--threads", args.threads])
         if args.reuse:
             base.append("--reuse")
         if args.direct:
@@ -590,7 +593,7 @@ def main():
         return {"preferred": 0, "inconclusive": 1, "infeasible": 1, "unavailable": 2}[result["status"]]
     except (ValueError, OSError, KeyError, OverflowError, subprocess.TimeoutExpired) as exc:
         if args.json:
-            print(json.dumps(dict(status="invalid", winner=None, error=str(exc))))
+            invalid("E_COMPARE", exc, winner=None)
         print(f"compare: {exc}", file=sys.stderr)
         return 2
 

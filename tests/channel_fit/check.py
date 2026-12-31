@@ -302,7 +302,10 @@ def mixed_modes(path):
     assert report["pins"] == ["p1", "n1", "p2", "n2"] and report["dc_source"] == "measured"
     original = path.read_bytes()
     refused = subprocess.run([*args, "-o", path.name], cwd=path.parent, text=True, capture_output=True)
-    assert refused.returncode == 2 and not refused.stdout and path.read_bytes() == original
+    assert refused.returncode == 2 and path.read_bytes() == original
+    row = json.loads(refused.stdout)
+    assert row["status"] == "invalid" and row["solve"] == "not_run" and "subckt" not in row
+    assert row["error"]["code"] == "E_CHANNEL" and row["error"]["message"] in refused.stderr
     worst = 0.
     for f, matrix in ports(deck + "Xc n1 0 n2 0 link\n", fit.ohms,
                            "--linear", "10Meg", "11.9G", "37"):

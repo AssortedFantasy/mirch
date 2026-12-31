@@ -221,7 +221,7 @@ def test_direct(exe, root):
         assert proc.returncode == code, (proc.stdout, proc.stderr)
         return json.loads(proc.stdout)
 
-    assert "--vary" in run(code=2)["error"]
+    assert "--vary" in run(code=2)["error"]["message"]
     edits = ("--vary", "C1.c", "1p", "2p")
     goals = ("--minimize", "when", "0.2fs", "--energy", "q", "V1", "1aJ")
     preferred = run(*edits, *goals)
@@ -249,9 +249,9 @@ def test_direct(exe, root):
     last = run(*constrained, "--at-most", "when", "900ps", "--model", "when", "300ps", code=1)
     assert last["remaining"] == ["C1.c=1p"] and last["winner"] is None
     invalid = run("--b", "absent.dc=-2", *goals, code=2)
-    assert "B inspection E_" in invalid["error"], invalid
+    assert "B inspection E_" in invalid["error"]["message"], invalid
     split = run("--b", "V1.dc=-2\nextra x.cir", *goals, code=2)
-    assert "single line" in split["error"], split
+    assert "single line" in split["error"]["message"], split
     pair = run("--b", "V1.dc=-2", *goals, code=1)
     assert pair["comparisons"]["B"]["relation"] == "tradeoff"
     assert pair["goals"]["V1.energy"]["factor"] == {"A": 1, "B": 2}
@@ -275,6 +275,7 @@ args = sys.argv[1:]
 if "--quantity" not in args:
     with open({str(root / "invocations")!r}, "a") as log:
         print("inspect" if "--inspect" in args else "solve", file=log)
+    assert args[args.index("--threads") + 1] == "1"
     i = args.index("--osdi")
     assert args[i+1] == "trusted library.osdi"
     del args[i:i+2]
@@ -283,12 +284,13 @@ os.execv({str(exe)!r}, [{str(exe)!r}, *args])
     wrapper.chmod(0o755)
     cmd = [sys.executable, ROOT / "tools/decision.py", "--mirch", wrapper, root / "load.cir",
            "--vary", "C1.c", "1p", "2p", "--minimize", "when", "1ps", "--json",
-           "--osdi", "trusted library.osdi"]
-    row = json.loads(subprocess.check_output(cmd, text=True, timeout=15))
+           "--osdi", "trusted library.osdi", "--threads", "1"]
+    row = json.loads(subprocess.check_output(cmd, text=True, timeout=15,
+                                            env=dict(os.environ, MIRCH_THREADS="bad")))
     assert row["winner"] == "C1.c=1p" and row["osdi"] == "trusted library.osdi"
     assert (root / "invocations").read_text().splitlines() == ["inspect", "solve"]
     duplicate = subprocess.run([*cmd, "--osdi", "other"], text=True, capture_output=True, timeout=15)
-    assert duplicate.returncode == 2 and "one --osdi" in json.loads(duplicate.stdout)["error"]
+    assert duplicate.returncode == 2 and "one --osdi" in json.loads(duplicate.stdout)["error"]["message"]
 
 
 def test_rounds():
@@ -362,7 +364,7 @@ def test_input_versions(exe, root, levels):
                 assert e.code == 2, output.getvalue()
         row = json.loads(output.getvalue())
         assert row["status"] == "invalid" and row["winner"] is None, row
-        assert str(path) in row["error"] and "changed" in row["error"], row
+        assert str(path) in row["error"]["message"] and "changed" in row["error"]["message"], row
 
     deck = root / "revision.mi"
     old = Path(__file__).with_name("revisions.mi").read_bytes()
@@ -434,7 +436,7 @@ def test_typed(exe):
 
     missing = run(code=2)
     assert missing["status"] == "invalid" and missing["winner"] is None
-    assert all(flag in missing["error"] for flag in ("--vary", "--b", "--earlier"))
+    assert all(flag in missing["error"]["message"] for flag in ("--vary", "--b", "--earlier"))
     result = run(*edits, "--ask", "HALF = at(step.v(out), 2us)",
                  "--ask", "end = crossings(step.v(out), rising=750mV).first",
                  "--ask", "duration = elapsed(half, end)", "--ask", "joules = delivered(drive, charge_in)",
@@ -564,14 +566,25 @@ def test_nested_sections(exe, root):
 
 
 def test_cli(exe, root, levels):
+    for flags in (["--threads", "0"], ["--threads", "1", "--threads", "2"],
+                  ["--experiment", "a", "--experiment", "b"], ["--bogus"]):
+        proc = subprocess.run([exe, "compare", "-", *flags, "--json"], input="{}",
+                              capture_output=True, text=True, timeout=15)
+        assert proc.returncode == 2
+        row = json.loads(proc.stdout)
+        assert row["status"] == "invalid" and row["winner"] is None and row["solve"] == "not_run"
+        assert row["error"]["code"] == "E_OPTION" and row["error"]["message"] in proc.stderr
     broken = root / "broken.json"
     broken.write_text('{\n"cases": }')
     for source in (broken, "-"):
         proc = subprocess.run([exe, "compare", source, "--json"], input=broken.read_text(),
                               capture_output=True, text=True, timeout=15)
         assert proc.returncode == 2
-        error = json.loads(proc.stdout)["error"]
-        assert "JSON plan" in error and "line 2" in error and error in proc.stderr
+        row = json.loads(proc.stdout)
+        assert row["status"] == "invalid" and row["solve"] == "not_run" and row["winner"] is None
+        assert row["error"]["code"] == "E_COMPARE"
+        message = row["error"]["message"]
+        assert "JSON plan" in message and "line 2" in message and message in proc.stderr
 
     (root / "load.cir").write_text(
         "V1 in 0 1\nR1 in out 1k\nC1 out 0 1p ic=0\n.tran to=8n init=given\n"

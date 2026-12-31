@@ -347,7 +347,7 @@ def local_module(kit):
 def host_tools(stage):
     """Install the CLI helpers and their offline process adapters."""
     (stage / "tools").mkdir()
-    for name in ("__init__.py", "decision.py", "decision_cli.py", "pdk.py", "pdk_module.py",
+    for name in ("__init__.py", "cli_errors.py", "decision.py", "decision_cli.py", "pdk.py", "pdk_module.py",
                  "pdk_cells.py", "pdk_local.py", "models.py", "import.py", "step.py",
                  "plot.py", "plot.html", "trace_input.py", "fit_channel.py"):
         shutil.copy2(ROOT / "tools" / name, stage / "tools" / name)

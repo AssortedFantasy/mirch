@@ -70,7 +70,11 @@ Check both the exit status and each case's `status`. A bad plan produces
 a diagnostic on stderr before any cases. With `--json` or `--record`,
 a rejected plan also returns one line with `case` set to `"plan"`,
 `solve` set to `"not_run"`, an `error` object and no `step` coordinates.
-A transport or internal error can stop a run early.
+Command-line errors and rejected model loads precede the plan. Their JSON
+row has `case` set to `"default"`, `status` set to `"invalid"` and fields
+`error.code` and `error.message`. Supply at most one `--threads N` to
+override `MIRCH_THREADS` for the sweep. A transport or internal error can
+stop a run early.
 
 ### Check the crossover at each bias
 

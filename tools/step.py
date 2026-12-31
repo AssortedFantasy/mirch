@@ -7,13 +7,15 @@ import math
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
+from tools.cli_errors import Once, Parser, invalid, validate_threads
 from mirch._worker import Worker, WorkerError, arguments, decode, reply
 
 
 def options(argv):
-    parser = argparse.ArgumentParser(
-        prog="mirch step", allow_abbrev=False,
+    parser = Parser(
+        prog="mirch step", json_flags=("--record",), allow_abbrev=False,
         description="Run every .step combination against one frozen SPICE deck.",
         epilog="""Use .step param R list 1k 2k or .step temp -40 125 5.
         The first axis varies fastest. Replay one case with mirch run DECK R=1k temp=25.
@@ -25,11 +27,12 @@ def options(argv):
     parser.add_argument("--ask", action="append", default=[], metavar="MEASUREMENT")
     parser.add_argument("--generic", action="store_true")
     parser.add_argument("--osdi", action="append", default=[], metavar="MODULE")
-    parser.add_argument("--seed", metavar="N")
-    parser.add_argument("--threads", metavar="N")
+    parser.add_argument("--seed", metavar="N", action=Once)
+    parser.add_argument("--threads", metavar="N", action=Once, help="limit compact-model threads")
     parser.add_argument("--json", action="store_true", help="one JSON line per case, including failures")
     parser.add_argument("--record", action="store_true", help="include the solver record in JSON output")
     args = parser.parse_intermixed_args(argv)
+    validate_threads(parser, args.threads)
     if args.deck == "-":
         parser.error("supply a path to freeze the deck and its includes")
     if args.seed is not None:
@@ -117,18 +120,19 @@ def print_case(row, point, json_lines):
         print(f"{row['case']} {error['code']} {error['message']}", file=sys.stderr)
 
 
-def reject_plan(args, plan):
+def reject_plan(args, plan, code=1):
     # A rejected plan has no coordinates. Preserve its stream identity
     # so a script can distinguish it from a failed first combination.
     if args.json or args.record:
         print(json.dumps(plan, separators=(",", ":"), allow_nan=False))
     error = plan["error"]
     print(error["code"], error["message"], file=sys.stderr)
-    return 1
+    return code
 
 
 def run(args):
-    options = [args.binary, "--stream", "--reuse"]
+    # Request structured startup errors even when rendering a text summary.
+    options = [args.binary, "--stream", "--reuse", "--json"]
     for flag in ("legacy", "generic", "record"):
         if getattr(args, flag):
             options.append("--" + flag)
@@ -152,6 +156,9 @@ def run(args):
 
         try:
             plan = decode(ask("plan", args.deck, ["--step-plan"]))
+            # Startup failures (e.g. model loading) precede the plan request.
+            if plan["case"] == "default" and plan["status"] == "invalid" and plan["solve"] == "not_run":
+                return reject_plan(args, plan, code=2)
             if plan["case"] != "plan" or plan["solve"] != "not_run":
                 raise WorkerError("inconsistent .step plan reply")
             if plan["status"] != "ok":
@@ -177,7 +184,10 @@ def run(args):
 
 
 if __name__ == "__main__":
+    args = options(sys.argv[1:])
     try:
-        sys.exit(run(options(sys.argv[1:])))
+        sys.exit(run(args))
     except (ValueError, WorkerError, OSError) as error:
+        if args.json or args.record:
+            invalid("E_STEP_PLAN", error)
         sys.exit(f"E_STEP_PLAN {error}")

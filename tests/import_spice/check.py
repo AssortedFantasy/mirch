@@ -1225,6 +1225,13 @@ run
         p = subprocess.run([*command, "-", *flags], cwd=root, text=True, input=deck,
                            capture_output=True, timeout=5)
         assert p.returncode == 2 and "--include" in p.stderr and not p.stdout
+        for token, code in (("absent.cir", "E_IO"), ("--unknown", "E_OPTION")):
+            p = subprocess.run([*command, token, "--json"], cwd=root, text=True,
+                               capture_output=True, timeout=5)
+            assert p.returncode == 2
+            error = json.loads(p.stdout)
+            assert error["status"] == "invalid" and error["solve"] == "not_run"
+            assert error["error"]["code"] == code and error["error"]["message"] in p.stderr
 
     # The text API never follows a path. A block cannot span multiple files.
     with patch("io.open", side_effect=AssertionError), patch("os.open", side_effect=AssertionError):

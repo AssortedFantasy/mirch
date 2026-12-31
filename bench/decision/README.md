@@ -289,7 +289,12 @@ ties and tradeoffs, or `infeasible` if all designs failed a limit.
 Exit 2 indicates invalid input, execution failure or
 an `unavailable` comparison. A missing event or failed solve blocks the
 selection and retains its case status. Other valid cases are still evaluated.
-Use `--mirch FILE` to choose the executable. Optional `--feed`, `--fold`,
+With `--json`, invalid requests return `status=invalid`, a null winner and
+an `error` object. Read the diagnostic from `error.message` and the category
+from `error.code`. Earlier versions returned the message directly in `error`.
+
+Use `--mirch FILE` to choose the executable. A single `--threads N` overrides
+`MIRCH_THREADS` for inspection and every solve. Optional `--feed`, `--fold`,
 `--logic`, `--memory`, `--extract` or `--generic` apply to the entire study.
 Refinement rounds share one solver process. Each request names its deck
 and checks the source files again. Use `--reuse` to retain eligible work
