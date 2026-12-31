@@ -12,6 +12,14 @@ The [charge BDF solver](../bdf/README.md) uses multistep history and can
 be selected automatically for driven CMOS, power and analog circuits. Append
 `tran.method=sdirk2` to force the general solver described below.
 
+A point measurement of a grounded voltage source current or power
+retains the ampere interpolation check on the requested bracket. Outside
+those brackets the source can sum junction KCL through the series
+contact and check conduction and charge separately. Continuous reductions
+and feedback sensors still require interpolation on every step.
+The reverse diode in `point_current` checks both quantities against
+the differential junction capacitance and the known drive slope.
+
 The solver advances terminal charge and flux from the last accepted state.
 For `F + Q' = 0`, set `g = 1 − 1/√2`. A step of length h solves
 

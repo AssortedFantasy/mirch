@@ -28,6 +28,27 @@ def close(result, key, target, budget):
         raise AssertionError(f"{key} got {got:.17g}, expected {target:.17g} ± {budget:.5g}")
 
 
+def point_current():
+    # A tiny reverse current rides on a large junction bias. Only the
+    # brackets containing requested times need pointwise interpolation.
+    # Rs*C < 0.11 ps, much shorter than the 10 us to the first sample.
+    deck = """Va a 0 sin(-100 50 60)
+Da a 0 d
+.model d d is=1e-12 n=1.05 rs=0.05 cjo=20p
+.tran to=100u maxsteps=60 method=sdirk2
+"""
+    for probe in ("i", "p"):
+        row = run(deck+f""".measure later {probe}(Va) at=74u
+.measure first {probe}(Va) at=10u
+""")
+        for name, t in (("first", 10e-6), ("later", 74e-6)):
+            phase = 2*math.pi*60*t
+            v = -100+50*math.sin(phase)
+            i = 1e-12 - 20e-12/math.sqrt(1-v)*50*(2*math.pi*60)*math.cos(phase)
+            scale = v if probe == "p" else 1
+            close(row, name, i*scale, 12e-12*abs(scale))
+
+
 def static_stage_agreement():
     # One emitter area split across four branches. Both SDIRK stages
     # correct the same rounded DC bias. Also try a loaded collector,
@@ -891,6 +912,7 @@ if __name__ == "__main__":
         polynomial_events()
         saturating_flux()
         moving_storage()
+        point_current()
         static_stage_agreement()
         differential()
         differential(generic=False)

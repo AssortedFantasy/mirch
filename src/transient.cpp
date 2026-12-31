@@ -227,6 +227,7 @@ class Integrator {
     Vec flow_defect, conduction, flow_roundoff;
     struct JunctionContact { int node = -1; double resistance = 0; };
     vector<JunctionContact> junction_contacts;
+    vector<std::pair<int,double>> source_points;
     Vec junction_capacitance, bipolar_budget;
     struct SenseVoltage { int node, pin, branch; double gain; bool crossed = false; };
     vector<SenseVoltage> senses;
@@ -535,12 +536,28 @@ class Integrator {
     // sampled integral still needs the ordinary current test as well.
     void prepare_current_tests() {
         vector<bool> sampled(c.size());
+        // A grounded driver's displacement can be tested in coulombs
+        // outside the brackets of point requests. Keep full interpolation
+        // for continuous reductions, sensed branches and private contacts.
+        vector<bool> point_driver;
+        if (std::any_of(c.queries.begin(),c.queries.end(),[](const Query& q) {
+                return q.current && q.metric == Metric::Value && q.index >= 0;
+            })) {
+            point_driver.resize(c.size());
+            for (auto d : voltage_branches)
+                if (d->kind == Kind::V && ((d->pin[0]<0) != (d->pin[1]<0)))
+                    point_driver[d->branch] = true;
+        }
         for (const auto& q : c.queries) {
             if (!q.current || (charge && !q.power && q.area())) continue;
             // Reading i(F) also reads its sensor current.
             int i = q.index >= 0 ? q.index : c.devices.at(q.device_current).control;
-            if (i >= 0) sampled.at(i) = true;
+            if (i < 0) continue;
+            if (q.metric == Metric::Value && q.index >= 0 && point_driver[i])
+                source_points.emplace_back(i,q.at);
+            else sampled.at(i) = true;
         }
+        std::sort(source_points.begin(),source_points.end());
         // An unloaded grounded H output is an algebraic measurement of
         // its controlling branch. A feedback or storage load needs its
         // own voltage test, even if its local capacitance vanishes.
@@ -578,12 +595,14 @@ class Integrator {
             auto [p,n] = charge_ports[j].pin;
             if ((p < 0) == (n < 0)) continue;
             bool stages = charge && (d->pin[0] < 0 || d->pin[1] < 0);
-            if (!stages && !sampled[i]) continue;
+            auto request = std::lower_bound(source_points.begin(),source_points.end(),std::pair{i,0.});
+            bool point = request != source_points.end() && request->first == i;
+            if (!stages && !sampled[i] && !point) continue;
             if (current_test.empty()) {
                 current_test.resize(c.size());
                 conduction.resize(c.size());
             }
-            current_test[i] = sampled[i] ? Both : Conduction;
+            current_test[i] = sampled[i] || point ? Both : Conduction;
         }
         bool stored_contacts = false, current_switch = false;
         for (const auto& d : c.devices) {
@@ -595,7 +614,10 @@ class Integrator {
             // Only the switch controller retains their sensor indices.
             current_switch |= d.model.relay && d.model.relay->current;
         }
-        if (stored_contacts && !charge && !current_switch) prepare_junction_tests(sampled);
+        bool junctions = stored_contacts && !charge && !current_switch;
+        if (junctions) prepare_junction_tests(sampled);
+        for (auto [i,time] : source_points) sampled[i] = true;
+        if (!junctions) source_points.clear();
         // An ideal bias source can put all the base charge one node
         // away from the sine drive. Sum its subtree before separating
         // conduction from displacement. Leave sampled currents alone.
@@ -1984,7 +2006,11 @@ public:
                     check_state(i, endpoint.flow(end-t,i,flow) / (factor * limit + allowance));
                     if (current_test[i] == Conduction) continue;
                 }
-                tol += charge_floor[i];
+                if (charge_floor[i] > 0) {
+                    auto at = std::upper_bound(source_points.begin(),source_points.end(),std::pair{i,t});
+                    if (at == source_points.end() || at->first != i || at->second > end)
+                        tol += charge_floor[i];
+                }
             }
             // An implicit ddt(V) inside a smooth current law is a
             // stage rate. Even a quadratic voltage gives an O(h)
