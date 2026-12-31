@@ -35,6 +35,7 @@ def _path(tokens, kind):
 class _Names:
     def __init__(self, mapping, network):
         self.maps = {}
+        self.origins = {}
         self.used = set()
         self.divider = network._divider
         self.delimiter = network._delimiter
@@ -60,10 +61,20 @@ class _Names:
                 if (group, key) not in self.used:
                     raise SpefError(f"unused binding {group} {key!r}")
 
+    def path(self, parts):
+        # Validate *before* introducing the native hierarchy separator.
+        # Under DIVIDER / the literal instance top.Xrx is not top/rx.
+        return ".".join("X"+_identifier(part, "instance") for part in parts)
+
     def net(self, key, port):
-        parts = (port or key).split(self.divider)
-        default = ".".join(["X"+p for p in parts[:-1]]+[parts[-1]])
-        name = self.get("nets", key, default)
+        name = self.get("nets", key)
+        if name is None:
+            if port:
+                name = _identifier(port, "port")
+            else:
+                parts = key.split(self.divider)
+                leaf = _identifier(parts[-1], "net")
+                name = self.path(parts[:-1])+"."+leaf if len(parts) > 1 else leaf
         tokens = name.split(".")
         if port and len(tokens) != 1:
             raise SpefError(f"port {port!r} needs a top-level node")
@@ -78,8 +89,13 @@ class _Names:
             if not sep or not owner or not port:
                 raise SpefError(f"line {pin.line}: cannot split instance and pin {pin.name!r}, "
                                 "supply a pins binding")
-            default = ".".join("X"+p for p in owner.split(self.divider))
-            full = self.get("instances", owner, default) + "." + port
+            path = self.get("instances", owner)
+            if path is None:
+                path = self.path(owner.split(self.divider))
+            original = self.origins.setdefault(path.lower(), owner)
+            if original != owner:
+                raise SpefError(f"distinct instances {original!r} and {owner!r} map to {path!r}")
+            full = path + "." + _identifier(port, "formal pin")
         tokens = full.split(".")
         if len(tokens) < 2:
             raise SpefError(f"line {pin.line}: expected Xinstance.formal, got {full!r}")

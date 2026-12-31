@@ -263,3 +263,16 @@ triplets = source.replace("*3:D0 *3:D1 50", "*3:D0 *3:D1 30:50:70").replace(
 rejects("conflicting", lambda: parse(triplets, corner="typ"))
 
 stitch.check(exe, example, pair, invoke, solve, rejects)
+
+# A literal dot under another DIVIDER must never be mistaken for
+# hierarchy after prefixing each instance with X.
+for altered in (source.replace("top/rx", "top.Xrx"),
+                source.replace("top/rx", "top").replace(":D0", ":Xrx.D0")):
+    rejects("invalid native", lambda: parse(altered).extract().stitch())
+with_dot = source.replace("top/rx", "top.rx").replace("*DIVIDER /", "*DIVIDER .")
+assert "p2=Xtop.Xrx.D0(sink)" in parse(with_dot).extract().stitch().deck
+override = {"instances": {"top.Xrx": "Xoverride"}}
+assert "p2=Xoverride.D0(sink)" in parse(source.replace("top/rx", "top.Xrx")).extract().stitch(
+    bindings=override).deck
+case = source.replace("*3:D1", "Top/rx:D1")
+rejects("distinct instances", lambda: parse(case).extract().stitch())
