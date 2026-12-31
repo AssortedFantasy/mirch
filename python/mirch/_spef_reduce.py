@@ -4,12 +4,12 @@ Use a conductance-orthogonal lift and block Krylov projection. The large
 operations are graph elimination, sparse charge application and skinny QR.
 No dense internal-node matrix, frequency fitting or external dependencies.
 """
-from dataclasses import asdict
 from heapq import heapify, heappop, heappush
 import math
 import sys
 
-from .spef import _Groups, _Ports, SpefError
+from .spef import SpefError
+from ._spef_terminal import TerminalNetwork, devices
 
 
 try:
@@ -106,43 +106,29 @@ def _stars(graph, ports):
 
 
 class _Metric:
-    def __init__(self, net):
-        # Retain the original ports even when a zero-ohm via joins two.
-        # A zero volt constraint exposes each extra terminal explicitly.
-        groups = _Groups()
-        for e in net.components:
-            if e.name[0] == "V":
-                groups.join(e.a, e.b)
-        ids = {}
-        self.ports, self.static, self.caps = [], [], []
-        for pin in net.pins:
-            i = ids.setdefault(groups.root(pin.name), len(ids))
-            node = net.nodes[pin.name]
-            if i == len(self.ports):
-                self.ports.append(node)
-            else:
-                self.static.append(("V", node, self.ports[i], 0.))
-        self.p = len(ids)
+    def __init__(self, ports, edges):
+        self.ports, self.static, self.caps = ports, [], []
+        self.p = len(ports)
         if self.p > 64:
             raise SpefError("RC reduction needs at most 64 distinct terminals, use full extraction")
-        for node in net.nodes:
-            ids.setdefault(groups.root(node), len(ids))
+        ids = {pin: i for i, pin in enumerate(ports)}
+        for _, a, b, _ in edges:
+            ids.setdefault(a, len(ids))
+            if b != "0":
+                ids.setdefault(b, len(ids))
         self.n = len(ids)-self.p
         graph = [{} for _ in ids]
         plates = [{} for _ in range(len(ids)+1)]  # ground at 0 here
 
-        for e in net.components:
-            i = ids[groups.root(e.a)]
-            j = ids[groups.root(e.b)] if e.b is not None else -1
-            if i == j:
-                continue
-            if e.name[0] == "R":
-                _edge(graph, i, j, 1/e.value)
+        for kind, a, b, value in edges:
+            i, j = ids[a], ids[b] if b != "0" else -1
+            if kind == "R":
+                _edge(graph, i, j, 1/value)
             elif max(i, j) < self.p:
-                self.static.append(("C", self.ports[i], self.ports[j] if j >= 0 else "0", e.value))
+                self.static.append(("C", a, b, value))
             else:
-                _edge(plates, i+1, j+1, e.value)
-                self.caps.append((i, j, math.sqrt(e.value)))
+                _edge(plates, i+1, j+1, value)
+                self.caps.append((i, j, math.sqrt(value)))
 
         self.steps = _stars(graph, self.p)
         if len(self.steps) != self.n:
@@ -361,48 +347,43 @@ def _arm(k, ports, tau, gain):
     yield f"Cm{k} {branch} {n} {c!r}"
 
 
-class ReducedNetwork(_Ports):
+def check_options(band_hz, error_f, max_order):
+    for key, value in [("band_hz", band_hz), ("error_f", error_f)]:
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not 0 < value < math.inf):
+            raise SpefError(f"RC reduction needs positive finite {key}")
+    if type(max_order) is not int or not 1 <= max_order <= 64:
+        raise SpefError("RC reduction needs 1 <= max_order <= 64")
+    if band_hz > sys.float_info.max/math.tau:
+        raise SpefError("RC projection band exceeds arithmetic range")
+    return dict(band_hz=band_hz, requested_error_f=error_f, max_order=max_order)
+
+
+def project(ports, edges, band_hz, error_f, max_order, tag=""):
+    try:
+        metric = _Metric(ports, edges)
+        modes, info = _modes(metric, math.tau*band_hz, error_f, max_order)
+        if any(not 0 < x < math.inf for _, _, _, x in metric.static):
+            raise SpefError("unrepresentable terminal branch, use full extraction")
+        cards = list(devices(metric.static, "k"+tag))
+        for k, (tau, gain) in enumerate(modes):
+            cards.extend(_arm(f"{tag}{k}", ports, tau, gain))
+    except ArithmeticError as exc:
+        raise SpefError("RC reduction arithmetic out of range, use full extraction") from exc
+    active = {node for _, a, b, _ in metric.static for node in (a, b)}
+    active.update(p for _, gain in modes for p, a in zip(ports, gain) if a)
+    return cards, active, info
+
+
+class ReducedNetwork(TerminalNetwork):
     """Pin-compatible passive RC approximation. Internal probes stay on the full model."""
+    key = "reduction"
+
     def __init__(self, net, band_hz, error_f, max_order):
-        for key, value in [("band_hz", band_hz), ("error_f", error_f)]:
-            if (isinstance(value, bool) or not isinstance(value, (int, float))
-                    or not 0 < value < math.inf):
-                raise SpefError(f"RC reduction needs positive finite {key}")
-        if type(max_order) is not int or not 1 <= max_order <= 64:
-            raise SpefError("RC reduction needs 1 <= max_order <= 64")
-        self.nets, self.pins, self._by_net = net.nets, net.pins, net._by_net
-        self._divider, self._delimiter = net._divider, net._delimiter
-        self.grounded, self.outside, self.boundary = net.grounded, net.outside, net.boundary
-        self.nodes = {p.name: net.nodes[p.name] for p in net.pins}
-        try:
-            omega = 2*math.pi*band_hz
-            if not math.isfinite(omega):
-                raise SpefError("RC projection band exceeds arithmetic range")
-            metric = _Metric(net)
-            modes, info = _modes(metric, omega, error_f, max_order)
-            if any(not 0 < x < math.inf for kind, _, _, x in metric.static if kind != "V"):
-                raise SpefError("unrepresentable terminal branch, use full extraction")
-            active = {node for _, a, b, _ in metric.static for node in (a, b)}
-            active.update(p for _, gain in modes for p, a in zip(metric.ports, gain) if a)
-            self._connected = {name for name, local in self.nodes.items() if local in active}
-            cards = [f"{kind}k{k} {p} {n} {value!r}"
-                     for k, (kind, p, n, value) in enumerate(metric.static)]
-            for k, (tau, gain) in enumerate(modes):
-                cards.extend(_arm(k, metric.ports, tau, gain))
-        except ArithmeticError as exc:
-            raise SpefError("RC reduction arithmetic out of range, use full extraction") from exc
-        if not cards:
-            raise SpefError("no terminal response, use full extraction")
-        self._deck = cards
-        self.report = dict(info, band_hz=band_hz, requested_error_f=error_f, max_order=max_order,
-                           elements=len(cards), source=net.summary())
-
-    def manifest(self):
-        return dict(reduction=self.report, nets=self.nets, pins=[asdict(p) for p in self.pins],
-                    nodes=self.nodes, grounded=self.grounded, outside=self.outside)
-
-    def _endpoints(self):
-        return self._connected
+        options = check_options(band_hz, error_f, max_order)
+        ports, shorts, edges = self._contract(net)
+        cards, active, info = project(ports, edges, band_hz, error_f, max_order)
+        self._finish(net, shorts, cards, active, dict(info, **options))
 
     def _cards(self):
         info = self.report

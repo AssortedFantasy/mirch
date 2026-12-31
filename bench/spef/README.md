@@ -476,3 +476,39 @@ transform pin voltages and return arm current with the same gains. They
 exchange zero net power. Each actual resistor contributes thermal noise.
 Keeping the direct high-frequency capacitance outside these transformers
 also avoids a differentiated algebraic constraint on each switching edge.
+
+## When does compaction help?
+
+Repeat [the whole-network runs](#drive-the-entire-network) with
+`--compact --refine`. The [terminal transformations](../../python/mirch/_spef_compact.py)
+preserve every capacitor plate and combine elements with the same
+endpoints. On the four public designs the crossing differences between
+ordinary and compact decks stayed below 1e-6 fs. Both agreed with
+tighter trapezoidal integration to within 0.008 fs on the sampled edges.
+
+| All nets, full coupling | Elements | Compact | Full elapsed | Compact elapsed |
+|---|---:|---:|---:|---:|
+| GCD | 3,812 | 3,812 | 169 ms | 174 ms |
+| I²C | 11,257 | 11,251 | 438 ms | 441 ms |
+| Element | 13,006 | 9,674 | 96 ms | 110 ms |
+| MockArray | 51,230 | 36,623 | 408 ms | 490 ms |
+
+One Linux x86-64 run per option on `55ea4b2` with compaction added.
+The extra pass in Python cost more than the time saved in a single
+voltage-only run. Use full extraction for such queries. The result can
+change when a deck is reused or the measurement needs time integration.
+
+The optional hybrid model splits at exposed pin voltages and ground.
+Blocks under four internal nodes or above 64 distinct pins stay exact.
+If a projection fails, or would not shrink both cards and unknowns,
+the exact block remains. At 20 GHz and 1 aF, no projected block beat
+the exact compact circuit in these four extractions. The [long
+bus](#sweep-a-coupled-bus-with-nonlinear-drivers) is a counterexample.
+
+For block `i`, let `Pᵢ` pick out its pin voltages and `eᵢ` bound its
+normalized admittance error. For unit voltage and test vectors `x` and
+`y`, the combined error is bounded by
+`Σ eᵢ ||Pᵢ x|| ||Pᵢ y|| ≤ max_pin Σᵢ touching pin eᵢ` by Cauchy–Schwarz.
+Divide each block's target by the highest candidate count at its pins.
+[The test](../../tests/spef/compact.py) folds three ladders sharing one
+driver, checks their summed current and exercises a failed projection.

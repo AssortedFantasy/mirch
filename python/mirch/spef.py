@@ -324,6 +324,11 @@ class Network(_Ports):
                     internal={k: asdict(v) for k, v in self.internal.items()},
                     components=[asdict(c) for c in self.components])
 
+    def compact(self, *, band_hz=None, error_f=None, max_order=None):
+        """Simplify the terminal circuit. A frequency band opts into smaller passive models."""
+        from ._spef_compact import CompactNetwork
+        return CompactNetwork(self, band_hz, error_f, max_order)
+
     def reduce(self, band_hz, *, error_f, max_order=24):
         """Approximate terminal admittance through band_hz, bounding ||delta Y||/omega in F."""
         from ._spef_reduce import ReducedNetwork

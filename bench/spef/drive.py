@@ -126,6 +126,7 @@ if __name__ == "__main__":
     cli.add_argument("--deadline-ps", type=float, help="check every victim pin through 200 ps")
     cli.add_argument("--skew-ps", type=float, default=0., help="delay of neighbor relative to victim")
     cli.add_argument("--load-each", action="store_true", help="add 3 fF on every receiver instead of one per net")
+    cli.add_argument("--compact", action="store_true", help="combine exact series and parallel elements")
     cli.add_argument("--refine", action="store_true", help="compare to tighter trapezoidal runs")
     args = cli.parse_args()
     if not args.pair and (args.full or args.skew_ps or args.deadline_ps is not None):
@@ -143,7 +144,11 @@ if __name__ == "__main__":
         rc = data.extract() if args.full else data.extract(a, b, boundary="ground")
     else:
         rc = data.extract()
-    print(json.dumps(rc.summary()), flush=True)
+    summary = rc.summary()
+    if args.compact:
+        rc = rc.compact()
+        summary["compaction"] = {k: v for k, v in rc.report.items() if k != "source"}
+    print(json.dumps(summary), flush=True)
     for pattern in (("same", "quiet", "opposite") if args.pair else ("same",)):
         deck, probes, far = drive(data, rc, pattern, args)
         result = solve(args.mirch, deck)

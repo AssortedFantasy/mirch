@@ -222,6 +222,28 @@ The voltage here is imposed **at the capacitor plate**. Driving that
 pin with a waveform measured at the other end of a long wire can give
 a different answer. Keep both nets when their loads interact.
 
+## Shrink a terminal circuit
+
+Use `--compact` with `--emit` or `--stitch` when only the pins matter.
+It preserves ideal shorts across exposed terminals, combines parallel R
+or C, removes unloaded resistor stubs and joins series resistors. Even
+the smallest nonzero capacitor keeps its junction. This changes the
+available probes and edit handles. Keep the original SPEF for debugging.
+The transformations preserve terminal behavior in exact arithmetic.
+
+```sh
+out/mirch spef chip.spef.gz --compact --emit wires > out/wires.inc
+```
+
+In Python call `network.compact()`. To also try the band-limited model
+below, use `network.compact(band_hz=25e9, error_f=1e-18)` or add
+`--reduce-hz 2.5e10 --error-f 1e-18`. Mirch splits at the exposed pins
+and keeps each interior block exact unless a successful projection
+reduces both device and unknown counts. This can mix long coupled wires
+and many short local ones. Inspect `compaction` in JSON for the models
+used, counts retained by reason, and the first refusal. Fewer devices
+can still take longer to solve. [Compare both paths](../bench/spef/README.md#when-does-compaction-help).
+
 ## Reuse a wire with nonlinear drivers
 
 A long, finely segmented interconnect may have only a few pins. For a
@@ -252,6 +274,11 @@ corresponds to 157 nA of current error for a 1 V excitation vector of
 unit length. JSON reports the truncation bound in exact arithmetic and
 a separate floating-point allowance estimate. Neither covers a boundary
 approximation, simulator rounding or integration error.
+
+The bound uses the electrically distinct pin coordinates of the exported
+model. If your testbench subsequently ties `m` pins to one source, their
+currents add. For a bound in these new coordinates, divide `--error-f` by
+the largest such multiplicity. Shorts inside the SPEF are already included.
 
 Choose a band covering the fastest edge. A bound on linear terminal
 currents alone cannot guarantee a nonlinear delay, a latch decision or a

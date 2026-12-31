@@ -10,6 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
+import compact
 import reduced
 import snapshot
 import stitch
@@ -295,4 +296,5 @@ rejects("top/rx:Z' has no RC element", lambda: parse(lone, corner="min").extract
 assert "Xtop.Xrx.Z" in parse(lone, corner="typ").extract().stitch().deck
 
 snapshot.check(example, (source, one, parallel, both), invoke, rejects)
+compact.check(example, parse, solve, invoke, rejects)
 reduced.check(example, parse, solve, invoke, rejects)
