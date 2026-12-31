@@ -99,6 +99,10 @@ Stitching needs explicit X instances, one or more instance pins per
 net and at most one external port. For a cut with independently driven
 external plates use `--emit` and supply the plate voltages explicitly.
 
+For a transistor-level example with public extraction data, see
+[which flip-flop captures the new data](../bench/spef/README.md#which-flip-flop-captures-the-new-data).
+The first clock input arrives only about 1 ps ahead of the last one.
+
 ## Find a victim and its neighbors
 
 ```sh

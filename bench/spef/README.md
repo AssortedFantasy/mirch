@@ -78,6 +78,53 @@ and stimulus. A [quiet victim](../../tests/extracted/forest.py) tests
 what the clock case cannot catch. Its last threshold crossing occurs
 after an excursion entirely between two source breakpoints.
 
+## Which flip-flop captures the new data?
+
+Keep the same public GCD file. Replace the synthetic loads above with
+the four [pinned SkyWater HD schematics](../../docs/pdk.md#run-an-unmodified-sky130-hd-schematic)
+called out by SPEF. Run [clock.py](clock.py) on a BSIM4 build. The setup
+downloads process cards and the HD archive once.
+
+```sh
+out/mirch pdk init sky130 out/clock --all-corners --cache out/skyhd-cache --fetch
+out/mirch pdk cells out/clock --cache out/skyhd-cache --fetch > out/clock/cells.txt
+python3 bench/spef/clock.py out/spef/gcd.spef.gz out/clock --cache out/skyhd-cache
+```
+
+The testbench connects a `clkbuf_4` to nine `dfxtp` cells in three sizes.
+The same 50 ps data ramp drives all D inputs. The first clock establishes
+zero. Read each Q at 2.95 ns after the second rising edge. A value between
+10% and 90% of the 1.8 V supply prints as `?`. Each output sees 3 fF.
+Only the clock wire is extracted. The cut grounds 30 outside capacitor
+plates totaling 6.050 fF. The host script reports every pin time, Q
+voltage and assumption needed to distinguish a failed run from a missed
+capture.
+
+| Start of data ramp | Ideal wire | Stitched clock, TT |
+|---|---|---|
+| 2190 ps | 000000000 | 111111111 |
+| 2217.5 ps | 000000000 | 001111111 |
+| 2218 ps | 000000000 | 000110000 |
+
+The bit order is `_444_ _434_ _430_ _416_ _432_ _414_ _418_ _429_ _445_`.
+At 2218 ps only `_416_` and `_432_` capture a one. Their clock edges
+arrive near 2265 ps. With the ideal wire all nine see the edge near
+2224 ps. Keeping the wire and changing the process to SS gives nine
+ones, while FF gives nine zeros.
+
+```sh
+python3 bench/spef/clock.py out/spef/gcd.spef.gz out/clock --cache out/skyhd-cache \
+  --launch-ps 2218 --modes manual stitched --methods auto trap fine
+```
+
+`manual` reconnects every terminal explicitly using the same RC elements.
+`fine` tightens both tolerances by four. On Linux x86-64 both split
+patterns survived manual connection, trapezoidal integration and the
+tighter BDF run. These checks share the device equations. A different
+clock neighbor, supply network, transistor layout or data path could
+move this narrow aperture. Use the results for this controlled
+capture experiment only.
+
 ## Drive the entire network
 
 ```sh
