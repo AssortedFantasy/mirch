@@ -149,6 +149,60 @@ M1 p p n n mn w=1u l=1u
     run(checked,error="E_PARAM")
 
 
+def wrapper_sensitivity(root):
+    lib = root / "resistance.lib"
+    top = root / "resistance.mi"
+    top.write_text("""components kit from "resistance.lib" spice
+net a
+v = V(a,0,1V)
+dut = kit.tap(p=a)
+dc = op()
+i = dc.i(v.p)
+""")
+
+    def model(expression):
+        lib.write_text(f""".subckt tap p x=2
+.param r={{1k*({expression})}}
+R1 p 0 {{r}}
+.ends
+""")
+
+    args = ("sensitivity", top, "--json", "--wrt", "dut.x")
+    # I = -1/R, dI/dx = R'/R^2. SPICE evaluates magnitude powers
+    # left to right, including signed exponents and negative bases.
+    for expr, r, slope in [
+        ("X**2", 4, 4), ("x*x", 4, 4), ("x^2**3", 64, 192),
+        ("(x-4)^3", 8, -12), ("x**-2", .25, -.25),
+        ("2**x", 4, 4*math.log(2)), ("x**x", 4, 4*(1+math.log(2))),
+        ("1+(x-2)^2+x/2", 2, .5),
+    ]:
+        model(expr)
+        row = run(*args)
+        field = row["derivative_scope"]["binding"]["field_derivatives"]["dut.R1.value"]
+        assert math.isclose(field, slope*1000, rel_tol=1e-13), (expr, row)
+        current = row["results"]["i"]
+        assert math.isclose(current["value"], -1e-3/r, rel_tol=1e-13), (expr, row)
+        assert math.isclose(current["derivatives"]["dut.x"], 1e-3*slope/r**2,
+                            rel_tol=1e-13), (expr, row)
+    for expr in ("x>1?x:1/0", "if(x,1,x)", "1+x%2", "1+(x-2)**1", "1+!x",
+                 "1+(x*1e-200)**2"):
+        model(expr)
+        run(top)
+        error = run(*args, error="E_SENSITIVITY")["error"]
+        assert f"{lib}:2:" in error["message"] and expr in error["message"], error
+    # Ordinary evaluation errors still take precedence over derivatives.
+    model("x**")
+    run(*args, error="E_PARAM")
+
+    # Measure the derivative per metre even though the arithmetic sees
+    # a width in micrometres. At 2 um the resistor is 4 kohm.
+    model("w**2")
+    lib.write_text(lib.read_text().replace("x=2", "w=1"))
+    top.write_text(top.read_text().replace(" spice", " scale 1um").replace("p=a", "p=a,w=2um"))
+    row = run("sensitivity", top, "--json", "--wrt", "dut.w")
+    assert math.isclose(row["results"]["i"]["derivatives"]["dut.w"], 250, rel_tol=1e-13), row
+
+
 def scaled_geometry(root):
     # The drain uses explicit physical fields, the source computes the same
     # diffusion from a 200 nm extension. A DC current alone can miss bad areas.
@@ -242,6 +296,7 @@ with tempfile.TemporaryDirectory() as folder:
     core(Path(folder))
     unused(Path(folder))
     shadowed_function(Path(folder))
+    wrapper_sensitivity(Path(folder))
     if run("--version","--json")["models"]["bsim4"]:
         scaled_geometry(Path(folder))
         compact(Path(folder))

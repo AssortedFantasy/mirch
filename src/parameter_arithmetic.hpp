@@ -3,6 +3,7 @@
 #include "statistical.hpp"
 #include <algorithm>
 #include <functional>
+#include <type_traits>
 #include <unordered_set>
 
 namespace mirch::input {
@@ -319,11 +320,26 @@ struct ParameterArithmetic {
         return apply(name, args);
     }
 
-    double atom(int depth) {
+    // Checked wrapper sensitivities replay just this arithmetic grammar
+    // with dual numbers. Keep the SPICE literal rules and power grouping
+    // identical. Never replay functions (including random draws) or
+    // evaluate either arm of a conditional in this pass.
+    template<class Read>
+    using Result = std::invoke_result_t<const Read&, const string&>;
+    template<class Read>
+    static constexpr bool scalar = std::is_same_v<Result<Read>, double>;
+
+    template<class Read>
+    Result<Read> atom(int depth, const Read& read) {
         if (depth > 32) fail("arithmetic nesting exceeds 32", "E_PARAM");
-        if (in.eat('!')) return !atom(depth+1);
+        if (in.eat('!')) {
+            if constexpr (scalar<Read>) return !atom(depth+1, read);
+            else fail("unsupported SPICE derivative for logical negation", "E_SENSITIVITY");
+        }
         if (in.eat('(')) {
-            double x = conditional(depth+1);
+            Result<Read> x;
+            if constexpr (scalar<Read>) x = conditional(depth+1);
+            else x = sum(depth+1, read);
             in.require(')');
             return x;
         }
@@ -338,17 +354,11 @@ struct ParameterArithmetic {
             // A name immediately followed by '(' (after optional space)
             // is a function call, not a parameter reference.
             Cursor peek = in;
-            if (!peek.empty() && peek.text.front() == '(')
-                return function(lower(name), depth);
-            if (definition) {
-                auto key = lower(name);
-                for (size_t i = 0; i < definition->formals.size(); ++i)
-                    if (definition->formals[i] == key) return syntax_only ? 0 : (*arguments)[i];
-                if (evaluation.validation && !evaluation.validation->declared(key))
-                    fail("undefined parameter " + key, "E_PARAM");
+            if (!peek.empty() && peek.text.front() == '(') {
+                if constexpr (scalar<Read>) return function(lower(name), depth);
+                else fail("unsupported SPICE derivative for function " + name, "E_SENSITIVITY");
             }
-            if (syntax_only) return 0;
-            return scope.read("{" + name + "}", evaluation.parameter_depth);
+            return read(name);
         }
         // Mantissa: digits with at most one dot. A second dot must
         // terminate the number (expression() then rejects the rest)
@@ -375,41 +385,67 @@ struct ParameterArithmetic {
     // ngspice parameter powers use the magnitude of the base, group
     // left to right and bind more tightly than a leading sign. A sign
     // on an exponent applies to that operand only.
-    double factor(int depth, bool powers = true) {
+    template<class Read>
+    Result<Read> factor(int depth, const Read& read, bool powers = true) {
         if (depth > 32) fail("arithmetic nesting exceeds 32", "E_PARAM");
-        if (in.eat('-')) return -factor(depth + 1, powers);
-        if (in.eat('+')) return factor(depth + 1, powers);
-        double x = atom(depth);
+        if (in.eat('-')) return -factor(depth + 1, read, powers);
+        if (in.eat('+')) return factor(depth + 1, read, powers);
+        auto x = atom(depth, read);
         while (powers && (in.eat('^') || eat("**"))) {
-            double y = factor(depth + 1, false);
-            if (!syntax_only) x = checked(std::pow(std::abs(x), y));
+            auto y = factor(depth + 1, read, false);
+            if constexpr (scalar<Read>) {
+                if (!syntax_only) x = checked(std::pow(std::abs(x), y));
+            } else x = x.power(y);
         }
         return x;
     }
 
-    double product(int depth) {
-        double x = factor(depth);
+    template<class Number>
+    Number checked(Number x) const { return x.checked(); }
+
+    template<class Read>
+    Result<Read> product(int depth, const Read& read) {
+        auto x = factor(depth, read);
         for (;;) {
-            if (in.eat('*')) x = checked(x * factor(depth));
+            if (in.eat('*')) x = checked(x * factor(depth, read));
             else if (in.eat('/')) {
-                double y = factor(depth);
-                if (!y && !syntax_only) fail("division by zero in parameter arithmetic", "E_PARAM");
-                x = checked(y ? x / y : 0);
+                auto y = factor(depth, read);
+                if constexpr (scalar<Read>) {
+                    if (!y && !syntax_only) fail("division by zero in parameter arithmetic", "E_PARAM");
+                    x = checked(y ? x / y : 0);
+                } else x = (x / y).checked();
             } else if (in.eat('%')) {
-                double y = factor(depth);
-                if (!y && !syntax_only) fail("remainder by zero in parameter arithmetic", "E_PARAM");
-                x = checked(y ? std::fmod(x, y) : 0);
+                if constexpr (scalar<Read>) {
+                    double y = factor(depth, read);
+                    if (!y && !syntax_only) fail("remainder by zero in parameter arithmetic", "E_PARAM");
+                    x = checked(y ? std::fmod(x, y) : 0);
+                } else fail("unsupported SPICE derivative for remainder", "E_SENSITIVITY");
             } else return x;
         }
     }
 
-    double sum(int depth) {
-        double x = product(depth);
+    template<class Read>
+    Result<Read> sum(int depth, const Read& read) {
+        auto x = product(depth, read);
         for (;;) {
-            if (in.eat('+')) x = checked(x + product(depth));
-            else if (in.eat('-')) x = checked(x - product(depth));
+            if (in.eat('+')) x = checked(x + product(depth, read));
+            else if (in.eat('-')) x = checked(x - product(depth, read));
             else return x;
         }
+    }
+
+    double sum(int depth) {
+        return sum(depth, [&](const string& name) {
+            if (definition) {
+                auto key = lower(name);
+                for (size_t i = 0; i < definition->formals.size(); ++i)
+                    if (definition->formals[i] == key) return syntax_only ? 0 : (*arguments)[i];
+                if (evaluation.validation && !evaluation.validation->declared(key))
+                    fail("undefined parameter " + key, "E_PARAM");
+            }
+            if (syntax_only) return 0.;
+            return scope.read("{" + name + "}", evaluation.parameter_depth);
+        });
     }
 
     double comparison(int depth) {

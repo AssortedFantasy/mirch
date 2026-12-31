@@ -307,9 +307,15 @@ both the component path and model section, and reuses the same
   a wrapper parameter shadows one of them. Function arguments use the
   caller’s scope. Use native SPICE for local functions and per-instance
   `.if` blocks.
-  Imported local cards are rebound per occurrence. The checked gradient
-  path rejects edits through a local card, discrete finger counts and
-  unsupported scalar functions.
+  Imported local cards are rebound per occurrence.
+- Checked sensitivities follow wrapper sums, differences, products,
+  quotients and powers. Both `^` and `**` follow [SPICE arithmetic](native.md#scalar-expressions-and-functions)
+  inside the wrapper. Powers use the absolute value of the base and group
+  left to right. A zero base requires an exponent above one for a supported
+  slope. Mirch rejects derivatives through an underflowing power.
+  Edits through local cards, discrete finger counts, scalar functions,
+  conditionals, comparisons, logical operators or remainders return
+  `E_SENSITIVITY` when their derivative is needed.
 
 ## Quantities
 

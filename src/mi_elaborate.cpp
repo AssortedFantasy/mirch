@@ -304,11 +304,8 @@ struct Elaboration {
         b.value = {double(wide),factor.dim,wide};
         if (!active.empty()) {
             auto refs = b.dependencies.size();
-            auto partials = spice_partials(e,lookup);
+            b.derivative = spice_derivative(e,lookup,active) * factor.wide;
             b.dependencies.resize(refs);
-            for (const auto& [key,gain] : partials)
-                if (auto it = active.find(key); it != active.end())
-                    b.derivative = b.derivative.value_or(0) + gain*it->second*factor.wide;
         }
         return b;
     } catch (const Error& ex) {

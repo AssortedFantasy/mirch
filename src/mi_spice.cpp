@@ -210,7 +210,61 @@ struct Wrappers {
     }
 };
 
+// Use the native binary64 value at each operation, retaining guard
+// digits for the requested directional derivative in SPICE units.
+struct Tangent {
+    double x;
+    long double dx;
+    Tangent(double x = 0, long double dx = 0) : x(x), dx(dx) {}
+
+    Tangent checked() const {
+        if (!std::isfinite(x) || !std::isfinite(dx))
+            fail("non-finite SPICE derivative", "E_SENSITIVITY");
+        return *this;
+    }
+
+    Tangent operator-() const { return {-x,-dx}; }
+    Tangent operator+(Tangent b) const { return {x+b.x,dx+b.dx}; }
+    Tangent operator-(Tangent b) const { return {x-b.x,dx-b.dx}; }
+    Tangent operator*(Tangent b) const { return {x*b.x,dx*b.x+x*b.dx}; }
+    Tangent operator/(Tangent b) const { return {x/b.x,(dx-(x/b.x)*b.dx)/b.x}; }
+
+    Tangent power(Tangent b) const {
+        // SPICE ^ and ** both evaluate |x|^b. At x=0 this has a
+        // two-sided derivative of zero for b>1, but a cusp at b=1.
+        double y = std::pow(std::abs(x), b.x);
+        if (!x) {
+            if (b.x <= 1)
+                fail("power at zero has no supported derivative", "E_SENSITIVITY");
+            return {y,0};
+        }
+        if (!std::isnormal(y)) fail("power underflow", "E_SENSITIVITY");
+        return Tangent{y, y * (b.x * dx / x + std::log(std::abs(x)) * b.dx)}.checked();
+    }
+};
+
 } // namespace
+
+long double spice_derivative(const Expr& e, const ScalarLookup& lookup,
+                             const std::map<string,long double>& active) try {
+    // The library has already validated the full expression. Reuse only
+    // its scalar grammar so no unsupported call or branch is differentiated.
+    input::Functions empty;
+    input::FunctionScope scope{empty, {}};
+    input::ParameterArithmetic::Evaluation eval{false, 0};
+    input::ParameterArithmetic parser{{e.text}, scope, eval};
+    auto result = parser.sum(0, [&](const string& name) {
+        auto key = lower(name);
+        auto it = active.find(key);
+        return Tangent{lookup(key),it == active.end() ? 0 : it->second};
+    });
+    parser.in.finish();
+    return result.checked().dx;
+} catch (const Error& ex) {
+    if (ex.code != "E_SENSITIVITY")
+        throw Error("E_SENSITIVITY", "SPICE derivatives support only +, -, *, /, ^ and **");
+    throw;
+}
 
 void index_wrappers(ModelImport& item) {
     auto cells = std::make_shared<ComponentLibrary>();

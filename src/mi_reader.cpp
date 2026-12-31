@@ -604,31 +604,6 @@ void select_sections(Program& program, const Overrides& set) {
 }
 } // namespace
 
-// Ordinary products and sums have exact checked partials. Use them
-// only after the native expression evaluator has accepted the value.
-// Never return a partial derivative of an unsupported function.
-Partials spice_partials(const Expr& e, const ScalarLookup& lookup) {
-    Reader reader(e.source.file, e.text, e.source.line);
-    Expr root = reader.expression();
-    if (reader.peek().type != Token::End)
-        throw Error("E_SENSITIVITY", "unsupported SPICE derivative " + e.text);
-    auto convert = [&](auto& self, Expr& expr) -> void {
-        if (expr.kind == Kind::Literal) {
-            char number[64];
-            auto [end, ec] = std::to_chars(number, number + sizeof number, input::literal(expr.text, false));
-            if (ec != std::errc()) throw Error("E_NUMBER", "cannot format " + expr.text);
-            expr.text.assign(number,end);
-        } else if (expr.kind == Kind::Name) expr.text = input::lower(expr.text);
-        else if (expr.kind == Kind::Unary || (expr.kind == Kind::Binary && expr.text != "^"))
-            for (auto& arg : expr.args) self(self, arg.expr);
-        else throw Error("E_SENSITIVITY", "unsupported SPICE derivative " + e.text);
-    };
-    convert(convert,root);
-    Partials result;
-    evaluate(root,[&](const Name& n){ return Quantity{lookup(n.text),scalar_dim}; },&result);
-    return result;
-}
-
 bool Imports::unchanged() const {
     try {
         std::set<const ComponentLibrary*> seen;

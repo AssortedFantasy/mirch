@@ -7,6 +7,6 @@ namespace mirch::mi {
 // remain native SPICE and are rebound for each physical occurrence.
 void index_wrappers(ModelImport&);
 using ScalarLookup = std::function<double(const string&)>;
-Partials spice_partials(const Expr&, const ScalarLookup&);
+long double spice_derivative(const Expr&, const ScalarLookup&, const std::map<string,long double>&);
 
 } // namespace mirch::mi
