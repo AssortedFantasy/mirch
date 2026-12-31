@@ -528,7 +528,7 @@ struct Observations {
     const Circuit& c;
     vector<Signal> signals;
     vector<const Device*> transistors;
-    struct Strobe { size_t query; double value = 0; };
+    struct Strobe { size_t query; int mos = -1; double value = 0; };
     vector<Strobe> strobes;
     size_t next = 0;
     explicit Observations(const Circuit& c) : c(c) {
@@ -641,6 +641,13 @@ struct Observations {
             if (q.metric==Metric::Value && q.device_current<0 && q.at>0 && !meter.lifted(i))
                 strobes.push_back({i});
         }
+        // A projected terminal and a series ammeter see the same
+        // current. Use the same time polynomial for both.
+        for (const auto& m : signals) if (m.mos>=0) {
+            const auto& q=c.queries[m.query];
+            if (q.metric==Metric::Value && !q.power && q.at>0)
+                strobes.push_back({m.query,m.mos});
+        }
         std::sort(strobes.begin(),strobes.end(),[&](const Strobe& a,const Strobe& b) {
             return c.queries[a.query].at<c.queries[b.query].at;
         });
@@ -650,17 +657,22 @@ struct Observations {
     // Re-interpolating two trace samples linearly discards higher orders
     // even on an exactly cubic branch. Keep the same grid for reductions
     // and traces, and the incoming value when a probe coincides with a jump.
-    void points(const Formula& f, const std::deque<Point>& past, double end, const Vec& x) {
+    void points(const Formula& f, const std::deque<Point>& past, double end,
+                const Vec& x, const vector<MosState>& pins) {
         while (next<strobes.size()) {
             auto& s=strobes[next];
             const auto& q=c.queries[s.query];
             if (q.at>end) break;
             double u=(q.at-past[0].t)/f.h;
-            double y=read(x,q);
+            auto at = [&](const Vec& state, const vector<MosState>& mos) {
+                return s.mos<0 ? read(state,q) : mos[s.mos].current(0);
+            };
+            double y=at(x,pins);
             s.value=y;
             if (q.at<end) for (int i=0; i<f.k; ++i)
-                s.value+=f.weight(i,u)*(read(past[i].x,q)-y);
-            s.value+=c.offset(q.index,q.negative);
+                s.value+=f.weight(i,u)*(at(past[i].x,past[i].mos)-y);
+            if (s.mos<0) s.value+=c.offset(q.index,q.negative);
+            else s.value/=q.current_copies;
             if (!std::isfinite(s.value)) throw Error("E_TRACE","Nonfinite sample for "+q.name);
             ++next;
         }
@@ -2706,7 +2718,7 @@ public:
             // End dense output on the incoming side. The jump has zero
             // duration and starts a fresh polynomial at fixed charge.
             if (!arrival.empty()) x.swap(arrival);
-            observations.points(f,past,end,x);
+            observations.points(f,past,end,x,pins);
             if (meter.needs_interior(end)) interpolate(f,end,pins);
             else sample(end,x);
             if (!arrival.empty()) {
