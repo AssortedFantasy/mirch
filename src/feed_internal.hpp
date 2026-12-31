@@ -3,6 +3,7 @@
 #include "feed_tape.hpp"
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace mirch::feed_detail {
 inline double tolerance_scale(const Options& opt) {
@@ -63,6 +64,8 @@ public:
 struct Cache;
 double invert(double y0, double y1, double s0, double s1, double t, double u, double level);
 
+struct Edge { int pin; double level; bool rising; };
+
 class Forest {
     const Circuit& c;
     double rail = 0, margin = 0, hmax = infinity, ramp_step = 0;
@@ -74,10 +77,8 @@ class Forest {
 
     bool compile();
     double edge_guard() const { return std::max(margin, 2e-14*rail); }
-    bool interior(const Query& q) const {
-        return !q.current && (q.metric==Metric::Rise || q.metric==Metric::Fall) &&
-               q.index>=0 && q.negative<0 && std::min(q.level,rail-q.level)>edge_guard();
-    }
+    bool fixed(int pin) const;
+    std::optional<Edge> interior(const Query&) const;
     bool boundary(const Query&, Result&) const;
     double eval(const Vec& x, Vec& f) const;
     bool settled(const Vec& x) const;

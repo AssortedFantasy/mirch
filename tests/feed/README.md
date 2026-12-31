@@ -20,9 +20,10 @@ Use operating-point initialization. Feedback, coupling, gate charge, PULSE
 or a second edge all reject this optimization.
 
 Supported queries include node voltages and voltage differences at specified
-times, single-ended crossings at interior levels, and full-run source charge.
-Additional measurements such as current samples, extrema and differential
-events use linear interpolation between accepted samples. Windowed charge
+times, crossings at interior levels against a fixed reference in either polarity,
+and full-run source charge.
+Additional measurements such as current samples, extrema and two moving
+pins in a differential event use linear interpolation between accepted samples. Windowed charge
 uses linear interpolation of the cumulative RK integral, so adjacent
 windows recover the total. Sampling can miss narrow features. Refine the
 grid before interpreting a small peak or an event near a rail. Requesting a
@@ -44,7 +45,7 @@ is nonincreasing in u. Starting at equilibrium with a monotone input, the
 output is therefore monotone in the opposite direction. Apply the scalar
 comparison principle to the solution and its positive time translate,
 then induct over gates. Each output has at most one arrival of either
-direction. We bisect the accepted Hermite arc containing that level, with
+direction. We invert the accepted Hermite arc containing that level, with
 slopes limited to keep the interpolant monotone. The numerical timing
 error still depends on integration and interpolation errors.
 

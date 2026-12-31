@@ -141,6 +141,25 @@ bool Forest::compile() {
     return hmax > 0 && std::isfinite(hmax);
 }
 
+bool Forest::fixed(int pin) const {
+    if (pin<0) return true;
+    for (auto* d : sources) if (d->pin[0]==pin)
+        return d->source.wave==Wave::DC || d->source.args.back()==state[pin];
+    return false;
+}
+
+// Subtracting a fixed reference preserves a monotone voltage arc.
+// Swapping the pins also reverses the crossing direction.
+std::optional<Edge> Forest::interior(const Query& q) const {
+    if (q.current || (q.metric!=Metric::Rise && q.metric!=Metric::Fall)) return {};
+    Edge e{q.index,q.level,q.metric==Metric::Rise};
+    if (fixed(q.negative)) e.level += get(state,q.negative);
+    else if (fixed(q.index)) e = {q.negative,get(state,q.index)-q.level,!e.rising};
+    else return {};
+    if (e.pin<0 || std::min(e.level,rail-e.level)<=edge_guard()) return {};
+    return e;
+}
+
 // Resolve voltage contacts before any quiet tail can be replaced by its
 // limit. At either rail the distance d of a loaded output obeys
 // d' >= -g*d/C, using the same global conductance bound as compile().
@@ -154,12 +173,9 @@ bool Forest::boundary(const Query& q, Result& r) const {
         for (auto* d : sources) if (d->pin[0]==pin) return d;
         return nullptr;
     };
-    auto fixed = [&](int pin, const Device* d) {
-        return pin<0 || (d && (d->source.wave==Wave::DC || d->source.args.back()==state[pin]));
-    };
     auto* a=source(q.index);
     auto* b=source(q.negative);
-    bool left=fixed(q.index,a), right=fixed(q.negative,b);
+    bool left=fixed(q.index), right=fixed(q.negative);
     if (left && right) return absent();
     if (!left && !right) {
         // At a differential extremum both nodes must touch opposite
@@ -234,7 +250,8 @@ bool Forest::settled(const Vec& x) const {
 bool Forest::solve(Results& result, Stats& stats) {
     if (!compile()) return false;
     result.reserve(c.queries.size());
-    vector<size_t> edges, samples;
+    vector<std::pair<size_t,Edge>> edges;
+    vector<size_t> samples;
     Observations extra(c);
     for (size_t j=0; j<c.queries.size(); ++j) {
         const Query& q = c.queries[j];
@@ -243,9 +260,9 @@ bool Forest::solve(Results& result, Stats& stats) {
             // Gate drives have zero current, all p-channel sources share Vdd.
         } else if (q.metric == Metric::Value && !q.current) {
             samples.push_back(j);
-        } else if (interior(q)) {
+        } else if (auto edge=interior(q)) {
             r.status = "no_crossing_in_window";
-            if (q.count == 1) edges.push_back(j);
+            if (q.count == 1) edges.emplace_back(j,*edge);
         } else if (!boundary(q,r)) extra.add(j);
         result.push_back(std::move(r));
     }
@@ -307,21 +324,12 @@ bool Forest::solve(Results& result, Stats& stats) {
                 b = a;
             }
 
-            for (size_t j : edges) {
+            for (auto [j,edge] : edges) {
                 const auto& q = c.queries[j];
-                int i = q.index;
-                if (q.metric == Metric::Rise ? state[i] < q.level && next[i] >= q.level
-                                             : state[i] > q.level && next[i] <= q.level) {
-                    // A monotone input drives a monotone output of opposite
-                    // direction. Isolate its single crossing on a Hermite arc.
-                    double lo = 0, hi = 1;
-                    for (int k=0; k<45; ++k) {
-                        double m = (lo+hi)*0.5;
-                        double y = interpolate(state[i],next[i],h*a[i],h*b[i],m);
-                        if (q.metric == Metric::Rise ? y >= q.level : y <= q.level) hi = m;
-                        else lo = m;
-                    }
-                    double hit = next[i] == q.level ? u : std::lerp(t,u,hi);
+                int i = edge.pin;
+                if (edge.rising ? state[i] < edge.level && next[i] >= edge.level
+                                : state[i] > edge.level && next[i] <= edge.level) {
+                    double hit = invert(state[i],next[i],a[i],b[i],t,u,edge.level);
                     if (hit >= q.from && hit <= q.to) {
                         result[j].value = hit;
                         result[j].status = "ok";

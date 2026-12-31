@@ -1003,7 +1003,9 @@ public:
                 r.status = "crossing_on_window_boundary";
                 return;
             }
-            if (!seed(q.index,t,1,edge) || !seed(q.negative,t,-1,edge)) {
+            // A directed crossing has one moving pin. Reversing polarity
+            // negates both the parameter derivative and the time slope.
+            if (!seed(q.index,t,1,edge) || !seed(q.negative,t,edge ? 1 : -1,edge)) {
                 r.status = "ambiguous_crossing";
                 return;
             }

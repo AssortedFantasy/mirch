@@ -172,16 +172,15 @@ bool advance(const Gate& g, const FeedGrid& grid, const FeedWave& parent, Record
 }
 
 // Find the interval preceding the first endpoint at or beyond the level.
-double crossing(const FeedGrid& grid, const FeedWave& w, const Query& q) {
-    const bool rise = q.metric == Metric::Rise;
-    auto before = [&](double y) { return rise ? y < q.level : y > q.level; };
-    if (q.count != 1 || !before(w.initial) || before(w.final)) return infinity;
-    auto it = std::lower_bound(w.steps.begin(),w.steps.end(),q.level,
+double crossing(const FeedGrid& grid, const FeedWave& w, Edge edge) {
+    auto before = [&](double y) { return edge.rising ? y < edge.level : y > edge.level; };
+    if (!before(w.initial) || before(w.final)) return infinity;
+    auto it = std::lower_bound(w.steps.begin(),w.steps.end(),edge.level,
         [&](const FeedStep& s, double) { return before(s.y[0]); });
     int k = w.first + int(it-w.steps.begin()) - 1;
     auto a = w.at(k), b = w.at(k+1);
     double t = grid.time(k), u = grid.time(k+1);
-    return invert(a.y[0],b.y[0],a.slope,b.slope,t,u,q.level);
+    return invert(a.y[0],b.y[0],a.slope,b.slope,t,u,edge.level);
 }
 } // namespace
 
@@ -243,8 +242,8 @@ bool Forest::replay(Results& result, Stats& stats, FeedTape* tape, Cache* cache,
             continue;
         }
         if (q.current && q.metric == Metric::Integral && q.from==0 && q.to==grid.stop) continue;
-        if (interior(q)) {
-            if (std::min(q.level,rail-q.level) <= 0.05*rail) can_bound[q.index] = false;
+        if (auto edge=interior(q)) {
+            if (std::min(edge->level,rail-edge->level) <= 0.05*rail) can_bound[edge->pin] = false;
             continue;
         }
         if (boundary(q,result.back())) continue;
@@ -323,14 +322,14 @@ bool Forest::replay(Results& result, Stats& stats, FeedTape* tape, Cache* cache,
             r.value = q.index==supply ? charge : 0;
         } else if (q.metric==Metric::Value) {
             r.value = at(q.index,q.at)-at(q.negative,q.at);
-        } else if (interior(q)) {
+        } else if (auto edge=interior(q)) {
             double event = infinity;
-            if (q.index == source) {
-                if (q.count==1 && grid.rising == (q.metric==Metric::Rise))
+            if (q.count==1 && edge->pin == source) {
+                if (grid.rising == edge->rising)
                     event = std::lerp(grid.start,grid.ramp_end,
-                        (q.level-plane->root.initial)/(plane->root.final-plane->root.initial));
-            } else if (q.index != power->pin[0])
-                event = crossing(grid,records[by_pin[q.index]].wave,q);
+                        (edge->level-plane->root.initial)/(plane->root.final-plane->root.initial));
+            } else if (q.count==1 && edge->pin != power->pin[0])
+                event = crossing(grid,records[by_pin[edge->pin]].wave,*edge);
             if (event>=q.from && event<=q.to) r.value = event;
             else r.status = "no_crossing_in_window";
         }

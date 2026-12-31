@@ -25,13 +25,18 @@ c1 0 out {cap}
 """
 
 
-def solve(deck, *, fast=True, complete=True):
+def run(deck, *args, complete=True):
     path = sys.argv[1] if len(sys.argv) > 1 else "out/mirch"
-    result = subprocess.run([Path(path).resolve(), "--feed", "-"], input=deck,
+    result = subprocess.run([Path(path).resolve(), *args, "-"], input=deck,
                             text=True, capture_output=True, timeout=5)
     assert result.returncode == (0 if complete else 1), (deck, result)
     data = json.loads(result.stdout)
     assert data["solve"] == "ok", data
+    return data
+
+
+def solve(deck, *, fast=True, complete=True):
+    data = run(deck, "--feed", complete=complete)
     assert (data["stats"]["method"] == "feed-rk4") == fast, data
     if fast:
         assert data["stats"]["solves"] == 0, data
@@ -56,6 +61,21 @@ def main():
             close(r, "v", float(reverse), 1.1e-12)
             close(r, "charge", -1e-3*scale*reverse, 1e-11*scale)
             close(r, "drive", 0, 0)
+
+    # A constant reference in either polarity describes the same event,
+    # including the sign of its implicit derivative with respect to C.
+    for reverse in (False, True):
+        direct, swapped = ("rise", "fall") if reverse else ("fall", "rise")
+        deck = circuit(reverse, stop="10n", ramp="100p") + (
+            f".measure a v(out,rail) {direct}=1 level=-0.5\n"
+            f".measure b v(rail,out) {swapped}=1 level=0.5\n"
+            f".measure c v(0,out) {swapped}=1 level=-0.5\n")
+        replay = run(deck)
+        assert replay["stats"]["method"] == "feed-replay"
+        grad = run(deck, "sensitivity", "--feed", "--json", "--wrt", "c1.c")["results"]
+        assert grad["t"]["derivatives"]["c1.c"] > 0
+        for values in (solve(deck), replay["results"], grad):
+            assert all(values[key] == values["t"] for key in "abc"), values
 
     # A PWL input can reach a prescribed endpoint. Its loaded output
     # approaches the opposite rail only asymptotically.
