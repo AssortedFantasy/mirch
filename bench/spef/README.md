@@ -635,3 +635,11 @@ changes all 108 used projection. The largest difference from the dense
 reference among 7,344 samples was 0.89 pV. These cases have 53, 151 and
 271 internal nodes. Use `--first`, `--seeds` and `--sizes` to change
 the population, and `--keep out/decks` to save the actual inputs.
+
+To measure the cost of retaining the modes, save a hot
+[175 × 175 grid](grid.py) with `--save out/grid` and time
+`out/mirch run out/grid/grid.cir --extract --json` separately. On Linux
+x86-64, rotating the projected basis in tiles, releasing shifted factors
+after the last projection and retaining just the requested voltages
+reduced peak RSS from 316 MiB (`6e4eca4`) to 221 MiB. The five results
+were identical. The full residual still uses every node.

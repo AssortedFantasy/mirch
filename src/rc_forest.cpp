@@ -207,7 +207,8 @@ struct Modes : rc::Metric {
     vector<int> rail, sources;
     Row tau, path, defect;
     std::unique_ptr<rc::Workspace> workspace;
-    Matrix q, modes; // B u, or the normalized vectors u for reciprocal solves
+    size_t proposals_left=0;
+    Matrix q, modes; // direct solve only, at most direct_limit rows
 
     Modes(const Region& r, const vector<Resistance>& t)
         : Metric(r.caps,int(r.nodes.size())),group(r),tree(t),rail(n),path(n) {}
@@ -292,15 +293,16 @@ struct Modes : rc::Metric {
     // This includes all missing directions, inexact shifted solves,
     // approximate eigenvectors and modes clamped to zero. A finite
     // ramp costs at most twice the bound divided by the ramp width.
-    bool project(const Input& input,Row& amplitude,rc::Bound& error,bool reciprocal=false) {
-        rc::Projection proposal;
-        const int limit=reciprocal ? rc::receiver_order : rc::max_order;
+    template<class Record>
+    bool project(const Input& input,rc::Projection& proposal,rc::Bound& error,
+                 int limit,Record record) {
         if (!workspace) workspace=std::make_unique<rc::Workspace>(*this);
         if (!proposal.build(*workspace,input.seed(),limit)) return false;
+        if (!proposals_left) workspace.reset();
+        proposal.lift();
         tau=std::move(proposal.tau);
         const int m=int(tau.size());
-        modes.resize(m);
-        amplitude.resize(m);
+        Row amplitude(m);
         Matrix residual(m);
         Row missing=input.drive;
         // The slowest physical RC time is at most tr(B^T C B).
@@ -333,18 +335,15 @@ struct Modes : rc::Metric {
         }
         Real rounding=eps*(12+*std::max_element(additions.begin(),additions.end()));
         for (int k=0; k<m; ++k) {
-            Row u=proposal.lift(k);
+            const Vec& axis_k=proposal.basis[k];
+            Row u(axis_k.begin(),axis_k.end());
             amplitude[k]=input.amplitude(u,tau[k]);
             error.slow=std::max(error.slow,tau[k]);
             error.lag+=2*tau[k]*std::abs(amplitude[k])*norm(u);
+            Row physical=voltage(u);
+            record(k,amplitude[k],physical);
             auto& r=residual[k];
-            if (reciprocal) {
-                r=mass(voltage(u));
-                modes[k]=u;
-            } else {
-                modes[k]=voltage(u);
-                r=mass(modes[k]);
-            }
+            r=mass(physical);
             for (int i=0; i<n; ++i) {
                 missing[i]-=amplitude[k]*u[i];
                 r[i]-=tau[k]*u[i];
@@ -454,7 +453,7 @@ struct Modes : rc::Metric {
             auto pos=std::lower_bound(sources.begin(),sources.end(),s);
             return direction[pos-sources.begin()];
         };
-        Row step(n), amplitude(n);
+        Row step(n);
         Input input{Row(n),{},{}};
         bias(change,[&](size_t j,const Device&){return direction[sources.size()+j];},
              step,input.drive);
@@ -489,26 +488,34 @@ struct Modes : rc::Metric {
             Metric::mass<true>(scale,z,ports.data());
             block.error.add(eps*(8*n+4*caps.size())*norm(z));
         }
+        // Keep a voltage only at the requested pins. Projected modes
+        // can be discarded once the full residual has been checked.
+        auto record=[&](size_t k,Real amplitude,const Row& physical) {
+            size_t p=0;
+            for (const auto& [pins,_] : group.probes) {
+                if (!k) block.weights.emplace_back(tau.size()+1);
+                block.weights[p++][k]=-amplitude*difference(pins,physical,[](int){return Real(0);});
+            }
+        };
         if (n>direct_limit) {
-            if (!project(input,amplitude,block.error)) return false;
+            rc::Projection proposal;
+            if (!project(input,proposal,block.error,rc::max_order,record)) return false;
         } else {
             // Direct modes. Bound each scalar response by its unit DC
             // gain, including instantaneous algebraic feedthrough.
             Row missing=input.drive;
             for (int k=0; k<n; ++k) {
-                amplitude[k]=input.amplitude(q[k],tau[k]);
-                for (int j=0; j<n; ++j) missing[j]-=amplitude[k]*q[k][j];
-                block.error.value+=std::abs(amplitude[k])*defect[k];
+                Real amplitude=input.amplitude(q[k],tau[k]);
+                record(k,amplitude,modes[k]);
+                for (int j=0; j<n; ++j) missing[j]-=amplitude*q[k][j];
+                block.error.value+=std::abs(amplitude)*defect[k];
             }
             block.error.value+=norm(mass(voltage(missing),input.plates));
         }
         block.poles=tau;
-        for (const auto& [pins,_] : group.probes) {
-            auto& w=block.weights.emplace_back(tau.size()+1);
-            w.back()=difference(pins,step,change);
-            for (size_t k=0; k<tau.size(); ++k)
-                w[k]=-amplitude[k]*difference(pins,modes[k],[](int){return Real(0);});
-        }
+        size_t p=0;
+        for (const auto& [pins,_] : group.probes)
+            block.weights[p++].back()=difference(pins,step,change);
         return true;
     }
 
@@ -532,8 +539,10 @@ struct Modes : rc::Metric {
         if (int i=tree[pins.first].local; i>=0) input.drive[i]+=1;
         if (int i=tree[pins.second].local; i>=0) input.drive[i]-=1;
         transpose(input.drive);
+        rc::Projection proposal;
         Row amplitude;
-        if (!project(input,amplitude,block.error,true)) return false;
+        auto record=[&](int,Real a,const Row&) { amplitude.push_back(a); };
+        if (!project(input,proposal,block.error,rc::receiver_order,record)) return false;
         block.poles=tau;
         block.weights.resize(patterns.size());
         for (const auto& [direction,id]:patterns) {
@@ -553,7 +562,7 @@ struct Modes : rc::Metric {
             if (!std::isfinite(inputs.defect[id]+inputs.gains[id])) return false;
             for (int i=0; i<n; ++i) if (drive[i])
                 for (size_t k=0; k<tau.size(); ++k)
-                    w[k]+=modes[k][i]*drive[i];
+                    w[k]+=proposal.basis[k][i]*drive[i];
             for (size_t k=0; k<tau.size(); ++k) w[k]*=-amplitude[k];
         }
         return true;
@@ -617,12 +626,14 @@ struct Modes : rc::Metric {
         if ((mesh || !group.loads.empty()) && group.probes.size()*(1+segments.size())>4000000)
             return false;
         const bool dual=n>direct_limit && patterns.size()>4;
+        proposals_left=dual ? group.probes.size() : patterns.size();
         Launches inputs;
         if (dual) {
             if (group.probes.size()>4 || !inputs.plates.build(*this,group.plates)) return false;
             inputs.gains.resize(patterns.size());
             inputs.defect.resize(patterns.size());
             for (const auto& [pins,_]:group.probes) {
+                --proposals_left;
                 if (!reciprocal(pins,patterns,blocks.emplace_back(),inputs)) return false;
                 order=std::max(order,int(blocks.back().poles.size()));
             }
@@ -643,6 +654,7 @@ struct Modes : rc::Metric {
         } else {
             blocks.resize(patterns.size());
             for (const auto& [direction,id]:patterns) {
+                --proposals_left;
                 if (!response(direction,blocks[id])) return false;
                 if (n>direct_limit) order=std::max(order,int(tau.size()));
             }

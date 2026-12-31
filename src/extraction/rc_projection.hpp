@@ -194,13 +194,27 @@ struct Projection {
         return true;
     }
 
-    Row lift(int k) const {
-        Vec v(basis.front().size());
-        for (size_t j=0; j<basis.size(); ++j) {
-            double alpha=transform[k][j];
-            for (size_t i=0; i<v.size(); ++i) v[i]+=alpha*basis[j][i];
+    // Rotate in-place, one tile of the original coordinates at a
+    // time. All rows must read the old tile before writing any of
+    // the lifted modes. Preserve accumulation order within each row.
+    void lift() {
+        constexpr size_t tile=128;
+        const size_t n=basis.front().size(), m=basis.size();
+        vector<Vec> tmp(m,Vec(tile));
+        for (size_t a=0; a<n; a+=tile) {
+            size_t len=std::min(n-a,tile);
+            for (size_t k=0; k<m; ++k) {
+                double* z=tmp[k].data();
+                std::fill_n(z,len,0.);
+                for (size_t j=0; j<m; ++j) {
+                    const double* v=basis[j].data()+a;
+                    double alpha=transform[k][j];
+                    for (size_t i=0; i<len; ++i) z[i]+=alpha*v[i];
+                }
+            }
+            for (size_t k=0; k<m; ++k)
+                std::copy_n(tmp[k].data(),len,basis[k].data()+a);
         }
-        return Row(v.begin(),v.end());
     }
 };
 } // namespace mirch::extraction::rc
