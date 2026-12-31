@@ -1449,6 +1449,7 @@ public:
           state(c.size()), forcing(c.size()), scale(c.size()), stage_q(c.size()),
           charge(quadrature), dynamic(c.size()), rates(known_rates) {
         if (!rates.empty()) time_varying_charge = nonlinear = true;
+        bool integral = false;
         auto track = [&](int p, int n) {
             if (p >= 0 && n >= 0 && p != n) drops.emplace_back(p,n);
         };
@@ -1488,6 +1489,12 @@ public:
                 time_varying_charge = nonlinear = true;
             }
             if (d.physics && !d.physics->current_inputs.empty()) controlled = true;
+            // A linear idt law can close a regenerative path on its
+            // own, even with no G/E source or nonlinear device.
+            if (d.physics_count && d.physics && d.physics->behavior) {
+                auto law = d.physics->model->build.target<BehaviorLaw>();
+                integral |= std::ranges::any_of(law->states,[](const auto& s) { return !s.differentiate; });
+            }
             if (nonlinear_coil(d)) coils.push_back(&d);
             if (driven_storage(d)) {
                 time_varying_charge = nonlinear = true;
@@ -1587,8 +1594,8 @@ public:
         if (history) {
             feedback.emplace(std::move(*history));
             feedback->restart();
-        } else if (nonlinear || controlled) {
-            feedback.emplace(c, linear_charge, !quadrature && !projects);
+        } else if (nonlinear || controlled || integral) {
+            feedback.emplace(c, linear_charge, !quadrature && !projects, integral);
             if (!feedback->active() || driven.stable(c,stats)) feedback.reset();
         } else if (!projects && !iterate_stages() &&
                    std::ranges::any_of(stimuli,[](const Stimulus& drive) {
@@ -1784,7 +1791,10 @@ public:
     sdirk::EndpointError endpoint;
     Vec arrival;
 
-    void prepare_endpoint(const Switches* switches) {
+    void prepare_endpoint(const Switches* switches, bool projected) {
+        if (!switches && feedback && !feedback->integral_outputs().empty())
+            return endpoint.prepare_smooth(c,false,&feedback->integral_outputs());
+        if (projected) return;
         if (!switches && bipolar_ports) return endpoint.prepare_smooth(c,true);
 #ifdef MIRCH_BSIM4
         // Independent sinusoids are smooth drives too. Estimate the
@@ -2084,7 +2094,7 @@ public:
                     throw Error("E_NONFINITE", "Nonfinite projected state at " + c.names[i]);
                 double magnitude = std::max(std::abs(x[i]), std::abs(arriving[i]));
                 double tol = tolerance(i, contact_scale.magnitude(i,x,arriving,magnitude));
-                check_state(i, std::abs(a-gamma*b) / (factor * tol));
+                check_state(i, endpoint.defect(end-t,a-gamma*b,i) / (factor * tol));
                 continue;
             }
             double y = x[i] + last[i];
@@ -2491,7 +2501,9 @@ public:
                 history_h = end - t;
             }
         }
-        endpoint.commit(at_corner ? 0 : end-t,first,last,stage_q,delta_q);
+        if (!observed_last.empty())
+            endpoint.commit_projected(at_corner ? 0 : end-t,x,observed_first,observed_last);
+        else endpoint.commit(at_corner ? 0 : end-t,first,last,stage_q,delta_q);
         // Carry the low word through accepted steps only. Otherwise
         // rounding each update drifts off the filter constraint.
         for (int i : filter_variables)
@@ -2589,8 +2601,8 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         // Stage-charge quadrature requires unmodified stage equations.
         if ((observer && !restart_state) || tangent || charge || switches || !histories.empty())
             solver->disable_lift();
-        if (!limits.projects() && histories.empty() && !observer && !tangent && !restart_state)
-            solver->prepare_endpoint(switches);
+        if (histories.empty() && !observer && !tangent && !restart_state)
+            solver->prepare_endpoint(switches,limits.projects());
     };
     prepare_endpoint();
     auto verify = solver->has_feedback() ? regeneration_check(c,stats) : Sample{};

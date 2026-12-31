@@ -476,3 +476,27 @@ Vin' − 0.02 d is −12.51467 V/s. The time coordinate turns back.
 A 3 s run must fail on this branch. All methods now report a Newton
 failure near the fold at default tolerances. The solver does not classify
 the singularity itself.
+
+## Phase feedback and loaded gates
+
+On `d643c49` the Zepto phase detector could exhaust clock resolution
+when its clipped output left zero. For fixed RC and level-1 MOS
+feedback with voltage-driven integrators, SDIRK2 follows grounded
+behavioral voltages back to prescribed drives and integral states.
+It checks growth on those states and the controls driving their rates.
+Algebraic cycles keep their own growth tests. Unmeasured outputs in
+the chain and the plates of their gate capacitors use the endpoint
+curvature estimate. Queried voltages retain the interpolation test.
+
+Run `python3 tests/behavior/check.py out/mirch`. The [detector](phase.py)
+integrates the two filter voltages and oscillator phase independently
+by RK4 in 20 ps steps. At 500 ns the hard detector predicts 142.831 mV
+and the smooth detector 123.952 mV. These are transient samples.
+Neither establishes phase lock.
+
+The [gate test](storage.py) puts two integrals upstream of a clamp and
+a 3 fF MOS gate. Both rates contribute to the 2 V/µs ramp at clamp
+release. The 6 nA gate current stops at 400 ns, giving 2.4 fC in all.
+Voltage slope projection uses the integrands as the instantaneous
+state rates. Charge projection at release already includes these
+right limits, so the initial slope change must be applied only once.

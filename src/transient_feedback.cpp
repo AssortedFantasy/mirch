@@ -1,5 +1,6 @@
 #include "transient_feedback.hpp"
 #include "feedback_graph.hpp"
+#include "behavior_events.hpp"
 #include "prescribed_bridge.hpp"
 #include "bipolar.hpp"
 #include "compiled_plan.hpp"
@@ -17,10 +18,10 @@ bool nonlinear_storage(const Device& d) {
     return d.model.bipolar->stores_charge();
 }
 
-Feedback::Feedback(const Circuit& circuit, bool linear_charge, bool sample_integrals)
+Feedback::Feedback(const Circuit& circuit, bool linear_charge, bool sample_integrals, bool integrals)
     : c(circuit) {
     if (prescribed_bridge(c)) return;
-    locate_controls();
+    locate_controls(integrals && linear_charge);
     if (!active()) return;
     if (!drivers.empty()) drive.resize(c.nodes);
     if (!linear_charge) {
@@ -41,7 +42,7 @@ Feedback::Feedback(const Circuit& circuit, bool linear_charge, bool sample_integ
 // Locate gates and controlled sources participating in a feedback path.
 // A voltage imposed by an independent ideal source cannot transmit feedback
 // from a load to its driver. Remove such nodes before finding cycles.
-void Feedback::locate_controls() {
+void Feedback::locate_controls(bool integrals) {
     // A clamped terminal can still transmit feedback via its source
     // current. Keep sensed sources in the graph, including a branch
     // vertex for the actual F/H input. Unsensed rails stay fixed.
@@ -168,6 +169,46 @@ void Feedback::locate_controls() {
                      std::pair<int,int> companion = {-1,-1}) {
         if (a != b) probes.emplace_back(std::max(a,b), std::min(a,b), transistor, stored, gate, companion);
     };
+    // A steep limiter driven only by a clock and integral states can
+    // have arbitrarily large relative curvature at turn-on. Its output
+    // has no independent growing mode. Guard the integral increments
+    // and the inputs to their rates. Keep controls on algebraic cycles.
+    if (integrals && std::ranges::all_of(c.devices,[](const Device& d) {
+            if (d.kind==Kind::R || d.kind==Kind::V || d.kind==Kind::I || d.kind==Kind::C)
+                return true;
+            if (d.kind==Kind::NMOS || d.kind==Kind::PMOS) return d.model.level==1;
+            if (!d.physics || !d.physics->behavior || d.physics->reads_time ||
+                !d.physics->current_inputs.empty()) return false;
+            auto law = d.physics->model->build.target<BehaviorLaw>();
+            return law && !law->dynamic_condition &&
+                   !std::ranges::any_of(law->states,&BehaviorLaw::State::differentiate);
+        })) {
+        vector<const Device*> pending;
+        for (const auto& d : c.devices) if (d.physics && d.physics->behavior && d.branch>=0) {
+            int output = std::max(d.pin[0],d.pin[1]);
+            if (std::min(d.pin[0],d.pin[1])>=0 || output<0) continue;
+            for (int i=2; i<d.physics->model->num_external_ports(); ++i)
+                if (same(d.physics->resolved_pins[i],output)) {
+                    pending.push_back(&d);
+                    break;
+                }
+        }
+        auto known = [&](int i) { return i<0 || fixed[i] || (!derived.empty() && derived[i]); };
+        while (!pending.empty()) {
+            auto count = pending.size();
+            std::erase_if(pending,[&](const Device* d) {
+                if (!BehaviorSlope::constrained(*d,[&](int p,int n){ return known(p) && known(n); }))
+                    return false;
+                if (derived.empty()) derived.resize(c.size());
+                derived[std::max(d->pin[0],d->pin[1])] = true;
+                derived[d->branch] = true;
+                for (int i=0; i<d->physics_count; ++i)
+                    probes.emplace_back(d->physics_start+i,-1,false,false).integral = true;
+                return true;
+            });
+            if (pending.size()==count) break;
+        }
+    }
     for (const auto& d : c.devices) {
         auto [p,n,u,v] = d.pin;
         if (reads_current(d) && (same(d.control,p) || same(d.control,n)))
@@ -180,6 +221,7 @@ void Feedback::locate_controls() {
         if (d.physics && d.physics->behavior)
             for (int j=2; j<d.physics->model->num_external_ports(); ++j) {
                 int control = d.physics->resolved_pins.at(j);
+                if (!derived.empty() && control>=0 && derived[control]) continue;
                 if (same(control,p) || same(control,n)) guard(control,-1,false);
             }
         bool transistor = d.kind == Kind::NMOS || d.kind == Kind::PMOS ||
@@ -312,7 +354,7 @@ double Feedback::check(const Trial& trial, double error) {
             integral_error = std::max(integral_error, change/tol);
         }
     }
-    for (const auto& [p,n,transistor,stored,gate,companion,motion_other,swing,mean_h,prior,rate,winding] : probes) {
+    for (const auto& [p,n,transistor,stored,gate,companion,motion_other,swing,mean_h,prior,rate,winding,integral] : probes) {
         double a = get(first,p) - get(first,n);
         double b = get(last,p) - get(last,n);
         // For a stable real pole gamma <= a/b <= 1. MOS terminals
@@ -340,7 +382,10 @@ double Feedback::check(const Trial& trial, double error) {
             // A source in the feedback loop can also transmit the
             // rounding of a much larger input common mode. Include
             // only direct coupling, capped below absolute tolerance.
-            limit += std::min(absolute, 0.01*swing);
+            // An integral carries the feedback mode itself. Borrow only
+            // the small motion allowance used for transistor controls.
+            double history = integral ? std::min(0.01,2*c.opt.rtol) : 0.01;
+            limit += std::min(absolute, history*swing);
             if (!coupled.empty() && p < c.nodes)
                 limit += std::min(0.05*absolute, 8*eps*(get(coupled_bias,p)+get(coupled_bias,n)));
         } else {
@@ -420,7 +465,7 @@ void Feedback::commit(const Vec& first, const Vec& last, double h, bool at_corne
         }
     }
     prior_h = at_corner ? 0 : h;
-    for (auto& [p,n,transistor,stored,gate,companion,motion_other,swing,mean_h,prior,rate,winding] : probes) {
+    for (auto& [p,n,transistor,stored,gate,companion,motion_other,swing,mean_h,prior,rate,winding,integral] : probes) {
         double a = get(first,p)-get(first,n), b = get(last,p)-get(last,n);
         prior = a - gamma*b;
         rate = b - ratio*a; // Endpoint rate times gamma*h for a linear storage state.

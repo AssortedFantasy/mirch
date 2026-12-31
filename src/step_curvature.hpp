@@ -26,10 +26,22 @@ public:
     // high curvature even when only the load voltage is queried.
     // Preserve interpolation on both terminals of every measurement.
     // Regeneration and nonlinear chord checks are independent of this.
-    void prepare_smooth(const Circuit& c, bool conduction = false) {
+    void prepare_smooth(const Circuit& c, bool conduction = false, const vector<bool>* outputs = nullptr) {
         for (const auto& q : c.queries)
             if (q.current || q.power || q.device_current >= 0) return;
         interpolate.resize(c.size());
+        if (outputs) {
+            for (int i=0; i<c.size(); ++i) interpolate[i] = !(*outputs)[i];
+            // A gate overlap carries the same curvature to its other
+            // plate. Estimate its endpoint error as a difference, still
+            // checking every observed voltage and transistor control.
+            for (const auto& d : c.devices)
+                if ((d.kind==Kind::NMOS || d.kind==Kind::PMOS) &&
+                    d.pin[1]>=0 && (*outputs)[d.pin[1]]) {
+                    if (d.model.cgs && d.pin[2]>=0) interpolate[d.pin[2]] = false;
+                    if (d.model.cgd && d.pin[0]>=0) interpolate[d.pin[0]] = false;
+                }
+        }
         for (const auto& q : c.queries) {
             if (q.index >= 0) interpolate[q.index] = true;
             if (q.negative >= 0) interpolate[q.negative] = true;
@@ -130,6 +142,13 @@ public:
         if (prior_flow.empty() || interpolate[i]) return std::abs(d);
         trial_flow[i] = d;
         return active() ? estimate(h,d,prior_flow[i]) : std::abs(d);
+    }
+
+    void commit_projected(double h, const Vec& x, const Vec& first, const Vec& last) {
+        if (previous.empty()) return;
+        last_h = h;
+        for (size_t i=0; i<previous.size(); ++i)
+            previous[i] = (first[i]-x[i])-gamma*(last[i]-x[i]);
     }
 
     void commit(double h, const Vec& first, const Vec& last, const Vec& first_q, const Vec& last_q) {

@@ -29,7 +29,7 @@ class Feedback {
         double companion_motion = 0;
         double swing = 0, mean_h = 0;
         double prior_defect = 0, prior_rate = 0;
-        bool winding = false;
+        bool winding = false, integral = false;
         auto operator<=>(const Control&) const = default;
     };
 
@@ -39,16 +39,18 @@ class Feedback {
     Vec coupled_bias;
     vector<const Query*> sampled_charge;
     vector<Control> probes;
+    vector<bool> derived;
     vector<std::array<int,4>> compact_pins;
     Vec port_motion, port_bias;
     double prior_h = 0;
     int limiting_p = -1, limiting_n = -1;
     double limiting_error = 0;
 
-    void locate_controls();
+    void locate_controls(bool integrals);
 
 public:
-    Feedback(const Circuit&, bool linear_charge, bool sample_integrals);
+    Feedback(const Circuit&, bool linear_charge, bool sample_integrals, bool integrals = false);
+    const vector<bool>& integral_outputs() const { return derived; }
     bool active() const { return !probes.empty(); }
     // G/E control terminals and F/H sensor branches for the static KCL projection.
     vector<bool> controllers() const;

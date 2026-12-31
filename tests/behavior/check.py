@@ -11,6 +11,7 @@ from conditional import conditional
 from coupled import coupled
 from derivative import derivative
 from feedback import feedback
+from phase import phase_detector
 from storage import storage
 
 
@@ -727,6 +728,7 @@ check(solve("""Bgate out 0 v={idt(if(time>1u,1Meg,2Meg),1)}
 .measure after v(out) at=2u
 """), before=2.6, after=4)
 storage(solve)
+phase_detector(solve)
 derivative(solve)
 for expr in ("ddt(if(time>1u,1,0))", "ddt(floor(time))", "ddt(ddt(time))"):
     solve(probe % expr, error="E_BEHAVIOR")
