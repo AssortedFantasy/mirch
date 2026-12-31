@@ -869,6 +869,16 @@ struct Modes : rc::Metric {
                 if (jobs.size()>limit) return false;
             }
         }
+        // In a forest driven only through fixed pads the DC
+        // voltage at every tap is its rail voltage. The normalized
+        // drive has support only at the roots. Avoid constructing a
+        // full state per launch or pairing every launch with every tap.
+        const bool pads=!mesh && !group.sensing && group.loads.empty() && group.plates.empty();
+        vector<int> roots;
+        if (pads) {
+            for (int i=0;i<n;++i) if (parent[i]<0 && tree[rail[i]].drive) roots.push_back(i);
+        }
+        if (patterns.size()*(pads ? roots.size() : size_t(n))>32000000) return false;
         for (auto& [t,batch]:jobs) {
             batch.increment.resize(patterns.size());
             batch.variation.resize(patterns.size());
@@ -877,6 +887,24 @@ struct Modes : rc::Metric {
                 batch.increment[id]+=v;
                 batch.variation[id]+=std::abs(v);
             }
+            if (pads) {
+                // Sum increments separately from the initial bias.
+                // Rounding each absolute rail at t before taking a
+                // differential reading can erase a small signal.
+                Row move(sources.size()),span(sources.size());
+                for (const auto& [direction,id]:patterns)
+                    for (size_t k=0;k<sources.size();++k) {
+                        move[k]+=batch.increment[id]*direction[k];
+                        span[k]+=batch.variation[id]*std::abs(direction[k]);
+                    }
+                Excitation change{*this,&move}, variation{*this,&span};
+                for (auto& r:batch.checks) {
+                    auto [a,b,_]=group.probes[r.probe].first.terms.front();
+                    int u=tree[a].rail,v=tree[b].rail;
+                    r.value=change(u)-change(v);
+                    r.error=eps*(4+segments.size()+patterns.size())*(variation(u)+variation(v));
+                }
+            }
         }
         if (group.sensing && !prepare_contacts()) return false;
         rc::PlateLift plates;
@@ -884,6 +912,11 @@ struct Modes : rc::Metric {
         rc::Snapshot solve(*this,patterns.size());
         for (const auto& [direction,id]:patterns) {
             Excitation change{*this,&direction};
+            if (pads) {
+                auto drive=[&](int i){return change(rail[i])/root_r[i];};
+                if (!solve.add(id,roots,drive,0)) return false;
+                continue;
+            }
             Row step(n),drive(n);
             auto correction=bias(change,step,drive);
             // The instantaneous DC profile and the lag have distinct
@@ -938,8 +971,15 @@ struct Modes : rc::Metric {
         // projections for unused future edges.
         double stop=0;
         for (const auto& [_,indices]:group.probes) stop=std::max(stop,timeline.horizon(indices));
+        // Many independent launches can have interleaved knots.
+        // Allow more in a shared snapshot, where no receiver
+        // history is required. Bound the work to scan the sources.
+        const size_t outputs=group.probes.size();
+        size_t max_segments=256;
+        if (n>direct_limit && outputs>=8 && !caps.empty())
+            max_segments=std::clamp<size_t>(8000000/(1+sources.size()+group.loads.size()),256,4096);
         for (double start=0; start<stop;) {
-            if (segments.size()>=256) return false;
+            if (segments.size()>=max_segments) return false;
             double end=stop;
             for (int s:sources) end=std::min(end,tree[s].drive->source.next(start));
             for (const auto& load:group.loads) end=std::min(end,load.source->source.next(start));
@@ -971,15 +1011,14 @@ struct Modes : rc::Metric {
         // Project on the smaller side of a many-to-many request.
         // Bound actual space and work instead of limiting the number
         // of pads. A reciprocal block lives for just one receiver.
-        size_t outputs=group.probes.size();
         bool many=!caps.empty() && patterns.size()>4;
-        if (many && n>direct_limit && outputs>=8 && patterns.size()*size_t(n)<=32000000) {
+        if (many && n>direct_limit && outputs>=8) {
             if (snapshots(c,timeline,segments,patterns,count)) return true;
             contacts.clear();
         }
         bool dual=many && (outputs<=4 || (n>direct_limit && outputs<=patterns.size()));
         size_t proposals=dual ? outputs : patterns.size();
-        if (outputs*(segments.size()+1)>4000000 ||
+        if (segments.size()>256 || outputs*(segments.size()+1)>4000000 ||
             (n>direct_limit && !caps.empty() && proposals*n>4*262144) ||
             (!dual && std::min(n,rc::max_order)*outputs*patterns.size()>4000000)) return false;
         if (group.sensing && !dual && !patterns.empty() && !caps.empty() && !prepare_contacts())

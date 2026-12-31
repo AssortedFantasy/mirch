@@ -1,5 +1,7 @@
 #pragma once
 #include "extraction/rc_metric.hpp"
+#include <ranges>
+#include <span>
 
 // Voltages across the network at a common time. Instead of projecting
 // from each end of a transfer, combine *all* launches before applying
@@ -16,9 +18,11 @@ class Snapshot {
             // The argument of cos is an integer multiple of pi/(2N).
             // Reduce modulo 2pi first, including at the high orders.
             for (int j=0;j<count;++j) {
-                Real angle=pi*(2*j+1)/(2*count);
-                Real x=std::cos(angle);
-                rate[j]=(1-x)/(1+x);
+                // tan^2(theta/2) avoids cancellation at the two
+                // endpoints. Evaluate only in the first octant.
+                int m=2*std::min(j,count-1-j)+1;
+                Real t=std::tan(pi*m/(4*count));
+                rate[j]=j<count/2 ? t*t : 1/(t*t);
                 for (int k=0;k<count;++k) {
                     int l=((2*j+1)*k)%(4*count);
                     transform[k][j]=std::cos(pi*l/(2*count))*(k ? 2 : 1)/count;
@@ -32,7 +36,6 @@ class Snapshot {
     // with phi(z)=(1-exp(-z))/z. For each time band s interpolate
     // this function in x=(M-s)/(M+s), on [-1,1] including M=0.
     struct Ramp { int id; Real age, width, scale; };
-    std::map<Real,vector<Ramp>> bands;
     struct Drive {
         vector<int> index;
         Row value;
@@ -49,45 +52,51 @@ class Snapshot {
         return std::sqrt(std::inner_product(a.begin(),a.end(),a.begin(),Real(0)));
     }
 
-    static Real band(Real t) {
-        int e=std::ilogb(t);
-        return std::ldexp(Real(1),e-((e%4+4)%4)-2);
-    }
+    // Cover every nonzero age in a group by [4s,64s]. A short
+    // ramp uses the entire interval [a,a+w]. A long one is two
+    // integrals from zero, each requiring just its upper endpoint.
+    // Never subtract two late ages to recover a short ramp. They
+    // can round to the same clock.
+    static Real youngest(const Ramp& r) { return r.age ? r.age : r.width; }
 
-    // Average over [a,a+w] in a single band, or integrate from
-    // zero to its endpoints separately. Never difference two late
-    // ages to recover a short ramp. They can round to the same clock.
-    void split(int id,Real age,Real width,Real slope) {
+    static void split(vector<Ramp>& ramps,int id,Real age,Real width,Real slope) {
         if (width>=age) {
             Real end=age+width;
-            bands[band(end)].push_back({id,0,end,slope*end});
-            if (age) bands[band(age)].push_back({id,0,age,-slope*age});
-        } else {
-            Real s=band(age);
-            Real first=std::min(width,64*s-age);
-            bands[s].push_back({id,age,first,slope*first});
-            if (width>first) bands[16*s].push_back({id,64*s,width-first,slope*(width-first)});
-        }
+            ramps.push_back({id,0,end,slope*end});
+            if (age) ramps.push_back({id,0,age,-slope*age});
+        } else ramps.push_back({id,age,width,slope*width});
     }
 
     // DCT on the scalar source kernels. Combining opposite drive
     // corners here leaves just one vector-valued series per band.
     using Weights=std::map<int,Coeff>;
-    bool weights(Real s,const vector<Ramp>& ramps,Weights& columns) {
+    int weights(Real s,std::span<const Ramp> ramps,Weights& columns) {
         static const Table table;
-        if (!(s>0 && std::isfinite(1/s))) return false;
+        if (!(s>0 && std::isfinite(1/s))) return 0;
         Real variation=0;
+        Row scales(drives.size()),envelope(system.n);
+        Weights compensation;
         for (auto [id,a,w,scale]:ramps) {
             auto& values=columns[id];
+            auto& low=compensation[id];
+            scales[id]+=std::abs(scale);
             variation+=std::abs(scale)*drives[id].magnitude;
             for (int j=0;j<count;++j) {
                 Real x=(w/s)*table.rate[j];
                 Real phi=x ? -std::expm1(-x)/x : 1;
-                values[j]+=scale*phi*std::exp(-(a/s)*table.rate[j]);
+                Real term=scale*phi*std::exp(-(a/s)*table.rate[j]);
+                Real sum=values[j]+term;
+                low[j]+=Metric::remainder(values[j],term,sum);
+                values[j]=sum;
             }
         }
-        for (auto& [_,column]:columns) {
-            Coeff samples=column;
+        for (auto& [id,column]:columns) {
+            const auto& d=drives[id];
+            for (size_t i=0;i<d.index.size();++i)
+                envelope[d.index[i]]+=scales[id]*std::abs(d.value[i]);
+            const auto& low=compensation.at(id);
+            Coeff samples;
+            for (int j=0;j<count;++j) samples[j]=column[j]+low[j];
             for (int k=0;k<count;++k) {
                 const auto& row=table.transform[k];
                 Real sum=0,tail=0;
@@ -101,21 +110,42 @@ class Snapshot {
         }
         // Separate uniform interpolation error and a working precision
         // allowance for scalar kernel evaluation and the transform.
-        error+=variation*(5e-16L+(64*count+4*ramps.size())*eps);
-        return std::isfinite(error);
+        // The rounding allowance per coefficient acts on the
+        // assembled vector. Bound each component before taking its
+        // norm. Distinct pads need not have collinear errors. Keep
+        // the independent interpolation bound per input kernel.
+        Real allowance=variation*5e-16L+64*count*eps*norm(envelope);
+        // Discard only a tail with small *total* norm. Every T_k(X)
+        // has norm at most one, even on a floating capacitor island.
+        // Charge the omitted terms on top of interpolation error.
+        // Keep the truncation itself close to interpolation noise
+        // even if the working-precision estimate is much larger.
+        Real budget=std::min(allowance,variation*(5e-16L+count*eps));
+        Real tail=0;
+        int terms=count;
+        while (terms>1) {
+            Real bound=tail;
+            for (const auto& [id,c]:columns)
+                bound+=drives[id].magnitude*std::abs(c[terms-1]);
+            if (!(bound<=budget)) break;
+            tail=bound;
+            --terms;
+        }
+        error+=allowance+tail;
+        return std::isfinite(error) ? terms : 0;
     }
 
     // X=I-2(I+M/s)^-1 is a contraction. An error in recurrence
     // row k amounts to perturbing coefficient k. It reaches the
     // answer through T_k(X), also a contraction. Check every solve
     // on the original capacitor stencil, including both plates.
-    bool clenshaw(Real s,const Weights& columns,Row& lag,Real rounding) {
+    bool clenshaw(Real s,const Weights& columns,int terms,Row& lag,Real rounding) {
         if (!graph.factor<Real>(factor,nullptr,1/s)) return false;
         const int n=system.n;
         Row a(n),b(n),y(n),x(n),work(n);
-        for (int k=count-1;k>=0;--k) {
+        for (int k=terms-1;k>=0;--k) {
             Real mult=k ? 2 : 1;
-            if (k!=count-1) {
+            if (k!=terms-1) {
                 system.shifted(graph,factor,a,x,y);
                 system.voltage(y,x);
                 Row residual=system.residual(y,x,-s);
@@ -153,22 +183,26 @@ class Snapshot {
 public:
     Snapshot(const Metric& metric,size_t patterns):drives(patterns),system(metric) {}
 
-    bool add(int id,const Row& drive,Real plate) {
+    template<class Range,class Value>
+    bool add(int id,const Range& index,Value value,Real plate) {
         auto& d=drives[id];
-        d.plate=plate;
-        d.magnitude=norm(drive);
-        if (!std::isfinite(d.plate+d.magnitude)) return false;
-        for (int i=0;i<system.n;++i) if (drive[i]) {
+        for (int i:index) if (Real x=value(i)) {
             if (++entries>4000000) return false;
             d.index.push_back(i);
-            d.value.push_back(drive[i]);
+            d.value.push_back(x);
         }
-        return true;
+        d.plate=plate;
+        d.magnitude=norm(d.value);
+        return std::isfinite(d.plate+d.magnitude);
+    }
+
+    bool add(int id,const Row& drive,Real plate) {
+        return add(id,std::views::iota(0,system.n),[&](int i){return drive[i];},plate);
     }
 
     template<class Segments>
     Real solve(const Segments& segments,double time,Real rounding,Row& lag) {
-        bands.clear();
+        vector<Ramp> ramps;
         error=0;
         for (auto [start,end,id,slope]:segments) {
             if (start>=time) break;
@@ -178,14 +212,33 @@ public:
             // exp(-a/m)-exp(-(a+w)/m) <= w/(a+w), by concavity.
             error+=std::abs(slope)*drives[id].plate*((Real(stop)-start)/(Real(time)-start));
             if (!drives[id].magnitude) continue;
-            split(id,Real(time)-stop,Real(stop)-start,slope);
+            split(ramps,id,Real(time)-stop,Real(stop)-start,slope);
         }
-        if (bands.size()>16 || (!bands.empty() && graph.order.empty() && !system.joint(graph)))
-            return infinity;
+        if (!ramps.empty() && graph.order.empty() && !system.joint(graph)) return infinity;
         lag.assign(system.n,0);
-        for (const auto& [s,ramps]:bands) {
+        std::sort(ramps.begin(),ramps.end(),[](const Ramp& a,const Ramp& b) {
+            return youngest(a)<youngest(b);
+        });
+        // Anchor at the first actual age. A fixed logarithmic grid
+        // would pay for two factors on opposite sides of a tick.
+        int bands=0;
+        std::span<const Ramp> pending(ramps);
+        while (!pending.empty()) {
+            if (++bands>16) return infinity;
+            Real lo=youngest(pending.front()),hi=lo;
+            size_t take=0;
+            for (const auto& r:pending) {
+                Real end=r.age+r.width;
+                if (end>16*lo) break;
+                hi=std::max(hi,end);
+                ++take;
+            }
+            if (!take) return infinity;
+            Real s=std::clamp((lo/16)*std::sqrt(hi/lo),hi/64,lo/4);
             Weights columns;
-            if (!weights(s,ramps,columns) || !clenshaw(s,columns,lag,rounding)) return infinity;
+            int terms=weights(s,pending.first(take),columns);
+            if (!terms || !clenshaw(s,columns,terms,lag,rounding)) return infinity;
+            pending=pending.subspan(take);
         }
         return error;
     }

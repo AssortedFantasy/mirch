@@ -1,4 +1,4 @@
-"""Drive many independent edges on a coupled bus and check the quiet receiver."""
+"""Drive a coupled bus. Check the quiet receiver or read every tap at one instant."""
 from pathlib import Path
 import argparse
 import io
@@ -79,6 +79,12 @@ def circuit(args, wire, ohms, edges, samples):
             name = f"V{i} a{i} 0"
         rows.append(f"{name} pulse({lo} {hi} {t}p {width}p {width}p 1n 2n)")
     rows.append(".tran to=300p")
+    if args.snapshot_ps:
+        for i in range(args.lanes):
+            for j in range(1, args.sections+1):
+                node = f"y{i}" if j == args.sections else f"Xwire.{wire.nodes[f'd{i}:{j}']}"
+                rows.append(f".measure x{i}_{j} v({node}) at={args.snapshot_ps}p")
+        return "\n".join(rows)+"\n.end\n"
     victim = f"v(y{args.lanes//2})"
     rows += [f".measure v{k} {victim} at={t}p" for k, t in enumerate(samples)]
     rows += [f".measure crest {victim} max", f".measure dip {victim} min"]
@@ -94,21 +100,52 @@ def predict(args, ohms, edges, samples):
     lateral = np.diff(np.eye(n), axis=0)
     c = (60*np.eye(n)+90*lateral.T@lateral)/m
     tau, u = np.linalg.eigh(root[:, None]*c*root[None, :])
-    path = np.diff(np.eye(m), axis=0)
-    g = path.T@path
-    g[0, 0] += 1.
     if args.mesh:
+        path = np.diff(np.eye(m), axis=0)
+        g = path.T@path
+        g[0, 0] += 1.
         for k in range(2, m, 4):
             g[k, k] += .5
             g[k-2, k-2] += .5
             g[k, k-2] = g[k-2, k] = -.5
-    conductance, v = np.linalg.eigh(g)
+        conductance, v = np.linalg.eigh(g)
+    else:
+        # A grounded left end and an open right end give sine
+        # modes with v[0]=0 and v[m+1]=v[m] in one-based indexing.
+        # Avoid losing the small eigenvalues on long lines.
+        angle = np.pi*(2*np.arange(m)+1)/(2*m+1)
+        conductance = 4*np.sin(angle/2)**2
+        v = (2/np.sqrt(2*m+1))*np.sin(np.outer(np.arange(1, m+1), angle))
     rates = conductance[None, :]/tau[:, None]
     assert rates.min() > 0
+    if args.snapshot_ps:
+        # Resolve both axes of the bus. The transverse modes see
+        # independent longitudinal RC lines. Include initial DC on
+        # falling lanes, which the quiet receiver alone cannot see.
+        t = args.snapshot_ps
+        z = np.zeros_like(rates)
+        drive = (v[-1]/m if args.current else v[0])/conductance
+        for i, (start, width, sign) in enumerate(edges):
+            if not sign:
+                continue
+            ramp = min(width, max(0., t-start))
+            if ramp:
+                lag = -np.expm1(-rates*ramp)/(rates*ramp)*np.exp(-rates*(t-start-ramp))
+            else:
+                lag = 0.
+            if args.plates:
+                plate = u[i]*root[i]*(30/m)/tau
+                z += np.outer(plate, v.sum(axis=0))*sign*(ramp/width)*lag
+            else:
+                wave = float(sign < 0)+sign*(ramp/width)*(1-lag)
+                z += np.outer(u[i]/root[i], drive)*wave
+        return root[:, None]*(u @ z @ v.T)
+
     probe = n//2
     longitudinal = v[-1]*(v[-1]/m if args.current else v[0])/conductance
     # Other lanes' initial DC offsets cannot reach the quiet line.
-    assert abs(longitudinal.sum()-(np.linalg.inv(g)[-1, -1]/m if args.current else 1)) < 1e-9
+    scale = np.linalg.inv(g)[-1, -1]/m if args.mesh and args.current else 1.
+    assert abs(longitudinal.sum()-scale) < 1e-9
     if args.plates:
         # Momentary divider when a remote plate moves. C^-1 is the
         # transverse eigenvector transform weighted by 1/tau.
@@ -140,12 +177,15 @@ def main():
     drive = cli.add_mutually_exclusive_group()
     drive.add_argument("--current", action="store_true", help="inject at the far ends")
     drive.add_argument("--plates", action="store_true", help="switch outside capacitor plates")
+    cli.add_argument("--snapshot-ps", type=float, help="check every bus node at a common time (ps)")
     cli.add_argument("--mesh", action="store_true", help="add longitudinal bypasses")
     cli.add_argument("--save", type=Path, help="new folder for the SPEF and native replay")
     cli.add_argument("--timeout", type=float, default=60.)
     args = cli.parse_args()
     if not (2 <= args.lanes <= 240 and 2 <= args.sections <= 1024):
         cli.error("use 2..240 lanes and 2..1024 sections")
+    if args.snapshot_ps is not None and not 0 < args.snapshot_ps <= 300:
+        cli.error("request a snapshot time in (0,300] ps")
     start = time.perf_counter()
     ohms = [(1+.13*(i%4))*900/args.sections for i in range(args.lanes)]
     samples = [5, 10, 15, 20, 30, 50, 80, 125, 170, 240, 290]
@@ -165,16 +205,25 @@ def main():
         raise RuntimeError(proc.stderr or proc.stdout[:600])
     row = json.loads(proc.stdout)
     actual = {k: r["value"] for k, r in row["results"].items()}
-    measured = np.array([actual[f"v{i}"] for i in range(len(samples))])
+    if args.snapshot_ps:
+        measured = np.array([[actual[f"x{i}_{j}"] for j in range(1, args.sections+1)]
+                             for i in range(args.lanes)])
+    else:
+        measured = np.array([actual[f"v{i}"] for i in range(len(samples))])
     end = time.perf_counter()
     expected = predict(args, ohms, edges, samples)
     worst = float(np.max(np.abs(expected-measured)))
+    if args.snapshot_ps:
+        i, j = map(int, np.unravel_index(np.abs(expected-measured).argmax(), expected.shape))
+        details = dict(snapshot_ps=args.snapshot_ps, observations=measured.size,
+                       worst_lane=i, worst_section=j+1, measured_V=measured[i, j], reference_V=expected[i, j])
+    else:
+        details = dict(crest_V=actual["crest"], dip_V=actual["dip"], samples_ps=samples,
+                       measured_V=measured.tolist(), reference_V=expected.tolist())
     print(json.dumps(dict(lanes=args.lanes, sections=args.sections, seed=args.seed,
                           mesh=args.mesh, current=args.current, plates=args.plates, method=row["stats"]["method"],
                           dispatch=row["stats"].get("dispatch"), steps=row["stats"]["steps"],
-                          elapsed_s=end-start, solve_s=end-launch, crest_V=actual["crest"],
-                          dip_V=actual["dip"], samples_ps=samples, measured_V=measured.tolist(),
-                          reference_V=expected.tolist(), worst_V=worst)))
+                          elapsed_s=end-start, solve_s=end-launch, **details, worst_V=worst)))
     if not math.isfinite(worst) or worst > 1e-5 or (
             row["stats"]["method"].startswith("rc-") and worst > 1e-8):
         raise SystemExit("voltage discrepancy against the tensor-product control")

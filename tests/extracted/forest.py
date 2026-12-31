@@ -862,6 +862,31 @@ Cm y z 50f
             check(data["results"], f"mid{i}_{t}", "V", (supply+ideal(t))/2, 1e-11)
             check(data["results"], f"diff{i}_{t}", "V", (supply-ideal(t))/2, 1e-11)
 
+    # More than 256 distinct knots across the pads. Sum the KCL rows
+    # to cancel every coupling, leaving a known 1 ns common mode. A
+    # partially switched pad and a large common bias exercise the
+    # instantaneous DC contribution to a differential reading.
+    bus = ["Vref ref 0 1e9"]
+    lanes = 136
+    for i in range(lanes):
+        bus += [f"V{i} a{i} 0 pulse(1e9 1000000001 {1+2*i}p .5p .5p 2n 5n)",
+                f"R{i} a{i} y{i} 1k", f"C{i} y{i} 0 1p"]
+        if i:
+            bus.append(f"Cc{i} y{i} y{i-1} {i}f")
+    bus.append(".tran to=400p")
+    for j, t in enumerate((267.123, 400)):
+        for i in range(lanes):
+            bus.append(f".measure at{j}y{i} v(y{i},ref) at={t}p")
+    data = solve("\n".join(bus)+"\n", "--extract")
+    assert data["stats"]["method"] == "rc-snapshot", data["stats"]
+    for j, t in enumerate((267.123, 400)):
+        def common(dt):
+            w = min(.5, max(0, dt))
+            return (w+1000*math.expm1(-w/1000)*math.exp((w-dt)/1000))/.5
+        mean = math.fsum(data["results"][f"at{j}y{i}"]["value"] for i in range(lanes))/lanes
+        target = math.fsum(common(t-1-2*i) for i in range(lanes))/lanes
+        assert abs(mean-target) < 1e-12, (t, mean, target)
+
     # KCL fixes the difference on the last arm at R*i, even with a
     # moving hub. A purely algebraic differential observation must
     # not force the dynamic observations back to time stepping.

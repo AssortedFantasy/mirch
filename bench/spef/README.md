@@ -622,6 +622,8 @@ gives one scalar decay. Convolve its exponential with every input ramp
 and transform back to the quiet receiver. Compare eleven voltage samples.
 The peak search itself is outside this check. `--mesh` adds longitudinal
 bypass resistors. `--current` excites the far ends with current sources.
+Use [`--snapshot-ps`](snapshot.md#all-taps-of-a-distributed-bus) to check
+every tap at a common time, including the driven lines.
 
 With the reciprocal solve added to `526740d`, two Linux machines (ARM64
 and x86-64) each ran 444 cases. Vary the seed, lane and section counts

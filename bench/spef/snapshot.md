@@ -64,11 +64,12 @@ ramp still in progress at the requested time. Moving capacitor plates
 use the [same checked lift](../../src/extraction/rc_plates.hpp) as
 reciprocal projection.
 
-Group ages by factors of 16 and choose $s$ so each normalized age is
-in $[4,64]$. Interpolate in $x=(m-s)/(m+s)$ at 96 Chebyshev zeros.
+Start each band at the youngest remaining age and include whole
+intervals up to 16 times that age. Choose $s$ so the normalized ages
+lie in $[4,64]$. Interpolate in $x=(m-s)/(m+s)$ at 96 Chebyshev zeros.
 An old short ramp uses the average of $e^{-t/m}$ over its duration.
-Split across a band boundary and use `expm1` with the original width,
-since even a nonzero ramp can have identical rounded ages. If $w\ge a$,
+Use `expm1` with the original width, since even a nonzero ramp can
+have identical rounded ages. If $w\ge a$,
 use the integrals from zero to $a+w$ and to $a$. The sum of absolute
 endpoint multipliers relative to the ramp increment is at most three.
 
@@ -107,8 +108,13 @@ $5\times10^{-16}$ in exact arithmetic.
 
 The [implementation](../../src/extraction/rc_snapshot.hpp) adds a
 separate floating-point allowance and checks each shifted solve on the
-original capacitor stencil. An error in recurrence row $k$ perturbs the
-output through $T_k(X)$, with norm at most one. The solve residual costs
+original capacitor stencil. For each coefficient, sum absolute excitation
+magnitudes per coordinate before taking the norm for scalar roundoff.
+A separate bound covers interpolation for each launch. An error in
+recurrence row $k$ perturbs the output through $T_k(X)$, with norm at
+most one. This also lets us omit the high orders when the **sum** of
+the remaining coefficient norms is small. Add that whole sum to the
+error estimate. The solve residual costs
 at most four times its norm, twice on the final row. Each probe must
 pass its own error test before any result is returned. If that fails,
 the regular projection and transient paths remain available. The
@@ -135,3 +141,43 @@ OPENBLAS_NUM_THREADS=1 python3 bench/spef/irregular.py --snapshot-ps 120.2 \
   --first 1212 --seeds 40 --sizes 53 81 96 144 225 295 383 509 \
   --subdivide --currents --jobs 4
 ```
+
+## All taps of a distributed bus
+
+How much does the answer change between two neighboring sections?
+The [bus check](stagger.py) emits a SPEF, reads it back, observes every
+node at one instant and checks the result against a separable solution.
+The transverse modes come from a lane-sized symmetric eigensolve.
+For an open line of $m$ resistors the longitudinal eigenvalues are
+$4\sin^2((2k+1)\pi/(4m+2))$ for $0\le k<m$. This avoids recovering
+a slow pole by differencing large numbers. With `--mesh` the extra
+resistors require a second eigensolve. Use NumPy and allow about
+1 GiB for the largest case. Omit `--save` to skip keeping the inputs.
+
+```sh
+OPENBLAS_NUM_THREADS=1 python3 bench/spef/stagger.py 240 1024 --seed 104 \
+  --snapshot-ps 290 --save out/full-bus
+OPENBLAS_NUM_THREADS=1 python3 bench/spef/stagger.py 155 243 --seed 104 \
+  --snapshot-ps 290 --mesh --current
+OPENBLAS_NUM_THREADS=1 python3 bench/spef/stagger.py 192 260 --seed 104 \
+  --snapshot-ps 184 --plates
+```
+
+On Linux x86-64 the first deck at `01f7d48` exceeded a 45 s timeout.
+With shared age bands and sparse launches the simulator returned all
+245,760 readings in 7.7 s including JSON. Generating the input through
+reading the output took 12.9 s. The largest difference was 14 fV.
+This is a synthetic bus. Its separability helps the independent check.
+Mirch sees individual R and C cards, without the lane structure.
+
+Two limits matter here. A typical local minimum-degree order on this
+grid needs more than a billion pair updates. If it exceeds the work or
+storage limit Mirch retries with [nested separators](../../src/extraction/rc_separator.hpp).
+A breadth-first level disconnects the surrounding levels even without
+coordinates. Keep a thin balanced level until its interiors have been
+processed. The retry fits the original limits of $2^{29}$ pair updates
+and $2^{23}$ row entries. A highly connected network can still exceed
+them. Also, the staggered launches have more than 256 combined intervals.
+Snapshots can process up to 4,096, subject to the cost of scanning the
+sources. On a voltage-driven tree, only the root resistors need drive
+entries. A mesh or moving capacitor plate may require dense drives.
