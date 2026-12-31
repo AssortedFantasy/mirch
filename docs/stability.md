@@ -15,6 +15,12 @@ faster - gm=3m --stb --probe Vloop --band 1 1Meg 91
 CASES
 ```
 
+For linear feedback blocks with algebraic constraints or coupled storage,
+the stability check can use the sparse determinant through 64 unknowns
+when a diagonal feedback bound does not apply. Work and rounding limits
+can still leave the result `unknown`. The [buffered RC ring](../tests/stability/check.py)
+checks a change from zero to two growing modes.
+
 The default output is JSON. In a [Python study](stream.md),
 use `answer = design.stb("Vloop", band=(1, 1e6, 91), wrt=["Cc.c", "Rz.r"]).ask()`.
 Read `answer.loop_gain()` for ordered (Hz, complex T) pairs and

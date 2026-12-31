@@ -500,7 +500,13 @@ Stability triangular(const Circuit& c,const vector<int>& map,const System& syste
         }
         Stability s;
         if (general) s=linearized_block(b,budget);
-        else if (b.size>limit) s=feedback(b,budget);
+        else if (b.size>limit) {
+            s=feedback(b,budget);
+            // Algebraic constraints (notably ideal voltage gains) defeat
+            // diagonal feedback bounds. Keep them in the sparse pencil.
+            if (s.reason=="matrix_limit" && b.size<=sparse_limit)
+                s=linearized_block(b,budget);
+        }
         else {
             budget-=b.size*(1<<b.size);
             if (budget<0) return {"unknown","blocks","work_limit"};

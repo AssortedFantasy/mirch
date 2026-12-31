@@ -149,9 +149,20 @@ def blocks():
     # Distinct marginal factors can form a Jordan chain with linear drift.
     linked = "Ca a 0 1n\nCb b 0 1n\nGextra b 0 a 0 1m"
     check(linked, "unknown", None, None)
-    # A storage edge alone can close the loop. The diagonal-storage
-    # feedback bound must decline this case even for a 1 fF return.
-    check("Cfb x0 x63 1f", "unknown", None, None)
+    # A 1 fF return defeats diagonal storage. With z = s us the determinant
+    # is (1+z)^64 + 1e-6 z (2(1+z)^63 - 2^63). Positive at zero, negative
+    # at z=.01, hence at least one positive root.
+    check("Cfb x0 x63 1f", "unstable", 64, None)
+
+    # Six buffered RC stages retain the algebraic voltage-gain rows.
+    # (1+s us)^6 = -gain. Only the pair at angles +/- pi/6 can grow.
+    stages = ["Vin in 0 0 ac 1", "Rin in 0 1k", ".ac freq=1k", ".measure test v(in) mag"]
+    for i in range(6):
+        stages += [f"E{i} b{i} 0 x{(i-1)%6} 0 1", f"R{i} b{i} x{i} 1k", f"C{i} x{i} 0 1n"]
+    for gain, growing in [(1, 0), (8, 2)]:
+        stages[4] = f"E0 b0 0 x5 0 -{gain}"
+        s = solve("-", deck="\n".join(stages)+"\n")["stability"]
+        assert (s["finite_modes"], s["growing_modes"]) == (6, growing), s
 
     # The 64 poles satisfy (1+s us)^64 = -R g_return 2^63. One very
     # weak return produces growth while the same observable still agrees.
