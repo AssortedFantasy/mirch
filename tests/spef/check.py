@@ -179,3 +179,32 @@ assert method == "sdirk2" and abs(values["edge"] - reference["edge"]) < 2e-15
 for control in (irregular.replace("C39 p4 0 1e-13", ""),
                 irregular.replace("C30 p2 p4", "C30 p2 p3")):
     assert solve(control)[1] == "sdirk2"
+
+# A declaration in the host must never turn a private via into a rail.
+ladder = parse("""*SPEF "IEEE 1481-1998"
+*C_UNIT 1 FF
+*R_UNIT 1 KOHM
+*D_NET DATA 10
+*CONN
+*P A I
+*I U1:D I
+*CAP
+1 DATA:1 10
+*RES
+1 A DATA:1 1
+2 DATA:1 U1:D 1
+*END
+""").extract()
+via = ladder.nodes["DATA:1"]
+observed, _ = solve(ladder.subckt() + f""".global {via.upper()}
+Xwire drv rx wires
+V1 drv 0 1
+Rload rx 0 1k
+Vbias {via} 0 .9
+.op
+.measure at_rx v(rx)
+.measure mid v(Xwire.{via})
+.measure leak i(Vbias)
+""")
+assert math.isclose(observed["at_rx"], 1/3) and math.isclose(observed["mid"], 2/3)
+assert abs(observed["leak"]) < 1e-18

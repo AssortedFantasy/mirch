@@ -259,6 +259,38 @@ R2 out 0 1k
     run(shadow.replace(".global vDD", ".global X1.mid"), error="E_SUBCKT")
     run(shadow.replace("R2 out", ".global VLO\nR2 out"), error="E_SUBCKT")
 
+    # The same local spelling must survive preflight, a nested call and
+    # both primitive devices, independently in each parent instance.
+    local = """.global N1
+Vbus n1 0 0.9
+Vone a 0 1
+.subckt leg x y
+Rleg x y 1k
+.ends
+.subckt divider x y
+Rin x ./n1 1k
+Xtail ./N1 y leg
+.ends
+Xhi a q divider
+Xlo 0 w divider
+R1 q 0 1k
+R2 w 0 1k
+.op
+.measure mid v(Xhi.n1)
+.measure hi v(q)
+.measure lo v(w)
+.measure supply i(Vbus)
+"""
+    for args in ([], ["--legacy"]):
+        row = run(local, *args)
+        for key,value in (("mid",2/3), ("hi",1/3), ("lo",0), ("supply",0)):
+            expect(row, key, value)
+    plain = local.replace("./", "").replace("Xhi.n1", "n1")
+    expect(run(plain), "hi", .45)
+    for bad in ("./x", "./", "./0", "./other.leaf", "../n1"):
+        run(local.replace("./n1", bad), error="E_SUBCKT")
+    run(local.replace("Xhi a q", "Xhi ./a q"), error="E_SUBCKT")
+
     bank = """.global VDD
 V1 vdd 0 1
 .subckt load

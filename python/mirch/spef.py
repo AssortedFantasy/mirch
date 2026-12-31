@@ -241,9 +241,16 @@ class Network:
                 label += f" (pin load {pin.load_f!r} F excluded)"
             lines.append(label)
         lines.append(f".subckt {name} " + " ".join(self.nodes[p.name] for p in self.pins))
+        # Keep unqualified names in the manifest for v(Xwire.n1).
+        # Inside the definition, ./ prevents capture by a caller's .global.
+        def node(endpoint):
+            if endpoint is None:
+                return "0"
+            local = self.nodes[endpoint]
+            return "./" + local if local.startswith("n") else local
+
         for c in self.components:
-            b = self.nodes[c.b] if c.b is not None else "0"
-            lines.append(f"{c.name} {self.nodes[c.a]} {b} {c.value!r}")
+            lines.append(f"{c.name} {node(c.a)} {node(c.b)} {c.value!r}")
         lines.append(f".ends {name}")
         return "\n".join(lines) + "\n"
 

@@ -89,6 +89,13 @@ Mirch `--legacy` rejects this ambiguity. Pass VDD explicitly to share it,
 or rename the formal port and its uses to accept a different supply.
 Keep `.global` outside definitions and checked model or component imports.
 
+Within a subcircuit, use `./mid` on a device pin or as a child X argument
+to insist on a private node even when a caller declares `.global mid`.
+For example, `R1 in ./mid 1k` and `R2 ./mid out 1k` inside instance X1
+always meet at `v(X1.mid)`. Use the prefix on every such connection.
+An unprefixed `mid` still follows the ordinary lookup rules. The private
+name cannot be ground, a formal port or a path into another instance.
+
 ## Select a circuit at elaboration
 
 Use `.if` to choose which elements exist for a given set of parameter

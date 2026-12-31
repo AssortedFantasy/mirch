@@ -19,20 +19,27 @@ namespace {
     fail(message, "E_SUBCKT");
 }
 
-View identifier(Cursor& in) {
-    auto name = in.name();
-    if (name.find('.') != View::npos)
+View checked_name(View name, bool allow_local = false) {
+    auto leaf = name;
+    if (allow_local && leaf.starts_with("./")) {
+        leaf.remove_prefix(2);
+        if (leaf.empty() || leaf=="0")
+            error("expected a private node after './', got " + string(name));
+    }
+    if (leaf.find('.') != View::npos)
         error("'.' is reserved for hierarchy in " + string(name));
     return name;
 }
 
+View identifier(Cursor& in) { return checked_name(in.name()); }
+
 // Both X and .subckt start with positional words, then optional params:
 // and name=value pairs. Look ahead one token so whitespace around '=' works.
-vector<View> words(Cursor& in) {
+vector<View> words(Cursor& in, bool local_pins = false) {
     vector<View> out;
     while (!in.empty()) {
         auto before = in;
-        auto word = identifier(in);
+        auto word = checked_name(in.name(),local_pins);
         if (in.eat('=')) {
             in = before;
             break;
@@ -43,6 +50,7 @@ vector<View> words(Cursor& in) {
         }
         out.push_back(word);
     }
+    if (local_pins && !out.empty()) checked_name(out.back()); // X target
     return out;
 }
 
@@ -94,6 +102,14 @@ struct Scope {
 
     string node(View name) const {
         if (!def || name == "0") return string(name);
+        // A generator cannot know which .global names the caller will
+        // declare. Resolve ./node in this instance even in their presence.
+        if (name.starts_with("./")) {
+            name.remove_prefix(2);
+            if (def->ports.contains(lower(name)))
+                error("./" + string(name) + " is a formal port, not a private node");
+            return string(path) + string(name);
+        }
         auto key = lower(name);
         auto port = def->ports.find(key);
         if (port != def->ports.end()) return nets[port->second];
@@ -432,7 +448,7 @@ struct Expansion {
         for (auto& line : def.body) line.parse([&](Cursor& in) {
             auto name = identifier(in);
             if (name[0] == 'x' || name[0] == 'X') {
-                auto args = words(in);
+                auto args = words(in,true);
                 def.leaves += leaves(target(args, &def), depth+1);
             } else ++def.leaves;
             if (def.leaves > limit) too_large();
@@ -456,7 +472,7 @@ struct Expansion {
                 statistics::Site distribution(parent.path, name, 'd');
                 if (affine_source(Cursor{line.text})) {
                     lower_affine(Cursor{line.text}, line.scope,
-                        [&](Cursor& pins) { return parent.node(identifier(pins)); },
+                        [&](Cursor& pins) { return parent.node(checked_name(pins.name(),depth>0)); },
                         [&](View token) { return parent.format_number(parent.eval(token, 0)); },
                         [&](string text) {
                             if (result.size() >= limit) too_large();
@@ -469,8 +485,7 @@ struct Expansion {
                 if (behavioral(tag, in)) {
                     sources.scoped.emplace(result.size(),sources.read(tag,in,
                         [&](View pin) {
-                            if (pin.find('.') != View::npos) error("'.' is reserved for hierarchy in " + string(pin));
-                            return parent.node(pin);
+                            return parent.node(checked_name(pin,depth>0));
                         },
                         [&](View token) { return parent.eval(token); },parent.declared("pi")));
                     result.push_back(line);
@@ -495,7 +510,7 @@ struct Expansion {
                     }
                 }
                 for (int i = 0; i < pins; ++i) {
-                    auto pin = tag == 'k' ? in.name() : identifier(in);
+                    auto pin = tag == 'k' ? in.name() : checked_name(in.name(),depth>0);
                     // K names local or descendant winding devices. An identically named
                     // port must never redirect a magnetic reference.
                     if (depth) text += " " + (tag == 'k' ? string(pin) : parent.node(pin));
@@ -516,7 +531,7 @@ struct Expansion {
                 return;
             }
             if (depth >= 64) error("X nesting exceeds 64 levels");
-            auto args = words(in);
+            auto args = words(in,depth>0);
             auto& def = target(args, parent.def);
             if (result.size() + leaves(def, depth + 1) > limit) too_large();
             def.active = true;
@@ -800,7 +815,7 @@ void index_library(std::span<const Line> definitions, const FunctionScope& globa
             char tag = name.front();
             if (affine_source(Cursor{line.text})) {
                 lower_affine(Cursor{line.text}, {},
-                    [](Cursor& pins) { return string(identifier(pins)); },
+                    [](Cursor& pins) { return string(checked_name(pins.name(),true)); },
                     [&](View token) { expression(token); return string{}; },
                     [](string) {}, true);
                 in.text = {};
@@ -809,7 +824,7 @@ void index_library(std::span<const Line> definitions, const FunctionScope& globa
             if (behavioral(tag,in)) return check_behavior(tag,in);
             switch (tag) {
             case 'x':
-                if (words(in).empty()) error("missing subcircuit name for " + name);
+                if (words(in,true).empty()) error("missing subcircuit name for " + name);
                 fields(in);
                 break;
             case 'm': case 'd': case 'q': {

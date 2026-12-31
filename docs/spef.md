@@ -44,6 +44,9 @@ Copy names exactly from `--list`. SPEF spelling, including backslashes,
 hierarchy and case, distinguishes nets. The reader expands `*NAME_MAP`
 references such as `*42:A` using the declared `*DELIMITER`. It generates
 short local identifiers to avoid SPICE name collisions.
+Internal connections use [explicit local names](hierarchy.md#global-supply-nets)
+such as `./n1`, so a host declaration like `.global N1` cannot tie a
+wire to a supply. The manifest and probes use `n1` and `v(Xbus.n1)`.
 
 - With no `--net`, emission selects every distributed net. Repeat `--net`
   to select a set. `--hops 1` adds all neighbors reached by a nonzero
