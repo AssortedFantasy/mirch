@@ -123,6 +123,14 @@ parallel devices even in reverse operation. ngspice 47's default shared
 IS path can scale the reverse saturation current twice for nonunit area.
 The cross-simulator fixtures therefore use area one.
 
+For extreme temperatures, the [storage tests](check.py) include a synthetic
+range check from Zepto Z3-11. At −258 °C and TNOM=27 °C the IS multiplier
+rounds to zero in binary64. With a nominal IS of 1e200 A the adjusted IS
+still fits. The predicted collector current at VBE=1 V is 1.42767136e178 A.
+Mirch combines the temperature shift with the nominal value in log space
+when needed and rejects a positive parameter that scales to zero. This
+checks arithmetic only. The model has no cryogenic calibration.
+
 [The evaluator](../../src/bipolar.cpp) uses a continuous cubic reverse tail
 below −3 emission voltages and the thermal constants of ngspice 47.
 Excess phase, current-dependent base resistance, split external-base

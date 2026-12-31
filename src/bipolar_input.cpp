@@ -54,13 +54,22 @@ Bipolar adjust(const Bipolar& card, double temp, Kind kind) {
     if (t == tn) return m;
     double ratio = t/tn;
     double log_is = (ratio-1)*m.eg/m.vt + m.xti*std::log(ratio);
-    double beta = std::pow(ratio,m.xtb);
-    m.is *= std::exp(log_is);
-    m.iss *= std::exp(log_is);
-    m.ise *= std::exp(log_is/m.ne)/beta;
-    m.isc *= std::exp(log_is/m.nc)/beta;
-    m.bf *= beta;
-    m.br *= beta;
+    // A large nominal value can keep the result in range even when the
+    // temperature multiplier alone underflows. Combine leakage and gain
+    // shifts before exponentiation, preserving disabled junctions exactly.
+    auto scale = [](double& value, double shift, const char* name) {
+        if (!value) return;
+        value = std::abs(shift) < 700 ? value*std::exp(shift)
+                                      : std::exp(std::log(value)+shift);
+        if (!value) fail(string(name) + " underflow", "E_RANGE");
+    };
+    double log_beta = m.xtb*std::log(ratio);
+    scale(m.is,log_is,"is");
+    scale(m.iss,log_is,"iss");
+    scale(m.ise,log_is/m.ne-log_beta,"ise");
+    scale(m.isc,log_is/m.nc-log_beta,"isc");
+    scale(m.bf,log_beta,"bf");
+    scale(m.br,log_beta,"br");
     junction(m.vje,m.cje,m.mje,tn,t);
     junction(m.vjc,m.cjc,m.mjc,tn,t);
     junction(m.vjs,m.cjs,m.mjs,tn,t);

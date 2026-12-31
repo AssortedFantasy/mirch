@@ -56,6 +56,23 @@ double partial(const Entries& jac, int row, int col) {
     return sum;
 }
 
+void temperature_range() {
+    // Both the common IS multiplier and beta underflow before scaling.
+    // NE=NC=1 makes ISE*BF and ISC*BR follow the transport law exactly.
+    auto c = intrinsic(Kind::NPN,1,1,27);
+    c.opt.temp_c = -258;
+    auto model = std::make_shared<Bipolar>();
+    model->is = model->iss = model->bf = model->br = 1e200;
+    model->ise = model->isc = model->ne = model->nc = 1;
+    model->xtb = 250;
+    c.devices.front().model.bipolar = model;
+    input::expand_bipolar(c);
+    const auto& m = *c.devices.front().model.bipolar;
+    close("cold substrate",m.iss,m.is,0);
+    close("cold emitter leakage",m.ise*m.bf,m.is,1e-12*m.is);
+    close("cold collector leakage",m.isc*m.br,m.is,1e-12*m.is);
+}
+
 void check(const Circuit& c, const Vec& x) {
     System s;
     stamp(c,x,0,s);
@@ -118,6 +135,7 @@ void check(const Circuit& c, const Vec& x) {
 } // namespace
 
 int main() {
+    temperature_range();
     // Cutoff, active, high injection, saturation and reverse active.
     for (auto [vbe,vbc] : {std::pair{-0.12,-0.4}, {0.63,-2.7}, {0.83,-2.0},
                            {0.77,0.68}, {-0.26,0.68}, {0.15,0.1}}) {

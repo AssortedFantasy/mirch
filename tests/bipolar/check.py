@@ -83,7 +83,36 @@ def check_coupling(exe, source, peak):
             close("coupling charge", v["area"], 5e-15*(v["peak"]-v["init"]-1.8), 1e-20)
 
 
+def check_temperature_range(exe):
+    # The temperature factor exp(-816) alone rounds to zero. The scaled
+    # saturation current and forward junction current both fit binary64.
+    deck = """Vb b 0 1
+Vc c 0 5
+Q1 c b 0 q
+.model q npn (is=1e200 bf=100 eg=1.11 xti=3 tnom=27)
+.temp -258
+.op
+.measure collector i(Vc)
+"""
+    ratio = (273.15-258)/300.15
+    # Combine the activation and applied voltages independently of the
+    # implementation. Reverse leakage is negligible at this bias.
+    ic = 1e200*ratio**3*math.exp((1+(ratio-1)*1.11)/(ratio*VT))
+    proc = subprocess.run([exe, "--generic", "-"], input=deck, capture_output=True,
+                          text=True, timeout=10)
+    row = json.loads(proc.stdout)
+    if proc.returncode or row["status"] != "ok":
+        raise ValueError(f"{deck}\n{row}")
+    close("cold collector current", row["results"]["collector"]["value"], -ic, 1e-12*ic)
+    # With ordinary nominal IS even the final saturation current vanishes.
+    proc = subprocess.run([exe, "--generic", "-"], input=deck.replace("1e200", "1e-14"),
+                          capture_output=True, text=True, timeout=10)
+    if not proc.returncode or json.loads(proc.stdout)["error"]["code"] != "E_RANGE":
+        raise ValueError(proc.stdout)
+
+
 def main(exe, report):
+    check_temperature_range(exe)
     source = (Path(__file__).parent / "cases/coupled.cir").read_text()
     check_coupling(exe, source, 1.15147)
     # The 10 ps edge used to exhaust even 30,000 BDF steps. A shorted
