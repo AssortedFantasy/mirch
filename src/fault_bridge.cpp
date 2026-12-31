@@ -1,3 +1,4 @@
+#include "cli.hpp"
 #include "fault_net.hpp"
 
 #include <algorithm>
@@ -242,11 +243,11 @@ public:
                           !verified ? "unresolved_threshold" :
                           contenders > 1 ? "ambiguous_winner" : "ok";
         bool ok = decision == "ok";
-        auto node = [&](int k) { return quote(k ? c.names[k-1] : "0"); };
+        auto node = [&](int k) { return json(k ? c.names[k-1] : "0"); };
         std::ostringstream out;
         out << std::setprecision(17) << R"({"case":"default","solve":"ok","status":)"
-            << quote(ok ? "ok" : "incomplete") << R"(,"results":{)" << quote(c.queries[0].name)
-            << R"(:{"unit":"V","status":)" << quote(decision);
+            << json(ok ? "ok" : "incomplete") << R"(,"results":{)" << json(c.queries[0].name)
+            << R"(:{"unit":"V","status":)" << json(decision);
         if (ok) out << R"(,"value":)" << bad.mid();
         out << R"(}},"fault":{"edit":"bridge","minimum_V":)" << limit
             << R"(,"nominal_V":)" << nominal.mid() << (c.has_parallel ? R"(,"scope":"synchronized_aggregates")" : "")
@@ -261,7 +262,7 @@ public:
                     << R"(,"pass_ohm":)" << weak << R"(,"pass_range_V":)" << interval(safe);
         }
         double elapsed = std::chrono::duration<double>(Clock::now()-start).count();
-        out << R"(},"stats":{"method":)" << quote(scan ? "bridge_scan":"bridge_bound")
+        out << R"(},"stats":{"method":)" << json(scan ? "bridge_scan":"bridge_bound")
             << R"(,"checked":)" << checked << R"(,"pruned":)" << pruned
             << R"(,"max_pruned_ohm":)" << outward(skipped,infinity)
             << R"(,"projected_checks":)" << projected

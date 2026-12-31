@@ -12,14 +12,15 @@ import sys
 OVERLAP = Path(__file__).with_name("overlap.cir").read_text()
 
 
-def run(binary, deck, *options, code=0):
+def run(binary, deck, *options, code=0, solving=False):
     p = subprocess.run([binary, "--skew", "-", *options], input=deck, text=True,
                        capture_output=True, timeout=15)
     if p.returncode != code:
         raise AssertionError(f"{options} exited {p.returncode}, expected {code}\n{p.stderr}\n{deck}")
     data = json.loads(p.stdout)
     if code == 3:
-        assert data["status"] == "error" and data["error"]["code"]
+        state = ("failed", "failed") if solving else ("invalid", "not_run")
+        assert (data["status"], data["solve"]) == state and data["error"]["code"], data
         return
     assert data["status"] == "ok" and data["unit"] == "V", data
     assert data["lower"] <= data["upper"], data
@@ -247,7 +248,7 @@ R1 a x 1
 R2 x 0 1
 .tran to=1
 .measure peak v(x) max
-""", "--gap", "1e-19", code=3)
+""", "--gap", "1e-19", code=3, solving=True)
     for options in [("--delay","missing=0:1n"), ("--delay","Va=2n:1n"),
                     ("--delay","Va=-1n:1n"), ("--delay","Va,va=0:2n"),
                     ("--delay","Va,=0:1n"), ("--gap","0")]:

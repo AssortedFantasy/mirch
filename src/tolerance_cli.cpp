@@ -3,6 +3,7 @@
 #include "tolerance.hpp"
 #include "tolerance_net.hpp"
 #include "cli_input.hpp"
+#include "cli.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -17,15 +18,6 @@ using namespace tolerance;
 const char* usage = "usage: mirch --tolerance FRACTION DECK [--min VOLTS] [--max VOLTS] "
                     "[--vary RNAME=FRACTION]... [--witness FILE] [--refine] [--experiment NAME] "
                     "[--observe NAME] [NAME=VALUE ...]";
-
-string quote(const string& text) {
-    string result = "\"";
-    for (unsigned char c : text) {
-        if (c == '"' || c == '\\') result += '\\';
-        result += c < 32 ? ' ' : c;
-    }
-    return result + '"';
-}
 
 void array(std::ostream& out, const Vec& x) {
     out << '[';
@@ -48,14 +40,14 @@ void side(std::ostream& out, const Side& result) {
     out << "{\"outer\":" << result.outer
         << ",\"witness_lo\":" << result.witness_lo
         << ",\"witness_hi\":" << result.witness_hi
-        << ",\"signs\":" << quote(result.signs)
+        << ",\"signs\":" << json(result.signs)
         << ",\"mix_steps\":" << result.mixed_steps;
     out << ",\"steps\":[";
     bool comma = false;
     for (const auto& step : result.steps) {
         if (comma) out << ',';
         comma = true;
-        out << "{\"fixed\":" << quote(step.fixed) << ",\"x\":";
+        out << "{\"fixed\":" << json(step.fixed) << ",\"x\":";
         array(out,step.x);
         out << ",\"z\":";
         array(out,step.z);
@@ -78,10 +70,10 @@ void side(std::ostream& out, const Side& result) {
 void write_witness(const string& path, const Network& net, const Envelope& answer) {
     std::ostringstream out;
     out << std::setprecision(17) << "{\"nodes\":[";
-    for (int i = 0; i < net.n; ++i) out << quote(net.deck.names[i]) << ',';
+    for (int i = 0; i < net.n; ++i) out << json(net.deck.names[i]) << ',';
     out << "\"0\"],\"resistors\":[";
     for (size_t k = 0; k < net.edges.size(); ++k)
-        out << (k ? "," : "") << '[' << quote(net.names[k]) << ',' << net.edges[k].tol << ']';
+        out << (k ? "," : "") << '[' << json(net.names[k]) << ',' << net.edges[k].tol << ']';
     out << "],\"probe\":[" << net.p << ',' << net.q << "],\"neg\":";
     side(out,answer.low);
     out << ",\"pos\":";
@@ -95,7 +87,7 @@ void write_witness(const string& path, const Network& net, const Envelope& answe
         throw Error("E_IO", "failed to finish writing " + path);
 }
 
-int run(int argc, char** argv) {
+int run(int argc, char** argv, bool& solving) {
     auto start = std::chrono::steady_clock::now();
     if (argc < 3) throw Error("E_OPTION", usage);
     CliInput input;
@@ -142,6 +134,7 @@ int run(int argc, char** argv) {
             throw Error("E_TOLERANCE", "duplicate fraction for " + key);
     }
     Network net(deck,fraction,std::move(individual));
+    solving = true;
     auto answer = optimize(net,refine);
     if (!witness.empty()) write_witness(witness,net,answer);
     const auto& a = answer.low;
@@ -159,14 +152,14 @@ int run(int argc, char** argv) {
         }
         return out + "]";
     };
-    std::cout << std::setprecision(17) << "{\"status\":\"ok\",\"unit\":\"V\",\"decision\":\""
+    std::cout << std::setprecision(17) << "{\"solve\":\"ok\",\"status\":\"ok\",\"unit\":\"V\",\"decision\":\""
               << decision << "\",\"minimum\":{\"lower\":" << -a.outer
               << ",\"upper\":" << -a.witness_lo << ",\"witness_lower\":" << -a.witness_hi
               << ",\"mix_steps\":" << a.mixed_steps << ",\"remaining\":" << counts(a)
               << "},\"maximum\":{\"lower\":" << b.witness_lo << ",\"upper\":" << b.outer
               << ",\"witness_upper\":" << b.witness_hi << ",\"mix_steps\":" << b.mixed_steps << ",\"remaining\":" << counts(b)
               << "},\"stats\":{\"method\":\"resistor-box\",\"resistors\":" << net.edges.size()
-              << ",\"refine\":" << quote(answer.refinement)
+              << ",\"refine\":" << json(answer.refinement)
               << ",\"factors\":" << answer.stats.factors << ",\"solves\":" << answer.stats.solves
               << ",\"seconds\":" << elapsed << "}}\n";
     if (!std::cout.flush()) return 3;
@@ -176,14 +169,14 @@ int run(int argc, char** argv) {
 
 int tolerance_cli(int argc, char** argv) {
     if (argc == 2 && help::option(argv[1])) { std::cout << usage << '\n'; return 0; }
+    bool solving = false;
     try {
-        return run(argc,argv);
+        return run(argc,argv,solving);
+    } catch (const Error& e) {
+        cli_error(e,true,solving);
+        return 3;
     } catch (const std::exception& e) {
-        auto typed = dynamic_cast<const Error*>(&e);
-        string code = typed ? typed->code : "E_TOLERANCE";
-        std::cerr << code << ' ' << e.what() << '\n';
-        std::cout << "{\"status\":\"error\",\"error\":{\"code\":" << quote(code)
-                  << ",\"message\":" << quote(e.what()) << "}}\n";
+        cli_error(Error("E_TOLERANCE",e.what()),true,solving);
         return 3;
     }
 }

@@ -9,6 +9,9 @@ namespace mirch {
 namespace mi { struct Design; }
 string json(const string&);
 string json_error(const Error&);
+bool json_requested(int argc, char** argv);
+void cli_error(const Error&, bool machine, bool solving = false,
+               const string& prefix = {}, const string& id = {});
 void write_results(std::ostream&, const Circuit&, const Results&, const vector<string>& methods = {});
 void write_dc_axis(const Circuit&, std::ostream&);
 void write_dc_stats(const Circuit&, std::ostream&, const Stats&);

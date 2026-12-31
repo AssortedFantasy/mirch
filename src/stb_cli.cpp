@@ -232,11 +232,10 @@ int stb_cli(int argc, char** argv, string& module) {
         options.run(bound,solving,record.prefix);
         return std::cout ? 0 : 3;
     } catch (const Error& e) {
-        std::cerr << e.code << ' ' << e.what() << '\n';
-        if (!options.human || explicit_json || record.requested())
-            std::cout << '{' << record.prefix << "\"status\":\"" << (solving ? "failed" : "invalid")
-                      << "\",\"solve\":\"" << (solving ? "failed" : "not_run")
-                      << "\",\"error\":" << json_error(e) << "}\n";
+        cli_error(e,!options.human || record.requested() || json_requested(argc,argv),solving,record.prefix);
+        return 3;
+    } catch (const std::exception& e) {
+        cli_error(Error("E_INTERNAL",e.what()),!options.human || record.requested() || json_requested(argc,argv),solving,record.prefix);
         return 3;
     }
 }

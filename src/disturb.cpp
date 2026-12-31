@@ -217,19 +217,6 @@ Observation detect(Circuit& c, vector<Probe>& probes, double threshold, Stats& s
                 " unresolved after five grids. Tighten tolerances and inspect near ties.");
 }
 
-string quote(const string& s) {
-    std::ostringstream out;
-    out << '"' << std::hex << std::setfill('0');
-    for (unsigned char c : s) {
-        if (c < 32) out << "\\u" << std::setw(4) << int(c);
-        else {
-            if (c == '"' || c == '\\') out << '\\';
-            out << c;
-        }
-    }
-    out << '"';
-    return out.str();
-}
 
 // Report every attempt, but never feed a previous attempt's step count
 // or local node indices to the next solver.
@@ -251,7 +238,7 @@ bool write(const Observation& obs, const Circuit& c, int full_size, int count, i
     out << std::setprecision(17)
         << R"({"case":"default","solve":"ok","disturb":{"status":)"
         << (p.time == infinity ? "\"clear\"" : "\"crossing\"")
-        << ",\"node\":" << quote(p.name) << ",\"peak\":" << p.peak
+        << ",\"node\":" << json(p.name) << ",\"peak\":" << p.peak
         << ",\"peak_time\":" << p.peak_time;
     if (p.time != infinity) out << ",\"time\":" << p.time;
     if (p.back != infinity) out << ",\"return_time\":" << p.back;
@@ -262,10 +249,10 @@ bool write(const Observation& obs, const Circuit& c, int full_size, int count, i
             << ",\"spatial_bound_volts\":" << obs.bound
             << ",\"coupling_hops\":" << obs.radius
             << ",\"time_weight_exponent\":" << obs.discount
-            << ",\"spatial_method\":" << quote(obs.paths ? "paths" : "radius");
+            << ",\"spatial_method\":" << json(obs.paths ? "paths" : "radius");
     }
     out
-        << "},\"stats\":{\"method\":" << quote(s.method.empty() ? "constant" : s.method)
+        << "},\"stats\":{\"method\":" << json(s.method.empty() ? "constant" : s.method)
         << ",\"original_unknowns\":" << full_size
         << ",\"unknowns\":" << c.size() << ",\"steps\":" << s.steps
         << ",\"rejected\":" << s.rejected << ",\"newton\":" << s.newton
@@ -278,8 +265,8 @@ bool write(const Observation& obs, const Circuit& c, int full_size, int count, i
     for (size_t i = 0; i < obs.results.size(); ++i) {
         auto& r = obs.results[i];
         if (i) out << ',';
-        out << quote(c.queries[i].name) << ":{\"unit\":" << quote(r.unit)
-            << ",\"status\":" << quote(r.status);
+        out << json(c.queries[i].name) << ":{\"unit\":" << json(r.unit)
+            << ",\"status\":" << json(r.status);
         if (r.status != "ok") complete = false;
         else if (std::isfinite(r.value)) out << ",\"value\":" << r.value;
         else throw Error("E_RESULTS", "Nonfinite measurement.");
@@ -296,13 +283,6 @@ int disturb_cli(int argc, char** argv) {
     if (argc == 2 && help::option(argv[1])) { std::cout << usage << '\n'; return 0; }
     const auto start = Clock::now();
     bool solving = false;
-    auto fail = [&](const Error& error) {
-        std::cerr << error.code << " " << error.what() << '\n';
-        std::cout << "{\"case\":\"default\",\"solve\":\"" << (solving ? "failed" : "not_run")
-                  << "\",\"status\":\"" << (solving ? "failed" : "invalid")
-                  << "\",\"error\":" << json_error(error) << "}\n";
-        return 1;
-    };
     try {
         if (argc < 5)
             throw Error("E_OPTION", usage);
@@ -377,9 +357,11 @@ int disturb_cli(int argc, char** argv) {
         return write(observation,c,full_size,count,static_cast<int>(probes.size()),stats,
                      std::chrono::duration<double>(Clock::now()-start).count()) ? 0 : 1;
     } catch (const Error& e) {
-        return fail(e);
+        cli_error(e,true,solving);
+        return 1;
     } catch (const std::exception& e) {
-        return fail(Error("E_INTERNAL",e.what()));
+        cli_error(Error("E_INTERNAL",e.what()),true,solving);
+        return 1;
     }
 }
 } // namespace mirch

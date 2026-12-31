@@ -159,7 +159,9 @@ with tempfile.TemporaryDirectory() as tmp:
 assert read("--json", "--quantity", "1nF") == {"unit": "F", "value": 1e-9}
 assert read("--json", "--version")["name"] == "Mirch"
 assert read("--mi", "--json", "outline", "examples/filter.mi")["experiments"]
-for flags in (("--json", "run", "-", "--text"), ("--text", "run", "-", "--record"),
+conflict = read("--json", "run", "-", "--text", code=2)
+assert conflict["error"]["code"] == "E_OPTION" and conflict["solve"] == "not_run"
+for flags in (("--text", "run", "-", "--record"),
               ("--experiment", "charge", "check", "-", "--experiment", "bias")):
     assert not invoke(*flags, code=2, stdin=divider)
 

@@ -1,6 +1,7 @@
 #include "cli_help.hpp"
 #include "skew.hpp"
 #include "cli_input.hpp"
+#include "cli.hpp"
 #include "skew/response.hpp"
 
 #include <algorithm>
@@ -141,14 +142,6 @@ struct Search {
     }
 };
 
-string quote(const string& s) {
-    string out="\"";
-    for (unsigned char ch : s) {
-        if (ch=='"' || ch=='\\') out+='\\';
-        out+=ch<32?' ':ch;
-    }
-    return out+'"';
-}
 double high(R x) {
     double r=std::nextafter(double(x),infinity);
     if (!std::isfinite(r)) throw Error("E_RANGE","Voltage exceeds output range.");
@@ -167,7 +160,7 @@ Delay window(const BoundCase& data, const string& s) {
     return {lo,hi};
 }
 
-int run(int argc,char** argv) {
+int run(int argc,char** argv, bool& solving) {
     auto start=std::chrono::steady_clock::now();
     arithmetic();
     if (argc<2) throw Error("E_OPTION",usage);
@@ -225,6 +218,7 @@ int run(int argc,char** argv) {
             shifts.try_emplace(d.name,defaults);
     Network net(c,std::move(shifts));
     auto& q=c.queries[0];
+    solving = true;
     Impulse impulse(net,q.to>0?q.to:c.opt.stop);
     Search search(net,impulse,q,gap);
     bool positive=q.metric==Metric::Max;
@@ -236,8 +230,8 @@ int run(int argc,char** argv) {
     bool broken=positive ? lower>limit : upper<limit;
     string decision=!test ? "range" : safe ? "pass" : broken ? "fail" : "unresolved";
     std::ostringstream out;
-    out << std::setprecision(17) << "{\"status\":\"ok\",\"unit\":\"V\",\"decision\":"
-        << quote(decision) << ",\"measurement\":" << quote(q.name)
+    out << std::setprecision(17) << "{\"solve\":\"ok\",\"status\":\"ok\",\"unit\":\"V\",\"decision\":"
+        << json(decision) << ",\"measurement\":" << json(q.name)
         << ",\"lower\":" << lower << ",\"upper\":" << upper
         << ",\"witness\":{\"time\":" << search.time
         << ",\"lower\":" << low(positive?search.best.lo:-search.best.hi)
@@ -247,9 +241,9 @@ int run(int argc,char** argv) {
     for (size_t i=0;i<search.functions.size();++i) {
         for (auto& line : search.functions[i].curves) {
             auto& d=line.driver;
-            out << (first?"":",") << quote(d.name) << ':' << search.witness[i];
+            out << (first?"":",") << json(d.name) << ':' << search.witness[i];
             first=false;
-            for (auto& name : d.copies) out << ',' << quote(name) << ':' << search.witness[i];
+            for (auto& name : d.copies) out << ',' << json(name) << ':' << search.witness[i];
         }
     }
     double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
@@ -266,14 +260,14 @@ int run(int argc,char** argv) {
 namespace mirch {
 int skew_cli(int argc,char** argv) {
     if (argc == 2 && help::option(argv[1])) { std::cout << skew::usage << '\n'; return 0; }
+    bool solving = false;
     try {
-        return skew::run(argc,argv);
+        return skew::run(argc,argv,solving);
+    } catch (const Error& e) {
+        cli_error(e,true,solving);
+        return 3;
     } catch (const std::exception& e) {
-        auto typed=dynamic_cast<const Error*>(&e);
-        string code=typed?typed->code:"E_SKEW";
-        std::cerr << code << ' ' << e.what() << '\n';
-        std::cout << "{\"status\":\"error\",\"error\":{\"code\":" << skew::quote(code)
-                  << ",\"message\":" << skew::quote(e.what()) << "}}\n";
+        cli_error(Error("E_SKEW",e.what()),true,solving);
         return 3;
     }
 }

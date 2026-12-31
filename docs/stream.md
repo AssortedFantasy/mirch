@@ -741,7 +741,9 @@ In native input a device or measurement takes precedence over a node of
 the same name. Unknown items return `E_NAME`. Each row starts afresh.
 
 Each successful stream reply contains the selected `--inspect` object plus `case`,
-`status=ok` and `solve=not_run`. Inspecting a circuit checks bindings and
+`status=ok` and `solve=not_run`. Standalone `inspect DECK --json` includes
+the same fields with `case=default`, even without an item name.
+Inspecting a circuit checks bindings and
 prepares models. Even two contradictory voltage sources can pass this
 step. Request a simulation to find out whether the circuit solves.
 Use `--record-inputs` to include the fingerprints of the files read.
@@ -761,7 +763,10 @@ CASE DECK [--experiment NAME] [NAME=VALUE ...] [--ask "MEASUREMENT" ...]
 ```
 
 * `--batch` is another spelling of `--stream`. Use a single nonempty word for
-  the case ID. Mirch returns it in `case`. Double-quote fields containing spaces.
+  the case ID. Mirch returns it in `case`. An invalid UTF-8 ID rejects that
+  row with `E_CASE`, `case=null` and the original bytes in `case_hex`.
+  Other JSON strings show a replacement character for each malformed byte.
+  Double-quote fields containing spaces.
   Inside quotes write `\\` for a backslash and `\"` for a double quote.
 * Without `--reuse` each case needs a path. With `--reuse` the simulator
   retains one source snapshot. A path checks files against disk. The special

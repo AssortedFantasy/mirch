@@ -260,13 +260,10 @@ int shooting_cli(int argc, char** argv, string& module) {
         options.run(data,solving,record.prefix);
         return std::cout.flush() ? 0 : 1;
     } catch (const Error& e) {
-        std::cout << '{' << record.prefix << R"("analysis":"pss","status":")"
-                  << (solving ? "failed" : "invalid")
-                  << R"(","solve":")" << (solving ? "failed" : "not_run")
-                  << R"(","error":)" << json_error(e) << "}\n";
+        cli_error(e,true,solving,record.prefix + R"("analysis":"pss",)");
         return solving ? 1 : 2;
     } catch (const std::exception& e) {
-        std::cerr << "E_INTERNAL " << e.what() << '\n';
+        cli_error(Error("E_INTERNAL",e.what()),true,solving,record.prefix + R"("analysis":"pss",)");
         return 1;
     }
 }

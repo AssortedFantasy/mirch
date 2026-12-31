@@ -184,7 +184,7 @@ struct Spec {
 void report(const vector<Spec>& ports, const Vec& hz, const vector<vector<Phasor>>& points,
             const Stats& stats, const string& prefix) {
     std::ostringstream out;
-    out << std::setprecision(17) << '{' << prefix << R"("solve":"ok","analysis":"scattering","ports":[)";
+    out << std::setprecision(17) << '{' << prefix << R"("status":"ok","solve":"ok","analysis":"scattering","ports":[)";
     for (size_t i=0; i<ports.size(); ++i) {
         const auto& [p,n,z] = ports[i];
         out << (i?",":"") << "{\"p\":" << json(p) << ",\"n\":" << json(n) << ",\"ohms\":" << z << '}';
@@ -344,12 +344,10 @@ int ports_cli(int argc, char** argv, string& module) {
         return std::cout.flush() ? 0 : 1;
     } catch (const Error& e) {
         if (e.code == "E_PORT" || e.code == "E_PORT_DRIVE") solving = false;
-        std::cerr << e.code << ' ' << e.what() << '\n';
-        if (!export_file) std::cout << '{' << record.prefix << "\"solve\":\"" << (solving ? "failed" : "not_run")
-                  << "\",\"error\":" << json_error(e) << "}\n";
+        cli_error(e,!export_file || json_requested(argc,argv),solving,record.prefix);
         return solving ? 1 : 2;
     } catch (const std::exception& e) {
-        std::cerr << "E_INTERNAL " << e.what() << '\n';
+        cli_error(Error("E_INTERNAL",e.what()),!export_file || json_requested(argc,argv),solving,record.prefix);
         return 1;
     }
 }

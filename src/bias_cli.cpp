@@ -94,7 +94,7 @@ void report(const Circuit& c, int selected, bool machine, const string& prefix =
     // a partial JSON object or a plausible-looking truncated device list.
     std::ostringstream out;
     if (machine) {
-        out << std::setprecision(17) << '{' << prefix << "\"solve\":\"ok\",\"analysis\":\"bias\",\"temp_c\":" << c.opt.temp_c
+        out << std::setprecision(17) << '{' << prefix << "\"status\":\"ok\",\"solve\":\"ok\",\"analysis\":\"bias\",\"temp_c\":" << c.opt.temp_c
             << ",\"has_parallel\":" << (c.has_parallel ? "true" : "false")
             << ",\"ignored_initial_conditions\":" << (c.opt.given ? "true" : "false");
         if (bias.stack_update) out << ",\"stats\":{\"dc_stack_update_V\":" << bias.stack_update << '}';
@@ -176,12 +176,10 @@ int bias_cli(int argc, char** argv, string& module) {
         report(data.circuit(),selected,machine,record.prefix);
         return std::cout.flush() ? 0 : 1;
     } catch (const Error& e) {
-        std::cerr << e.code << ' ' << e.what() << '\n';
-        if (machine) std::cout << '{' << record.prefix << "\"solve\":\"" << (solving ? "failed" : "not_run")
-            << "\",\"error\":" << json_error(e) << "}\n";
+        cli_error(e,machine || json_requested(argc,argv),solving,record.prefix);
         return solving ? 1 : 2;
     } catch (const std::exception& e) {
-        std::cerr << "E_INTERNAL " << e.what() << '\n';
+        cli_error(Error("E_INTERNAL",e.what()),machine || json_requested(argc,argv),solving,record.prefix);
         return 1;
     }
 }

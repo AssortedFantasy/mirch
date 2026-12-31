@@ -2,6 +2,7 @@
 #include "vswitch.hpp"
 #include "diode.hpp"
 #include "cli.hpp"
+#include "utf8.hpp"
 #include "ac_band.hpp"
 #include "deck_source.hpp"
 #include "diagnose.hpp"
@@ -26,7 +27,17 @@ namespace mirch {
 string json(const string& s) {
     string out = "\"";
     constexpr char hex[] = "0123456789abcdef";
-    for (unsigned char c : s) {
+    for (size_t i=0; i<s.size();) {
+        unsigned char c = s[i];
+        if (c >= 128) {
+            // Paths and diagnostics can include arbitrary host bytes.
+            size_t n = utf8_width(std::string_view(s).substr(i));
+            if (n) out.append(s,i,n);
+            else out += "\\ufffd";
+            i += n ? n : 1;
+            continue;
+        }
+        ++i;
         if (c < 32) {
             out += "\\u00";
             out += hex[c >> 4];

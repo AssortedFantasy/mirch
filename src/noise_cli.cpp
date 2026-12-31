@@ -155,7 +155,7 @@ int print(const NoiseReport& data, const NoiseRequest& req, const Stats& stats, 
 }
 
 int differences(const BoundCase& bound,const vector<std::array<string,3>>& args,double kelvin,
-                double aperture, const string& prefix) {
+                double aperture, const string& prefix, bool& solving) {
     vector<NoiseDifference> pairs;
     const auto& c=bound.circuit();
     auto probe=[&](const string& name) {
@@ -167,6 +167,7 @@ int differences(const BoundCase& bound,const vector<std::array<string,3>>& args,
     for (const auto& [x,y,lag]:args)
         pairs.push_back({probe(x),probe(y),bound.quantity(lag,mi::time_dim,"sample lag")});
     Stats stats;
+    solving=true;
     auto result=noise_differences(c,kelvin,pairs,stats,aperture);
     bool complete=true;
     std::ostringstream out;
@@ -241,7 +242,8 @@ struct NoiseOptions {
             throw Error("E_OPTION","Use --difference separately from spectral noise options.");
     }
 
-    int measure(BoundCase& bound, bool& solving, const string& prefix) {
+    int measure(BoundCase& bound, bool& solving, const string& fields) try {
+        const string prefix = fields + R"("solve":"ok","analysis":"noise",)";
         bound.require_primitive("noise");
         const auto& c=bound.circuit();
         if (c.opt.analysis!=Analysis::AC)
@@ -258,7 +260,6 @@ struct NoiseOptions {
         if (!pairs.empty()) {
             double width=aperture ? bound.quantity(*aperture,mi::time_dim,"sample aperture") : 0;
             if (aperture && !(width>0)) throw Error("E_NOISE_LAG","--aperture needs a positive duration.");
-            solving=true;
             auto common = request.resistor_kelvin;
             if (!common) for (const auto& d : c.devices) if (d.kind == Kind::R) {
                 double t = d.model.basic().passive.celsius(c.opt.temp_c)+273.15;
@@ -266,7 +267,7 @@ struct NoiseOptions {
                     throw Error("E_NOISE_UNSUPPORTED", d.name+" violates thermal equilibrium for --difference.");
                 common = t;
             }
-            return differences(bound,pairs,common.value_or(c.opt.temp_c+273.15),width,prefix);
+            return differences(bound,pairs,common.value_or(c.opt.temp_c+273.15),width,prefix,solving);
         }
         std::set<int> selected;
         for (const auto& name : observations) {
@@ -298,10 +299,17 @@ struct NoiseOptions {
         solving=true;
         auto data=noise_sweep(c,request,stats);
         return print(data,request,stats,prefix);
+    } catch (const Error& e) {
+        // Some request checks live in the electrical API. Both the command
+        // and the stream must classify these as input errors.
+        if (e.code=="E_NOISE" || e.code=="E_NOISE_INPUT" || e.code=="E_NOISE_FREQ" ||
+            e.code=="E_NOISE_PROBE" || e.code=="E_NOISE_LAG" || e.code=="E_NOISE_MODEL" ||
+            e.code=="E_NOISE_UNSUPPORTED") solving = false;
+        throw;
     }
 };
 
-int run(int argc,char** argv, AnalysisRecord& record) {
+int run(int argc,char** argv, AnalysisRecord& record, bool& solving) {
     NoiseOptions options;
     CliInput input;
     for (int i=1;i<argc;++i) {
@@ -324,7 +332,6 @@ int run(int argc,char** argv, AnalysisRecord& record) {
     record.prepare(input);
     BoundCase bound(input);
     bound.prepare_models();
-    bool solving=false;
     record.bind(input,bound);
     return options.measure(bound,solving,record.prefix);
 }
@@ -346,11 +353,14 @@ bool stream_noise(BoundCase& bound, const vector<string>& args, bool& solving, c
 int noise_cli(int argc, char** argv, string& module) {
     AnalysisRecord record(module,"--noise");
     if (argc == 2 && help::option(argv[1])) { std::cout << usage << '\n'; return 0; }
+    bool solving=false;
     try {
-        return run(argc,argv,record);
+        return run(argc,argv,record,solving);
     } catch (const Error& error) {
-        std::cerr << error.code << ' ' << error.what() << '\n';
-        std::cout << '{' << record.prefix << "\"status\":\"failed\",\"error\":" << json_error(error) << "}\n";
+        cli_error(error,true,solving,record.prefix);
+        return 3;
+    } catch (const std::exception& e) {
+        cli_error(Error("E_INTERNAL",e.what()),true,solving,record.prefix);
         return 3;
     }
 }

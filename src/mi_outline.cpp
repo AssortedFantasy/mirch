@@ -120,28 +120,19 @@ void describe(const mi::Outline& root, const string& path, bool machine) {
 int outline_cli(int argc, char** argv) {
     string path;
     bool machine = false, text = false;
-    for (int i=1; i<argc; ++i) {
-        string arg = argv[i];
-        if (arg == "--mi") continue;
-        if (!machine && !text && arg == "--json") machine = true;
-        else if (!machine && !text && arg == "--text") text = true;
-        else if (path.empty() && (arg == "-" || !arg.starts_with('-'))) path = arg;
-        else {
-            std::cerr << "E_OPTION Unexpected " << arg << ". See mirch outline --help.\n";
-            return 2;
-        }
-    }
-    if (path.empty()) {
-        std::cerr << "E_OPTION Expected a .mi path. See mirch outline --help.\n";
-        return 2;
-    }
     try {
+        for (int i=1; i<argc; ++i) {
+            string arg = argv[i];
+            if (arg == "--mi") continue;
+            if (!machine && !text && arg == "--json") machine = true;
+            else if (!machine && !text && arg == "--text") text = true;
+            else if (path.empty() && (arg == "-" || !arg.starts_with('-'))) path = arg;
+            else throw Error("E_OPTION","Unexpected " + arg + ". See mirch outline --help.");
+        }
+        if (path.empty()) throw Error("E_OPTION","Expected a .mi path. See mirch outline --help.");
         describe(mi::read_outline(path), path, machine);
     } catch (const Error& e) {
-        std::cerr << e.code << ' ' << e.what() << '\n';
-        if (machine)
-            std::cout << "{\"path\":" << json(path) << R"(,"solve":"not_run","status":"invalid","error":)"
-                      << json_error(e) << "}\n";
+        cli_error(e,machine || json_requested(argc,argv),false,"\"path\":" + json(path) + ",");
         return 2;
     }
     return std::cout.flush() ? 0 : 1;

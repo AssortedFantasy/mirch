@@ -1,4 +1,6 @@
 #include "cli.hpp"
+#include "utf8.hpp"
+#include <iostream>
 #include "dc_failure.hpp"
 
 #include <cmath>
@@ -63,5 +65,38 @@ string json_error(const Error& e) {
     }
     out << '}';
     return out.str();
+}
+
+// An option error can occur before the parser reaches the output flag.
+// Only consult this for diagnostics. The command parser still owns operands.
+bool json_requested(int argc, char** argv) {
+    for (int i=1; i<argc; ++i) {
+        std::string_view arg = argv[i];
+        if (arg == "--") break;
+        if (arg == "--json") return true;
+    }
+    return false;
+}
+
+void cli_error(const Error& error, bool machine, bool solving, const string& prefix, const string& id) {
+    // Replacement characters would let an invalid case alias a valid ID.
+    bool valid = valid_utf8(id);
+    if (!id.empty()) std::cerr << (valid ? id : json(id)) << ' ';
+    std::cerr << error.code << ' ';
+    if (valid_utf8(error.what())) std::cerr << error.what();
+    else std::cerr << json(error.what());
+    std::cerr << '\n';
+    if (!machine) return;
+    std::cout << '{' << prefix << "\"case\":";
+    if (valid) std::cout << json(id.empty() ? "default" : id);
+    else {
+        constexpr char hex[] = "0123456789abcdef";
+        std::cout << "null,\"case_hex\":\"";
+        for (unsigned char c : id) std::cout << hex[c >> 4] << hex[c & 15];
+        std::cout << '"';
+    }
+    std::cout << ",\"solve\":\"" << (solving ? "failed" : "not_run")
+              << "\",\"status\":\"" << (solving ? "failed" : "invalid")
+              << "\",\"error\":" << json_error(error) << "}\n";
 }
 } // namespace mirch

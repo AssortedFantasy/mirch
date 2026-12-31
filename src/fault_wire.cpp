@@ -1,3 +1,4 @@
+#include "cli.hpp"
 #include "fault_net.hpp"
 #include "frontend.hpp"
 
@@ -260,21 +261,21 @@ public:
                           upper <= 0 ? "no_destructive_bridge" :
                           !verified || upper-lower > 2e-8L*upper ? "unresolved_threshold" : "ok";
         bool ok = decision == "ok";
-        auto node = [&](int k) { return quote(k ? c.names[k-1] : "0"); };
+        auto node = [&](int k) { return json(k ? c.names[k-1] : "0"); };
         std::ostringstream out;
         auto site = [&](Tap p) {
             if (p.s.id < 0) {
                 out << R"({"node":)" << node(p.s.a) << "}";
                 return;
             }
-            out << R"({"segment":)" << quote(g.edges[p.s.id].d.name)
+            out << R"({"segment":)" << json(g.edges[p.s.id].d.name)
                 << R"(,"from":)" << node(p.s.a) << R"(,"to":)" << node(p.s.b)
                 << R"(,"split_ohm":[)" << p.left << ',' << p.right << ']'
                 << R"(,"path_ohm":)" << interval(p.s.start+p.left) << '}';
         };
         out << std::setprecision(17) << R"({"case":"default","solve":"ok","status":)"
-            << quote(ok ? "ok" : "incomplete") << R"(,"results":{)" << quote(c.queries[0].name)
-            << R"(:{"unit":"V","status":)" << quote(decision);
+            << json(ok ? "ok" : "incomplete") << R"(,"results":{)" << json(c.queries[0].name)
+            << R"(:{"unit":"V","status":)" << json(decision);
         if (ok) out << R"(,"value":)" << bad.mid();
         out << R"(}},"fault":{"edit":"bridge","scope":"continuous_wires","minimum_V":)" << limit
             << R"(,"nominal_V":)" << nominal.mid() << R"(,"nominal_range_V":)" << interval(nominal)

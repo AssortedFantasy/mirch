@@ -7,6 +7,7 @@
 #include "dc_sweep.hpp"
 #include "ac_band.hpp"
 #include "cli.hpp"
+#include "utf8.hpp"
 #include "cli_help.hpp"
 #include "cli_input.hpp"
 #include "cli_route.hpp"
@@ -141,10 +142,8 @@ int host_command(int argc, char** argv) {
     else if (command == "plot") tool /= "plot.py";
     else if (command == "channel") tool /= "fit_channel.py";
     else return 2;
-    if (ec || !std::filesystem::is_regular_file(tool,ec)) {
-        std::cerr << "E_TOOL Cannot find " << tool << " alongside this build.\n";
-        return 2;
-    }
+    if (ec || !std::filesystem::is_regular_file(tool,ec))
+        throw Error("E_TOOL","Cannot find " + tool.string() + " alongside this build.");
     vector<string> words{"python3","-E","-s",tool.string()};
     if (command == "pdk") {
         // Render a runnable example even if this build is not on PATH.
@@ -166,8 +165,7 @@ int host_command(int argc, char** argv) {
     for (auto& w : words) pointers.push_back(w.data());
     pointers.push_back(nullptr);
     execvp("python3", pointers.data());
-    std::cerr << "E_TOOL Could not start python3. " << std::strerror(errno) << '\n';
-    return 2;
+    throw Error("E_TOOL",string("Could not start python3. ") + std::strerror(errno));
 }
 
 // Stream failed trials immediately. A terminal error need not produce a
@@ -379,17 +377,14 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
     bool replacing = session && (args.empty() || args.front() != "-");
     auto failure = [&](const Error& error) {
         if (replacing) session->discard();
-        std::cerr << id << " " << error.code << " " << error.what() << '\n';
-        if ((!startup.check || startup.explicit_json || startup.recording()) && !startup.human)
-            std::cout << "{\"case\":" << json(id)
-                      << ",\"solve\":\"" << (solving ? "failed" : "not_run")
-                      << "\",\"status\":\"" << (solving ? "failed" : "invalid")
-                      << "\",\"error\":" << json_error(error)
-                      << (record.empty() ? "" : ",\"record\":" + record) << "}\n";
+        bool machine = !startup.human && (!startup.check || startup.explicit_json || startup.recording());
+        cli_error(error,machine,solving,record.empty() ? "" : "\"record\":" + record + ",",id);
         return false;
     };
     try {
         const auto start = Clock::now();
+        if (startup.batch && !valid_utf8(id))
+            throw Error("E_CASE","Expected a UTF-8 case ID.");
         if (args.empty() || (startup.batch && !session && args.front() == "-"))
             throw Error("E_CASE", "Expected an explicit deck path.");
         InputSpec input = startup.input;
@@ -546,18 +541,7 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
                 stream_stb(data,analysis,solving,prefix);
                 return true;
             }
-            if (command=="--noise") {
-                try {
-                    return stream_noise(data,analysis,solving,prefix+R"("solve":"ok","analysis":"noise",)");
-                } catch (const Error& e) {
-                    // Several request checks live in the electrical API.
-                    if (e.code=="E_NOISE" || e.code=="E_NOISE_INPUT" || e.code=="E_NOISE_FREQ" ||
-                        e.code=="E_NOISE_PROBE" || e.code=="E_NOISE_LAG" || e.code=="E_NOISE_MODEL" ||
-                        e.code=="E_NOISE_UNSUPPORTED") solving = false;
-                    throw;
-                }
-            }
-            prefix += R"("status":"ok",)";
+            if (command=="--noise") return stream_noise(data,analysis,solving,prefix);
             if (command=="--ports")
                 stream_ports(data,analysis,flags.strategy==Strategy::Generic,solving,prefix);
             else stream_bias(data,analysis,solving,prefix);
@@ -581,7 +565,9 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
                 inspect(full, row, data.design(), record, id, flags.experiment_only, item);
                 std::cout << row.view();
             } else {
-                inspect(full, std::cout, data.design(), record, {}, flags.experiment_only);
+                // Preserve the unwrapped experiment consumed by record tools.
+                inspect(full, std::cout, data.design(), record,
+                        flags.explicit_json ? id : string{}, flags.experiment_only);
             }
             return true;
         }
@@ -695,13 +681,8 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
         return failure(Error("E_INTERNAL", e.what()));
     }
 }
-} // namespace
-} // namespace mirch
 
-int main(int argc, char** argv) {
-    using namespace mirch;
-    std::ios::sync_with_stdio(false);
-    std::cout << std::setprecision(17);
+int dispatch(int argc, char** argv) {
     route_command(argc,argv);
     Flags flags;
 #ifdef MIRCH_OSDI
@@ -738,8 +719,7 @@ int main(int argc, char** argv) {
                 name != "noise" && name != "disturb" && name != "skew" && name != "fault" &&
                 name != "tolerance" && name != "import" && name != "plot" && name != "step" &&
                 name != "channel" && name != "stb" && name != "pss") {
-                std::cerr << "E_OPTION Unknown help topic " << name << ". See mirch --help.\n";
-                return 2;
+                throw Error("E_OPTION","Unknown help topic " + string(name) + ". See mirch --help.");
             }
             std::swap(argv[1],argv[2]);
         }
@@ -750,17 +730,15 @@ int main(int argc, char** argv) {
         // Preserve explicit module bindings for scripts that prepend them
         // to every invocation, including the two deck-free utilities.
         if (cmd == "--version" || cmd == "--quantity") {
-            try {
-                int out = 2;
-                for (int i=2; i<argc; ++i) {
-                    std::string_view arg = argv[i];
-                    if (arg == "--osdi" && flags.input.option(argc,argv,i)) continue;
-                    if (cmd == "--quantity" && arg == "--json") continue;
-                    argv[out++] = argv[i];
-                }
-                argc = out;
-                flags.input.load_modules();
-            } catch (const Error& e) { std::cerr << e.code << ' ' << e.what() << '\n'; return 2; }
+            int out = 2;
+            for (int i=2; i<argc; ++i) {
+                std::string_view arg = argv[i];
+                if (arg == "--osdi" && flags.input.option(argc,argv,i)) continue;
+                if (cmd == "--quantity" && arg == "--json") continue;
+                argv[out++] = argv[i];
+            }
+            argc = out;
+            flags.input.load_modules();
         }
         if (cmd == "--version") return version_cli(argc-1, argv+1);
         if (cmd == "run") { flags.human = true; start = 2; }
@@ -774,14 +752,12 @@ int main(int argc, char** argv) {
         if (cmd == "compare" || cmd == "pdk" || cmd == "import" || cmd == "plot" ||
             cmd == "channel" || cmd == "step") return host_command(argc,argv);
         if (cmd == "--quantity") {
-            if (argc < 3) { std::cerr << "Expected one or more physical quantities.\n"; return 2; }
-            try {
-                for (int k=2; k<argc; ++k) {
-                    const auto q = mi::parse_quantity(argv[k]);
-                    std::cout << "{\"unit\":" << json(mi::unit_name(q.dim))
-                              << ",\"value\":" << q.value << "}\n";
-                }
-            } catch (const Error& e) { std::cerr << e.code << ' ' << e.what() << '\n'; return 2; }
+            if (argc < 3) throw Error("E_OPTION","Expected one or more physical quantities.");
+            for (int k=2; k<argc; ++k) {
+                const auto q = mi::parse_quantity(argv[k]);
+                std::cout << "{\"unit\":" << json(mi::unit_name(q.dim))
+                          << ",\"value\":" << q.value << "}\n";
+            }
             return std::cout.flush() ? 0 : 1;
         }
         if (cmd == "pss") return shooting_cli(argc-1,argv+1,flags.module);
@@ -795,18 +771,14 @@ int main(int argc, char** argv) {
     bool positional = false, explicit_text = false;
     auto argument = [&](const string& arg) {
         if (flags.inspect && !args.empty() && flags.item.empty() && arg.find('=')==string::npos) {
-            if (arg.empty()) {
-                std::cerr << "E_OPTION Expected a nonempty item name.\n";
-                return false;
-            }
+            if (arg.empty()) throw Error("E_OPTION","Expected a nonempty item name.");
             flags.item = arg;
         } else args.push_back(arg);
-        return true;
     };
     for (int k=start; k<argc; ++k) {
         string arg = argv[k];
         if (positional) {
-            if (!argument(arg)) return 2;
+            argument(arg);
             continue;
         }
         if (arg == "--") { positional = true; continue; }
@@ -815,18 +787,19 @@ int main(int argc, char** argv) {
             help::print(std::cout,topic ? topic : usage,argv[0]);
             return 0;
         }
-        try {
-            if (flags.input.option(argc,argv,k)) continue;
-            if (flags.gradients) {
-                if (int count = flags.gradient_option(arg, k+1 < argc ? argv[k+1] : "")) {
-                    k += count-1;
-                    continue;
-                }
+        if (flags.input.option(argc,argv,k)) continue;
+        if (flags.gradients) {
+            if (int count = flags.gradient_option(arg, k+1 < argc ? argv[k+1] : "")) {
+                k += count-1;
+                continue;
             }
-        } catch (const Error& e) {
-            std::cerr << e.code << ' ' << e.what() << '\n';
-            return 2;
         }
+        auto operands = [&](int count) {
+            if (k + count >= argc) return false;
+            for (int i=1; i<=count; ++i)
+                if (!*argv[k+i] || std::string_view(argv[k+i]).starts_with("--")) return false;
+            return true;
+        };
         if (arg == "--explain") flags.explain = true;
         else if (arg == "--profile") flags.profiling = true;
         else if (arg == "--newton-log") flags.profiling = flags.newton_log = true;
@@ -837,8 +810,8 @@ int main(int argc, char** argv) {
             flags.explicit_json |= arg == "--json";
             explicit_text |= arg == "--text";
             flags.human = !flags.explicit_json;
-        } else if (arg == "--race" && k+1<argc) flags.race_names.emplace_back(argv[++k]);
-        else if (arg == "--ac" && flags.ac_request.empty() && k+4 < argc) {
+        } else if (arg == "--race" && operands(1)) flags.race_names.emplace_back(argv[++k]);
+        else if (arg == "--ac" && flags.ac_request.empty() && operands(4)) {
             flags.ac_request.assign(argv+k,argv+k+5);
             k += 4;
         }
@@ -854,82 +827,65 @@ int main(int argc, char** argv) {
         else if (arg == "--check") flags.check = true;
         else if (arg == "--inspect") flags.inspect = true;
         else if (arg == "--experiment-only") flags.experiment_only = true;
-        else if (arg == "--trace" && flags.trace.empty() && k+1<argc && *argv[k+1])
+        else if (arg == "--trace" && flags.trace.empty() && operands(1))
             flags.trace = argv[++k];
-        else if (arg == "--trace-probe" && k+1<argc && *argv[k+1])
+        else if (arg == "--trace-probe" && operands(1))
             flags.trace_names.emplace_back(argv[++k]);
-        else if (arg == "--trace-window" && flags.window_start.empty() &&
-                 k+2<argc && *argv[k+1] && *argv[k+2]) {
+        else if (arg == "--trace-window" && flags.window_start.empty() && operands(2)) {
             flags.window_start = argv[++k];
             flags.window_end = argv[++k];
         }
         else if (arg.starts_with("--")) {
-            std::cerr << "E_OPTION Unknown or incomplete option " << arg << ". See mirch --help.\n";
-            return 2;
-        } else if (!argument(arg)) return 2;
+            throw Error("E_OPTION","Unknown or incomplete option " + arg + ". See mirch --help.");
+        } else argument(arg);
     }
-    try { flags.input.configure_threads(); }
-    catch (const Error& e) { std::cerr << e.code << ' ' << e.what() << '\n'; return 2; }
+    flags.input.configure_threads();
     if (explicit_text && (flags.explicit_json || flags.recording())) {
-        std::cerr << "E_OPTION Choose --text or JSON output. Records require JSON.\n";
-        return 2;
+        throw Error("E_OPTION","Choose --text or JSON output. Records require JSON.");
     }
     if (!flags.item.empty()) flags.human = !flags.explicit_json;
     if (flags.inspect && flags.item.empty() && flags.human) {
-        std::cerr << "E_OPTION Text inspection requires an item name. Omit --text for the full JSON circuit.\n";
-        return 2;
+        throw Error("E_OPTION","Text inspection requires an item name. Omit --text for the full JSON circuit.");
     }
     if (flags.profiling && flags.strategy == Strategy::Auto) flags.strategy = Strategy::Generic;
     if (flags.profiling && (flags.strategy != Strategy::Generic || flags.gradients || flags.check || flags.inspect)) {
-        std::cerr << "E_OPTION --profile requires a --generic transient solve.\n";
-        return 2;
+        throw Error("E_OPTION","--profile requires a --generic transient solve.");
     }
     if (flags.experiment_only && (!flags.inspect || !flags.item.empty())) {
-        std::cerr << "E_OPTION --experiment-only requires inspection without an item name.\n";
-        return 2;
+        throw Error("E_OPTION","--experiment-only requires inspection without an item name.");
     }
     if (flags.record_module && !flags.reuse) {
-        std::cerr << "E_OPTION --record-module requires --stream --reuse.\n";
-        return 2;
+        throw Error("E_OPTION","--record-module requires --stream --reuse.");
     }
     if (flags.inputs_only && (flags.record || flags.gradients || (!flags.item.empty() && flags.human))) {
-        std::cerr << "E_OPTION --record-inputs requires run, check, a simulation stream or JSON inspection without --record.\n";
-        return 2;
+        throw Error("E_OPTION","--record-inputs requires run, check, a simulation stream or JSON inspection without --record.");
     }
     if (flags.recording()) {
         if ((flags.record && flags.inspect) || flags.gradients) {
-            std::cerr << "E_OPTION --record is for run, check and simulation streams.\n";
-            return 2;
+            throw Error("E_OPTION","--record is for run, check and simulation streams.");
         }
         flags.human = false;
     }
     if (flags.gradients && (flags.check || flags.inspect || !flags.trace.empty() ||
                             (flags.specialized() && flags.strategy != Strategy::Feed))) {
-        std::cerr << "E_OPTION sensitivity supports the general solver and --feed, without --trace.\n";
-        return 2;
+        throw Error("E_OPTION","sensitivity supports the general solver and --feed, without --trace.");
     }
     if (flags.trace.empty() && (!flags.trace_names.empty() || !flags.window_start.empty())) {
-        std::cerr << "E_OPTION --trace-probe and --trace-window require --trace FILE.\n";
-        return 2;
+        throw Error("E_OPTION","--trace-probe and --trace-window require --trace FILE.");
     }
     if (!flags.trace.empty() && flags.specialized()) {
-        std::cerr << "E_OPTION --trace requires a complete trajectory. Remove the specialized solver option.\n";
-        return 2;
+        throw Error("E_OPTION","--trace requires a complete trajectory. Remove the specialized solver option.");
     }
     if ((!flags.race_names.empty() && (flags.strategy != Strategy::Logic || flags.check || flags.inspect)) ||
         (flags.check && flags.inspect) || (flags.reuse && !flags.batch) ||
         (!flags.trace.empty() && (flags.specialized() || flags.batch || flags.check || flags.inspect)) ||
         (flags.batch ? flags.human || !args.empty() || flags.check : args.empty())) {
-        std::cerr << usage;
-        return 2;
+        throw Error("E_OPTION",usage);
     }
 #ifdef MIRCH_OSDI
     if (!flags.input.modules.empty()) {
-        try {
-            if (flags.record || flags.record_module) flags.module = load_recorded_modules(flags.input.modules);
-            else flags.input.load_modules();
-        }
-        catch (const Error& e) { std::cerr << e.code << ' ' << e.what() << '\n'; return 2; }
+        if (flags.record || flags.record_module) flags.module = load_recorded_modules(flags.input.modules);
+        else flags.input.load_modules();
     }
 #endif
     if (!flags.batch) return run(flags, "default", args) && std::cout.flush() ? 0 : 1;
@@ -953,6 +909,24 @@ int main(int argc, char** argv) {
         if (!run(flags, id, args, flags.reuse ? &session : nullptr)) ok = false;
         if (!std::cout.flush()) return 1;
     }
-    if (!any) std::cerr << "E_CASE No cases supplied.\n";
+    if (!any) cli_error(Error("E_CASE","No cases supplied."),flags.explicit_json);
     return ok && any && std::cin.eof() ? 0 : 1;
+}
+} // namespace
+} // namespace mirch
+
+int main(int argc, char** argv) {
+    using namespace mirch;
+    std::ios::sync_with_stdio(false);
+    std::cout << std::setprecision(17);
+    const bool machine = json_requested(argc,argv);
+    try {
+        return dispatch(argc,argv);
+    } catch (const Error& e) {
+        cli_error(e,machine);
+        return 2;
+    } catch (const std::exception& e) {
+        cli_error(Error("E_INTERNAL",e.what()),machine);
+        return 1;
+    }
 }

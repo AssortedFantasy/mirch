@@ -31,6 +31,14 @@ the command line, never in a stream row or deck. `compare` forwards one
 trusted module and the selected dialect to both inspection and simulation.
 Use `--text` or `--json` separately. A record requires JSON output.
 
+When a solver command receives `--json`, even an option error before that
+flag produces a JSON object on stdout. Read `error.code` and `error.message`.
+A rejected request has `status=invalid` and `solve=not_run`. An analysis
+failure has `status=failed` and `solve=failed`. These fields also apply to
+`bias`, `ports`, `noise`, `skew` and `tolerance`. Use them to classify the
+error because commands have different nonzero exit codes. A successful
+bound calculation can still return a failing or unresolved `decision`.
+
 If the first line of a native deck looks like a title and fails to parse,
 Mirch suggests marking it with `*`. Only use `--legacy` if the file has
 a title and needs historical scales such as `M` for milli. A native

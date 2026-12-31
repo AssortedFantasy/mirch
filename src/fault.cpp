@@ -1,3 +1,4 @@
+#include "cli.hpp"
 #include "cli_help.hpp"
 #include "fault.hpp"
 #include "fault_net.hpp"
@@ -190,7 +191,7 @@ string list(const vector<string>& names) {
     string out = "[";
     for (const auto& s : names) {
         if (out.size() > 1) out += ',';
-        out += quote(s);
+        out += json(s);
     }
     return out+"]";
 }
@@ -207,17 +208,17 @@ bool report(const Circuit& c, const Search& s, const string& edit, Method method
     bool ok = decision == "ok" && s.floating.empty();
     std::ostringstream out;
     out << std::setprecision(std::numeric_limits<Real>::max_digits10)
-        << R"({"case":"default","solve":"ok","status":)" << quote(ok ? "ok":"incomplete")
-        << R"(,"results":{)" << quote(c.queries[0].name)
-        << R"(:{"unit":"V","status":)" << quote(decision);
+        << R"({"case":"default","solve":"ok","status":)" << json(ok ? "ok":"incomplete")
+        << R"(,"results":{)" << json(c.queries[0].name)
+        << R"(:{"unit":"V","status":)" << json(decision);
     if (decision == "ok") out << R"(,"value":)" << w->voltage.mid();
-    out << R"(}},"fault":{"edit":)" << quote(edit) << R"(,"nominal_V":)" << s.nominal.mid()
+    out << R"(}},"fault":{"edit":)" << json(edit) << R"(,"nominal_V":)" << s.nominal.mid()
         << (c.has_parallel ? R"(,"scope":"synchronized_aggregates")" : "")
         << R"(,"nominal_range_V":)" << interval(s.nominal)
         << R"(,"candidates":)" << s.candidates.size()+s.floating.size()
         << R"(,"disconnected":)" << list(s.floating) << R"(,"contenders":)" << list(s.possible);
     if (w) {
-        out << R"(,"witness":)" << quote(s.g.edges[w->id].d.name)
+        out << R"(,"witness":)" << json(s.g.edges[w->id].d.name)
             << R"(,"edited_V":)" << w->voltage.mid() << R"(,"delta_V":)" << w->delta.mid()
             << R"(,"edited_range_V":)" << interval(w->voltage)
             << R"(,"delta_range_V":)" << interval(w->delta)
@@ -225,7 +226,7 @@ bool report(const Circuit& c, const Search& s, const string& edit, Method method
     }
     const char* name = method == Method::Bound ? "fault_bound" :
                        method == Method::Scan ? "fault_scan" : "fault_exhaustive";
-    out << R"(},"stats":{"method":)" << quote(name)
+    out << R"(},"stats":{"method":)" << json(name)
         << R"(,"unknowns":)" << s.g.adj.size()-1 << R"(,"checked":)" << s.checked
         << R"(,"pruned":)" << s.candidates.size()-s.checked << R"(,"max_pruned_V":)" << outward(s.skipped,infinity)
         << R"(,"leverage_solves":)" << s.leverage << R"(,"direct_edits":)" << s.direct
@@ -239,13 +240,6 @@ bool report(const Circuit& c, const Search& s, const string& edit, Method method
 
 int fault_cli(int argc, char** argv) {
     bool solving = false;
-    auto failure = [&](const string& code, const string& message) {
-        std::cerr << code << ' ' << message << '\n';
-        std::cout << R"({"case":"default","solve":)" << quote(solving?"failed":"not_run")
-                  << R"(,"status":)" << quote(solving?"failed":"invalid")
-                  << R"(,"error":{"code":)" << quote(code) << R"(,"message":)" << quote(message) << "}}\n";
-        return 1;
-    };
     constexpr auto usage = "mirch --fault open|factor=K|ohms=R|bridge=VMIN "
         "[--fault-prefix PREFIX|--to-ground|--wire R[,R...] (--to-ground|--to-node NODE|--wire R[,R...])] "
         "[--scan|--exhaustive|--fresh] [--mi|--legacy] [--experiment NAME] "
@@ -306,9 +300,11 @@ int fault_cli(int argc, char** argv) {
         double elapsed = std::chrono::duration<double>(Clock::now()-start).count();
         return report(c, search, argv[first], method, elapsed) && std::cout.flush() ? 0 : 1;
     } catch (const Error& e) {
-        return failure(e.code,e.what());
+        cli_error(e,true,solving);
+        return 1;
     } catch (const std::exception& e) {
-        return failure("E_INTERNAL",e.what());
+        cli_error(Error("E_INTERNAL",e.what()),true,solving);
+        return 1;
     }
 }
 } // namespace mirch

@@ -303,16 +303,6 @@ public:
     }
 };
 
-inline string quote(const string& str) {
-    std::ostringstream out;
-    out << '"';
-    for (unsigned char c : str) {
-        if (c == '"' || c == '\\') out << '\\' << c;
-        else if (c < 32) out << "\\u00" << std::hex << std::setw(2) << std::setfill('0') << int(c);
-        else out << c;
-    }
-    return out.str()+'"';
-}
 // Leave room for the caller's conversion of decimal endpoints to binary64.
 inline double outward(Real x, double toward) {
     if (x == 0) return 0;

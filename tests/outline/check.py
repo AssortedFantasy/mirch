@@ -14,7 +14,7 @@ def outline(*args, stdin="", error=None):
                        timeout=5, capture_output=True)
     if error:
         assert p.returncode == 2 and p.stderr.startswith(error), p
-        if "--json" in args and error != "E_OPTION":
+        if "--json" in args:
             row = json.loads(p.stdout)
             assert row["status"] == "invalid" and row["solve"] == "not_run", row
             assert row["error"]["code"] == error and row["error"]["message"] in p.stderr, row
