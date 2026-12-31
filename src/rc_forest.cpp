@@ -225,6 +225,32 @@ struct Modes : rc::Metric {
         return z;
     }
 
+    Real roundoff() const {
+        // The longest accumulation chain in the two sweeps for M.
+        vector<int> additions(n);
+        for (auto [a,b,c] : caps) {
+            ++additions[a];
+            if (b>=0) ++additions[b];
+        }
+        if (mesh) mesh->depth(additions);
+        else {
+            for (int p:parent) if (p>=0) ++additions[p];
+            for (int i=0; i<n; ++i)
+                additions[i]+=4+(parent[i]<0 ? 0 : additions[parent[i]]);
+        }
+        return eps*(12+*std::max_element(additions.begin(),additions.end()));
+    }
+
+    // Bound the rounding in M u - tau u by applying the absolute
+    // stencil to |u|. A large common time constant need not couple
+    // at all to a fast differential mode.
+    Real magnitude(Row u,Real tau) const {
+        for (Real& x:u) x=std::abs(x);
+        Row z(n);
+        Metric::mass<true>(voltage(u),z);
+        return norm(z)+tau*norm(u);
+    }
+
     bool decompose() {
         if (group.meshed) {
             mesh=std::make_unique<rc::Mesh>();
@@ -258,6 +284,7 @@ struct Modes : rc::Metric {
             trace+=m[i][i];
         }
         if (!(trace>0) || !std::isfinite(trace) || !diagonalize(m,q,eps*trace)) return false;
+        Real rounding=roundoff();
         // Check against the original tree and capacitors, including
         // algebraic nodes. A negative numerical zero is charged to the
         // defect exactly as if it had been any other approximate mode.
@@ -266,7 +293,7 @@ struct Modes : rc::Metric {
             modes[i]=voltage(q[i]);
             Row r=mass(modes[i]);
             for (int j=0; j<n; ++j) r[j]-=tau[i]*q[i][j];
-            defect[i]=norm(r)+eps*(8*n+4*group.caps.size())*trace;
+            defect[i]=norm(r)+rounding*magnitude(q[i],tau[i]);
         }
         return true;
     }
@@ -321,19 +348,7 @@ struct Modes : rc::Metric {
         }
         int axis=0;
         Real largest=0;
-        // The longest accumulation chain in the two tree sweeps.
-        vector<int> additions(n);
-        for (auto [a,b,c] : caps) {
-            ++additions[a];
-            if (b>=0) ++additions[b];
-        }
-        if (mesh) mesh->depth(additions);
-        else {
-            for (int p:parent) if (p>=0) ++additions[p];
-            for (int i=0; i<n; ++i)
-                additions[i]+=4+(parent[i]<0 ? 0 : additions[parent[i]]);
-        }
-        Real rounding=eps*(12+*std::max_element(additions.begin(),additions.end()));
+        Real rounding=roundoff();
         for (int k=0; k<m; ++k) {
             const Vec& axis_k=proposal.basis[k];
             Row u(axis_k.begin(),axis_k.end());
@@ -347,11 +362,8 @@ struct Modes : rc::Metric {
             for (int i=0; i<n; ++i) {
                 missing[i]-=amplitude[k]*u[i];
                 r[i]-=tau[k]*u[i];
-                u[i]=std::abs(u[i]);
             }
-            Row magnitude(n);
-            Metric::mass<true>(voltage(u),magnitude);
-            Real round=rounding*std::abs(amplitude[k])*(norm(magnitude)+tau[k]);
+            Real round=rounding*std::abs(amplitude[k])*magnitude(std::move(u),tau[k]);
             error.add(round,round);
             if (Real length=norm(r); length>largest) {
                 largest=length;
@@ -380,24 +392,17 @@ struct Modes : rc::Metric {
     // The conductance term at a driven terminal is g*V. For a
     // resistor mesh the DC profile need not equal any single rail.
     template<class V,class I> void bias(V voltage_at,I current_at,Row& step,Row& drive) const {
-        // A small injection can sit between cancelling rail and load
-        // currents many orders larger. Sum the physical RHS before
-        // taking it into conductance coordinates.
-        Row tail(mesh || !group.loads.empty() ? n : 0);
-        auto add=[&](int i,Real x) {
-            Real a=drive[i], next=a+x;
-            tail[i]+=std::abs(a)>=std::abs(x) ? (a-next)+x : (x-next)+a;
-            drive[i]=next;
-        };
-        if (mesh) {
-            for (const auto& w:group.wires)
-                if (w.rail>=0) add(w.a,w.g*voltage_at(w.rail));
-        } else if (group.loads.empty()) {
+        if (!mesh && group.loads.empty()) {
             for (int i=0; i<n; ++i) {
                 step[i]=parent[i]>=0 ? step[parent[i]] : voltage_at(rail[i]);
                 if (parent[i]<0) drive[i]=step[i]/root_r[i];
             }
             return;
+        }
+        rc::Injections rhs(drive);
+        if (mesh) {
+            for (const auto& w:group.wires)
+                if (w.rail>=0) rhs.add(w.a,w.g*voltage_at(w.rail));
         } else {
             for (int i=0; i<n; ++i) if (parent[i]<0)
                 drive[i]=tree[group.nodes[i]].g*voltage_at(rail[i]);
@@ -405,11 +410,10 @@ struct Modes : rc::Metric {
         for (size_t j=0; j<group.loads.size(); ++j) {
             auto [a,b,d]=group.loads[j];
             Real i=current_at(j,*d);
-            if (a>=0) add(a,-i);
-            if (b>=0) add(b,i);
+            if (a>=0) rhs.add(a,-i);
+            if (b>=0) rhs.add(b,i);
         }
-        for (int i=0; i<n; ++i) drive[i]+=tail[i];
-        transpose(drive);
+        rhs.collect(*this);
         Metric::voltage(drive,step);
     }
 
@@ -538,7 +542,9 @@ struct Modes : rc::Metric {
         Input input{Row(n),{},{}};
         if (int i=tree[pins.first].local; i>=0) input.drive[i]+=1;
         if (int i=tree[pins.second].local; i>=0) input.drive[i]-=1;
-        transpose(input.drive);
+        // Treat a differential observation as a conservative unit
+        // current between its two terminals, including on a mesh.
+        rc::Injections(input.drive).collect(*this);
         rc::Projection proposal;
         Row amplitude;
         auto record=[&](int,Real a,const Row&) { amplitude.push_back(a); };

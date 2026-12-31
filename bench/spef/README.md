@@ -407,6 +407,15 @@ order for the capacitive-diagonal preconditioner. The AC path retains
 its pair table. Excessive fill or a failed projection returns the
 transient to time integration.
 
+A stress case in [the extracted tests](../../tests/extracted/forest.py)
+places 10 zeptoamperes on a 1 PΩ return beside a 1 A loop. Summing KCL
+cancels the loop completely. The sensor still contributes 10 µV at
+steady state. Carry compensated currents across junctions and send the
+remainder through the strongest branch of each mesh pivot. On `79e6fff`
+a three-way split shifted the 3 s reading by 110 µV. The corrected
+result agrees with the one-pole prediction to 1 pV. The experiment
+isolates numerical cancellation. It omits instrument leakage.
+
 Change the connections with `bench/spef/modes.py --mesh --plates` on
 the [dense control](#driven-capacitor-plates). On 512 random networks
 with 3–144 free nodes (`--methods extract`), 175 direct and 337 projected

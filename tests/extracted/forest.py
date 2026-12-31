@@ -301,6 +301,34 @@ C1 x 0 1f
     check(row["results"], "ramp", "V", .1*(1+math.exp(-1)), 1e-13)
     check(row["results"], "hold", "V", .2+.1*math.expm1(-1)*math.exp(-2), 1e-13)
 
+    # Branch currents only cancel after reaching the common root.
+    # KCL over all the free nodes eliminates Iab, Cf and all internal
+    # resistors. During the ramp x' + x = 1 + 1e-5 t. On hold the RHS
+    # is 1e-5. Change the elimination order and the injection point.
+    bridge = """Rhub x 0 1e15
+Ra x a 1
+Rb x b 1
+Iab b a pwl(0 0 1 1)
+Is 0 x pwl(0 0 1 1e-20)
+Vag ag 0 pwl(0 0 1 1)
+Cx ag x 1f
+Cf a b 1f
+.tran to=3
+.measure ramp v(x) at=1
+.measure hold v(x) at=3
+"""
+    value = 1 - (1-1e-5)*math.exp(-1)
+    loop = "Rxa a r 1.911\nRxb r b 1.292\nRxy r x 2.711\n"
+    for extra, solver in (("", "rc-forest"), (loop, "rc-mesh")):
+        for taps in (0, 46):
+            pad = "".join(f"Rtap{i} x t{i} 1k\n" for i in range(taps))
+            for pin in ("x", "a"):
+                row = solve(bridge.replace("Is 0 x", "Is 0 "+pin)+extra+pad, "--extract")
+                method = ("rc-mesh-krylov" if extra else "rc-krylov") if taps else solver
+                assert row["stats"]["method"] == method, row
+                check(row["results"], "ramp", "V", value, 1e-12)
+                check(row["results"], "hold", "V", (value-1e-5)*math.exp(-2)+1e-5, 1e-12)
+
     # Monitor both a known rail and its drop without adding the
     # other supply branches to the solve. An independent input pad
     # changes inside the measurement window, but drives no loads.

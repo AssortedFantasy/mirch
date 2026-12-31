@@ -74,6 +74,57 @@ struct Metric {
     }
 };
 
+// Carry the physical RHS through B^T. Large opposite injections
+// can cancel only after travelling through several junctions. Keep both
+// halves of each compensated sum until its last use. At a mesh pivot
+// pass the remainder down its strongest branch, so splitting a current
+// between floating neighbors cannot create a net current to ground.
+struct Injections {
+    Row& value;
+    Row tail;
+    explicit Injections(Row& rhs) : value(rhs),tail(rhs.size()) {}
+
+    void add(int i,Real x) {
+        Real a=value[i], next=a+x;
+        tail[i]+=std::abs(a)>=std::abs(x) ? (a-next)+x : (x-next)+a;
+        value[i]=next;
+    }
+
+    void collect(const Metric& t) {
+        if (!t.mesh) {
+            for (int i=t.n-1; i>=0; --i) {
+                if (int p=t.parent[i]; p>=0) {
+                    add(p,value[i]);
+                    add(p,tail[i]);
+                }
+                value[i]=(value[i]+tail[i])*t.root_r[i];
+            }
+            return;
+        }
+        const auto& m=*t.mesh;
+        const auto& f=m.base;
+        for (auto [first,_,count]:m.order) {
+            int i=m.spokes[first];
+            if (!value[i] && !tail[i]) continue;
+            size_t last=first, end=first+count;
+            for (size_t j=first+1; j<end; ++j)
+                if (f.weight[j]>f.weight[last]) last=j;
+            auto distribute=[&](Real current) {
+                if (!current) return;
+                if (last!=first) add(m.neighbor[last],current);
+                for (size_t j=first; j<end; ++j) if (j!=last) {
+                    Real branch=f.weight[j]*current;
+                    if (j!=first) add(m.neighbor[j],branch);
+                    if (last!=first) add(m.neighbor[last],-branch);
+                }
+            };
+            distribute(value[i]);
+            distribute(tail[i]);
+            value[i]=(value[i]+tail[i])*f.root[i];
+        }
+    }
+};
+
 // Remove algebraic directions from a Krylov proposal. A voltage in
 // ker(C) is constant on each floating capacitor island and zero on the
 // grounded ones. If L expands those island voltages, the corresponding
