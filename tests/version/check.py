@@ -25,9 +25,17 @@ def check(args, cwd):
                                 env={**os.environ, "PATH": "/nonexistent", **env},
                                 capture_output=True, stdin=subprocess.DEVNULL)
         if (result.returncode != code or (error and not result.stderr.startswith(error))
-                or (not error and result.stderr) or (code and result.stdout)):
+                or (not error and result.stderr)):
             raise AssertionError(f"{options} exit {result.returncode} "
                                  f"{result.stderr[:300]} {result.stdout[:300]}")
+        if code and "--json" in options:
+            row = json.loads(result.stdout)
+            assert (row["case"], row["solve"], row["status"]) == ("default", "not_run", "invalid"), row
+            detail = row["error"]
+            assert detail["code"] == error and detail["message"] and detail["message"] in result.stderr, row
+            assert "sha256" not in row and "version" not in row and "schema" not in row, row
+        elif code:
+            assert not result.stdout, result
         return result.stdout
 
     report = json.loads(call("--version", "--json"))
@@ -54,12 +62,14 @@ def check(args, cwd):
     assert report["compiler"] and report["compiler"] in human, human
     call("--version", "ignored.cir", code=2, error="E_OPTION")
     call("--version", "--json", "--json", code=2, error="E_OPTION")
+    call("--version", "ignored.cir", "--json", code=2, error="E_OPTION")
 
     # An unusable runtime must fail explicitly, without breaking ordinary solves.
     (cwd / "libcrypto.so.3").touch()
     if sys.platform == "darwin":
         assert json.loads(call("--version", "--json", LD_LIBRARY_PATH=str(cwd))) == report
     else:
+        call("--version", LD_LIBRARY_PATH=str(cwd), code=1, error="E_HASH")
         call("--version", "--json", LD_LIBRARY_PATH=str(cwd), code=1, error="E_HASH")
     (cwd / "test.cir").write_text("V1 a 0 1\nR1 a 0 1k\n.op\n.measure v v(a)\n")
     solved = json.loads(call("test.cir", LD_LIBRARY_PATH=str(cwd)))
