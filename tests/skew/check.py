@@ -260,6 +260,8 @@ R2 x 0 1
 
 
 if __name__ == "__main__":
+    from rc import routes
+    routes(run, sys.argv[1])
     rc(sys.argv[1])
     ringing(sys.argv[1])
     long_ringdown(sys.argv[1])

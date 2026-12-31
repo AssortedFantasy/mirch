@@ -30,23 +30,32 @@ struct PlateLift {
     }
 
     template<class F>
-    Real apply(const Metric& system,const Plates& plates,F change,Row& drive) const {
-        if (local.empty()) return 0;
-        Row known(system.caps.size()), charge(cap.order.size());
+    bool solve(const Metric& system,const Plates& plates,F change,Row& x) const {
+        if (local.empty()) return false;
+        Row charge(cap.order.size());
         bool active=false;
         for (auto [k,s]:plates) if (Real v=change(s)) {
-            known[k]=v;
             auto [a,b,c]=system.caps[k];
             charge[local[a]]+=c*v;
             active=true;
         }
-        if (!active) return 0;
+        if (!active) return false;
         // C x = sum C_plate V_plate. Recover u = B^-1 x by taking
         // normalized drops relative to each node's later neighbors.
-        Row potential(charge.size()), x(system.n), u(system.n);
+        Row potential(charge.size());
+        x.assign(system.n,0);
         cap.transpose(cap.base,charge);
         cap.voltage(cap.base,charge,potential);
         for (int i=0; i<system.n; ++i) if (local[i]>=0) x[i]=potential[local[i]];
+        return true;
+    }
+
+    template<class F>
+    Real apply(const Metric& system,const Plates& plates,F change,Row& drive) const {
+        Row x;
+        if (!solve(system,plates,change,x)) return 0;
+        Row known(system.caps.size()), u(system.n);
+        for (auto [k,s]:plates) known[k]=change(s);
         system.drops(x,u);
         // Account for the actual rounded change to f. Each residual
         // is a rectangular pulse through a unit-L1 filter in every

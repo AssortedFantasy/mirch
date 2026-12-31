@@ -300,6 +300,17 @@ order, more than 64 electrically distinct pins or excessive graph fill
 returns a diagnostic. Increase the order, select fewer nets or omit
 `--reduce-hz` and `--error-f` to use the full network.
 
+## How bad can the glitch get?
+
+A simultaneous switch can miss the worst case. With one voltage
+`max` or `min` and PWL drives, try
+`out/mirch skew deck.cir --all 0:150p --gap 1u --limit 125m`.
+This checks a continuous family of shifts and returns a concrete
+schedule in seconds. Group sources that must move together.
+In the [GCD replay](../bench/spef/window.md), shifting 72 neighbors
+raises the peak from 117 mV to 132 mV.
+See [limits and exit codes](../tests/skew/README.md#contract).
+
 ## Which parts need a transient solve?
 
 For passive networks with prescribed drives, Mirch can solve the

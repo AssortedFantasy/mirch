@@ -149,7 +149,7 @@ double high(R x) {
 }
 double low(R x) { return -high(-x); }
 
-const char* usage="usage: mirch skew DECK [--delay SOURCE[,SOURCE...]=LO:HI]... [--all LO:HI] [--gap V] [--limit V] [--experiment NAME] [--observe NAME] [NAME=VALUE ...]";
+const char* usage="usage: mirch skew DECK [--extract] [--delay SOURCE[,SOURCE...]=LO:HI]... [--all LO:HI] [--gap V] [--limit V] [--experiment NAME] [--observe NAME] [NAME=VALUE ...]";
 
 Delay window(const BoundCase& data, const string& s) {
     size_t k=s.find(':');
@@ -160,17 +160,71 @@ Delay window(const BoundCase& data, const string& s) {
     return {lo,hi};
 }
 
+int evaluate(const Circuit& c,const input::Map<Delay>& shifts,bool extract,bool test,double limit,
+             double gap,bool& solving,std::chrono::steady_clock::time_point start) {
+    Network net(c,shifts,extract);
+    auto& q=c.queries[0];
+    solving = true;
+    if (net.passive && up(2*net.uncertainty)>=gap) {
+        std::ostringstream message;
+        message << "RC response residual alone costs " << high(2*net.uncertainty)
+                << " V of the voltage gap. Widen --gap.";
+        throw Error("E_SKEW",message.str());
+    }
+    Impulse impulse(net,q.to>0?q.to:c.opt.stop);
+    Search search(net,impulse,q,gap);
+    bool positive=q.metric==Metric::Max;
+    double lower=positive ? low(search.best.lo) : low(-search.upper);
+    double upper=positive ? high(search.upper) : high(-search.best.lo);
+    if (up(R(upper)-lower)>gap)
+        throw Error("E_RANGE","Output precision cannot resolve --gap. Use a wider gap.");
+    bool safe=positive ? upper<=limit : lower>=limit;
+    bool broken=positive ? lower>limit : upper<limit;
+    string decision=!test ? "range" : safe ? "pass" : broken ? "fail" : "unresolved";
+    std::ostringstream out;
+    out << std::setprecision(17) << "{\"solve\":\"ok\",\"status\":\"ok\",\"unit\":\"V\",\"decision\":"
+        << json(decision) << ",\"measurement\":" << json(q.name)
+        << ",\"lower\":" << lower << ",\"upper\":" << upper
+        << ",\"witness\":{\"time\":" << search.time
+        << ",\"lower\":" << low(positive?search.best.lo:-search.best.hi)
+        << ",\"upper\":" << high(positive?search.best.hi:-search.best.lo)
+        << ",\"delays\":{";
+    bool first=true;
+    for (size_t i=0;i<search.functions.size();++i) {
+        for (auto& line : search.functions[i].curves) {
+            auto& d=line.driver;
+            out << (first?"":",") << json(d.name) << ':' << search.witness[i];
+            first=false;
+            for (auto& name : d.copies) out << ',' << json(name) << ':' << search.witness[i];
+        }
+    }
+    double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+    out << "}},\"stats\":{\"method\":";
+    if (net.passive) out << "\"rc-skew\",\"states\":" << net.physical
+                         << ",\"modes\":" << net.tau.size()
+                         << ",\"residual_V\":" << high(net.uncertainty);
+    else out << "\"adjoint-skew\",\"states\":" << net.h.size();
+    out
+        << ",\"drivers\":" << net.count << ",\"responses\":" << search.functions.size()
+        << ",\"slabs\":" << impulse.slabs.size()
+        << ",\"boxes\":" << search.boxes << ",\"seconds\":" << seconds << "}}\n";
+    if (!(std::cout << out.str()).flush()) return 3;
+    return !test || safe ? 0 : broken ? 1 : 2;
+}
+
 int run(int argc,char** argv, bool& solving) {
     auto start=std::chrono::steady_clock::now();
     arithmetic();
     if (argc<2) throw Error("E_OPTION",usage);
     CliInput input;
+    bool extract=false;
     std::optional<string> observation;
     vector<std::pair<string,string>> options;
     for (int i=1;i<argc;++i) {
         if (std::string_view(argv[i]) == "--json" || input.option(argc,argv,i)) continue;
         string key=argv[i];
         if (!key.starts_with("--")) input.argument(key);
+        else if (key=="--extract" && !extract) extract=true;
         else if (++i==argc) throw Error("E_OPTION",usage);
         else if (key=="--observe" && !observation) observation=argv[i];
         else options.emplace_back(key,argv[i]);
@@ -216,43 +270,33 @@ int run(int argc,char** argv, bool& solving) {
     if (all)
         for (auto& d : c.devices) if (d.source.wave==Wave::PWL)
             shifts.try_emplace(d.name,defaults);
-    Network net(c,std::move(shifts));
-    auto& q=c.queries[0];
-    solving = true;
-    Impulse impulse(net,q.to>0?q.to:c.opt.stop);
-    Search search(net,impulse,q,gap);
-    bool positive=q.metric==Metric::Max;
-    double lower=positive ? low(search.best.lo) : low(-search.upper);
-    double upper=positive ? high(search.upper) : high(-search.best.lo);
-    if (up(R(upper)-lower)>gap)
-        throw Error("E_RANGE","Output precision cannot resolve --gap. Use a wider gap.");
-    bool safe=positive ? upper<=limit : lower>=limit;
-    bool broken=positive ? lower>limit : upper<limit;
-    string decision=!test ? "range" : safe ? "pass" : broken ? "fail" : "unresolved";
-    std::ostringstream out;
-    out << std::setprecision(17) << "{\"solve\":\"ok\",\"status\":\"ok\",\"unit\":\"V\",\"decision\":"
-        << json(decision) << ",\"measurement\":" << json(q.name)
-        << ",\"lower\":" << lower << ",\"upper\":" << upper
-        << ",\"witness\":{\"time\":" << search.time
-        << ",\"lower\":" << low(positive?search.best.lo:-search.best.hi)
-        << ",\"upper\":" << high(positive?search.best.hi:-search.best.lo)
-        << ",\"delays\":{";
-    bool first=true;
-    for (size_t i=0;i<search.functions.size();++i) {
-        for (auto& line : search.functions[i].curves) {
-            auto& d=line.driver;
-            out << (first?"":",") << json(d.name) << ':' << search.witness[i];
-            first=false;
-            for (auto& name : d.copies) out << ',' << json(name) << ':' << search.witness[i];
+    auto eligible=[](const Device& d) {
+        return d.kind==Kind::V || d.kind==Kind::I || d.kind==Kind::R || d.kind==Kind::C;
+    };
+    auto solve=[&](bool sparse){
+        solving=false;
+        return evaluate(c,shifts,sparse,test,limit,gap,solving,start);
+    };
+    if (extract || !std::all_of(c.devices.begin(),c.devices.end(),eligible)) return solve(extract);
+    auto supplies=std::count_if(c.devices.begin(),c.devices.end(),
+                                [](const Device& d){return d.kind==Kind::V;});
+    auto n=c.nodes-supplies;
+    // Dense propagation works well on a few slow states. Even a
+    // two-node circuit may need the dyadic slabs for a fast contact.
+    if (n>96) return solve(true);
+    bool sparse=n>=12;
+    try {
+        return solve(sparse);
+    } catch (const Error& first) {
+        if (first.code!="E_SKEW" && first.code!="E_RANGE") throw;
+        bool started=solving;
+        try {
+            return solve(!sparse);
+        } catch (const Error&) {
+            solving=started;
+            throw first;
         }
     }
-    double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
-    out << "}},\"stats\":{\"method\":\"adjoint-skew\",\"states\":" << net.h.size()
-        << ",\"drivers\":" << net.count << ",\"responses\":" << search.functions.size()
-        << ",\"slabs\":" << impulse.slabs.size()
-        << ",\"boxes\":" << search.boxes << ",\"seconds\":" << seconds << "}}\n";
-    if (!(std::cout << out.str()).flush()) return 3;
-    return !test || safe ? 0 : broken ? 1 : 2;
 }
 } // namespace
 } // namespace mirch::skew
@@ -264,6 +308,7 @@ int skew_cli(int argc,char** argv) {
 
 Bound the peak as PWL launches shift in time. Comma-separated sources
 share one delay. Repeat --delay for independent groups. --gap is in volts.
+--extract requests the checked passive RC path for distributed wiring.
 
   mirch skew tests/skew/overlap.cir --delay Va,Vb=0:2n --gap 1n --limit 360m
 )";

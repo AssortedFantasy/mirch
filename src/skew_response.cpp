@@ -10,15 +10,21 @@ namespace {
 using Sparse = vector<std::pair<int,Box>>;
 [[noreturn]] void bad(const string& why) { throw Error("E_SKEW",why); }
 
-Driver port(const Device& d) {
+Driver port(const Device& d,Delay window,double stop) {
     Driver out;
     out.name = d.name;
+    static_cast<Delay&>(out)=window;
     if (d.source.wave == Wave::DC) return out;
     if (d.source.wave != Wave::PWL)
         bad(d.name + " requires a DC or PWL waveform.");
     const Vec& v = d.source.args;
+    for (size_t j=3;j<v.size();j+=2) if (v[j]!=v[1]) out.changing=true;
     Box previous;
     for (size_t j=0; j<v.size(); j+=2) {
+        // A launch cannot influence the receiver before the earliest
+        // permitted delay. An arbitrarily steep *later* edge should
+        // cost neither arithmetic range nor response error budget.
+        if (v[j]>=stop || window.lo>=stop || (Box(v[j])+window.lo).lo>=stop) break;
         Box next;
         if (j+2<v.size() && v[j+3]!=v[j+1])
             next = (Box(v[j+3])-v[j+1])/(Box(v[j+2])-v[j]);
@@ -26,6 +32,9 @@ Driver port(const Device& d) {
         if (!change.zero()) out.edges.push_back({v[j],change});
         previous = next;
     }
+    // Two reachable slope changes may be the first two corners of
+    // a triangle. The divided difference requires a flat final piece.
+    out.finite_ramp=out.edges.size()==2 && previous.zero();
     return out;
 }
 
@@ -50,9 +59,9 @@ Matrix coefficients(Row v, const Matrix& a) {
 }
 } // namespace
 
-Network::Network(const Circuit& c, input::Map<Delay> shifts) {
+Network::Network(const Circuit& c, input::Map<Delay> shifts, bool extract) {
     if (c.opt.analysis!=Analysis::Tran || c.opt.given || c.prebias || !c.cascades.empty() ||
-        c.queries.size()!=1 || c.queries[0].current ||
+        c.queries.size()!=1 || c.queries[0].current || c.queries[0].power || c.queries[0].thermal ||
         (c.queries[0].metric!=Metric::Max && c.queries[0].metric!=Metric::Min))
         bad("Use a DC-initialized transient and one voltage max or min measurement. Select it with --observe NAME.");
     vector<const Device*> forced(c.nodes);
@@ -60,6 +69,7 @@ Network::Network(const Circuit& c, input::Map<Delay> shifts) {
     Row initial;
     vector<const Source*> wave;
     int inductors=0;
+    bool buffers=false;
     vector<int> capacitances;
     for (auto& d : c.devices) {
         if (d.kind==Kind::L) { ++inductors; continue; }
@@ -72,23 +82,81 @@ Network::Network(const Circuit& c, input::Map<Delay> shifts) {
             if (k<0 || std::min(d.pin[0],d.pin[1])>=0 || forced[k])
                 bad(d.name + " requires a unique grounded output.");
             forced[k]=&d;
-            if (d.kind==Kind::E) continue;
+            if (d.kind==Kind::E) { buffers=true; continue; }
             source[k]=int(drivers.size());
         }
-        Driver u=port(d);
+        Delay window;
         auto it=shifts.find(d.name);
         if (it!=shifts.end()) {
             if (d.source.wave!=Wave::PWL) bad("Delay needs a PWL source, got "+d.name);
-            static_cast<Delay&>(u)=it->second;
+            window=it->second;
             shifts.erase(it);
         }
         initial.emplace_back(d.source.at(0,d.value));
         wave.push_back(&d.source);
-        drivers.push_back(std::move(u));
+        drivers.push_back(port(d,window,c.queries[0].to));
     }
     if (!shifts.empty()) bad("Unknown input "+shifts.begin()->first);
     int n=0, m=int(drivers.size());
     for (int k=0; k<c.nodes; ++k) if (!forced[k]) free[k]=n++;
+    const bool dense_limit=n+inductors>96 || size_t(n+inductors)*(2*(n+inductors)+m)>2000000;
+    if (extract) {
+        if (inductors || buffers) bad("skew --extract requires passive RC with independent V/I sources.");
+        passive=true;
+        physical=n;
+        rc_response(c,initial);
+    } else {
+        if (dense_limit) bad("Dense adjoint setup exceeds the dynamic node or port budget.");
+        dense(c,forced,source,free,initial,n,inductors,capacitances);
+    }
+    const size_t width=passive ? tau.size() : h.size();
+
+    // Equal interval data give every member the same response bounds.
+    // Use their common maximizing delay for a legal witness, and scale
+    // the upper envelope for independently chosen delays by multiplicity.
+    std::map<vector<R>,size_t> group;
+    std::map<Vec,size_t> fixed;
+    vector<Driver> unique;
+    for (int j=0;j<m;++j) {
+        auto& d=drivers[j];
+        if (!d.changing && !d.lo && !d.hi) continue;
+        ++count;
+        // Exactly identical fixed waveforms share a delay by construction.
+        // Sum their transfer columns before projection so equal opposite
+        // launches cancel without subdividing every observation interval.
+        if (d.lo==d.hi || d.group) {
+            Vec signature=wave[j]->args;
+            signature.push_back(d.lo);
+            signature.push_back(d.group);
+            auto [where,fresh]=fixed.emplace(std::move(signature),unique.size());
+            if (fresh) unique.push_back(std::move(d));
+            else {
+                auto& f=unique[where->second];
+                f.dc+=d.dc;
+                for (size_t i=0;i<width;++i) f.deficit[i]+=d.deficit[i];
+                f.copies.push_back(std::move(d.name));
+            }
+            continue;
+        }
+        vector<R> key{d.lo,d.hi,d.dc.lo,d.dc.hi,R(d.finite_ramp)};
+        for (Box x : d.deficit) key.insert(key.end(),{x.lo,x.hi});
+        for (auto [t,s] : d.edges) key.insert(key.end(),{t,s.lo,s.hi});
+        auto [it,new_group]=group.emplace(std::move(key),unique.size());
+        if (new_group) unique.push_back(std::move(d));
+        else unique[it->second].copies.push_back(std::move(d.name));
+    }
+    for (auto& d : unique) if (!d.group && d.lo!=d.hi && !d.copies.empty()) {
+        Box multiplicity(1+d.copies.size());
+        d.dc=d.dc*multiplicity;
+        for (auto& u : d.deficit) u=u*multiplicity;
+    }
+    drivers=std::move(unique);
+}
+
+void Network::dense(const Circuit& c,const vector<const Device*>& forced,
+                    const vector<int>& source,const vector<int>& free,const Row& initial,
+                    int n,int inductors,vector<int>& capacitances) {
+    int m=int(drivers.size());
     // Scale branch-current unknowns to comparable voltages. Use a
     // power of two near the characteristic impedance sqrt(L/C).
     int branch=n, typical=0;
@@ -98,8 +166,6 @@ Network::Network(const Circuit& c, input::Map<Delay> shifts) {
         typical=*median;
     }
     n+=inductors;
-    if (n>96 || size_t(n)*(2*n+m)>2000000)
-        bad("Dense adjoint setup exceeds the dynamic node or port budget.");
 
     // Expand ideal rails and buffered signals into the free node / input
     // basis. KCL is imposed only on free nodes. A VCVS draws no input current.
@@ -251,52 +317,15 @@ Network::Network(const Circuit& c, input::Map<Delay> shifts) {
         }
         bias += initial[j]*u.dc;
     }
-
-    // Equal interval data give every member the same response bounds.
-    // Use their common maximizing delay for a legal witness, and scale
-    // the upper envelope for independently chosen delays by multiplicity.
-    std::map<vector<R>,size_t> group;
-    std::map<Vec,size_t> fixed;
-    vector<Driver> unique;
-    for (int j=0;j<m;++j) {
-        auto& d=drivers[j];
-        if (d.edges.empty() && !d.lo && !d.hi) continue;
-        ++count;
-        // Exactly identical fixed waveforms share a delay by construction.
-        // Sum their transfer columns before projection so equal opposite
-        // launches cancel without subdividing every observation interval.
-        if (d.lo==d.hi || d.group) {
-            Vec signature=wave[j]->args;
-            signature.push_back(d.lo);
-            signature.push_back(d.group);
-            auto [where,fresh]=fixed.emplace(std::move(signature),unique.size());
-            if (fresh) unique.push_back(std::move(d));
-            else {
-                auto& f=unique[where->second];
-                f.dc+=d.dc;
-                for (int i=0;i<n;++i) f.deficit[i]+=d.deficit[i];
-                f.copies.push_back(std::move(d.name));
-            }
-            continue;
-        }
-        vector<R> key{d.lo,d.hi,d.dc.lo,d.dc.hi};
-        for (Box x : d.deficit) key.insert(key.end(),{x.lo,x.hi});
-        for (auto [t,s] : d.edges) key.insert(key.end(),{t,s.lo,s.hi});
-        auto [it,new_group]=group.emplace(std::move(key),unique.size());
-        if (new_group) unique.push_back(std::move(d));
-        else unique[it->second].copies.push_back(std::move(d.name));
-    }
-    for (auto& d : unique) if (!d.group && d.lo!=d.hi && !d.copies.empty()) {
-        Box multiplicity(1+d.copies.size());
-        d.dc=d.dc*multiplicity;
-        for (auto& u : d.deficit) u=u*multiplicity;
-    }
-    drivers=std::move(unique);
 }
 
-Impulse::Impulse(const Network& net,double stop) {
+Impulse::Impulse(Network& net,double stop) {
     const int n=int(net.h.size());
     if (!(stop>0 && std::isfinite(stop))) bad("Require a finite positive skew horizon.");
+    if (net.passive) {
+        slabs=std::move(net.slabs);
+        return;
+    }
     dt=std::ldexp(R(1),std::ilogb(stop));
     Matrix a=net.h;
     R size=0;
@@ -338,7 +367,7 @@ Impulse::Impulse(const Network& net,double stop) {
             }
             v=multiply(slabs[j & (j-1)].coefficients[0],powers[k]);
         }
-        Slab s{integral,coefficients(v,a),up(norm(v)*remainder)};
+        Slab s{integral,coefficients(v,a),up(norm(v)*remainder),dt*j,dt};
         for (int i=0; i<n; ++i) {
             Box u(-s.tail,s.tail);
             for (int k=0;k<=order;++k) u+=s.coefficients[k][i]/(k+1);
@@ -352,12 +381,15 @@ Curve::Curve(const Driver& d, const Impulse& imp)
     : driver(d), dt(imp.dt) {
     R magnitude=0;
     for (auto x : d.deficit) magnitude=std::max(magnitude,x.mag());
+    auto product=imp.dt ? dot : project;
     sections.reserve(imp.slabs.size());
     for (auto& s : imp.slabs) {
         auto& w=sections.emplace_back();
-        w.integral=dot(s.integral,d.deficit);
+        w.start=s.start;
+        w.width=s.width;
+        w.integral=product(s.integral,d.deficit);
         w.tail=up(s.tail*magnitude);
-        for (int k=0;k<=order;++k) w.coeff[k]=dot(s.coefficients[k],d.deficit);
+        for (int k=0;k<=order;++k) w.coeff[k]=product(s.coefficients[k],d.deficit);
     }
 }
 
@@ -384,12 +416,17 @@ Response::Response(const vector<const Driver*>& inputs, const Impulse& imp, R st
 Box Curve::ramp(Box age, int derivative) const {
     bool past=age.lo<0;
     int count=int(sections.size());
-    auto index=[&](R t) { return std::clamp(int(t/dt),0,count-1); };
+    auto index=[&](R t) {
+        if (dt) return std::clamp(int(t/dt),0,count-1);
+        auto it=std::upper_bound(sections.begin(),sections.end(),t,
+                                 [](R x,const Section& s){ return x<s.start; });
+        return std::max(0,int(it-sections.begin())-1);
+    };
     int first=index(std::max(R(0),age.lo)), last=index(age.hi);
     Box result;
     for (int j=first; j<=last; ++j) {
         auto& s=sections[j];
-        R start=dt*j;
+        R start=s.start, dt=s.width;
         Box t(std::max(age.lo,start),std::min(age.hi,start+dt));
         Box z=(t-start)/dt;
         Box p, value;
@@ -416,13 +453,13 @@ Box Curve::sample(Box age, bool derivative) const {
     // of two shifted step responses. Bound this difference directly by
     // the mean value theorem. It avoids subtracting nearly equal intervals
     // and subdividing an entire time constant down to the ramp width.
-    if (derivative && driver.edges.size()==2 && age.lo>=driver.edges[1].time) {
+    Box mean(-infinity,infinity);
+    if (derivative && driver.finite_ramp && age.lo>=driver.edges[1].time) {
         auto [start,slope]=driver.edges[0];
         R finish=driver.edges[1].time;
         Box ages=age-Box(start,finish);
         ages.lo=std::max(R(0),ages.lo);
-        Box mean=slope*(Box(finish)-start)*ramp(ages,2);
-        if (mean.lo>0 || mean.hi<0) return mean;
+        mean=slope*(Box(finish)-start)*ramp(ages,2);
     }
     Box value;
     for (auto [start,slope] : driver.edges) {
@@ -431,6 +468,11 @@ Box Curve::sample(Box age, bool derivative) const {
         if (age.lo>=start) offset.lo=std::max(R(0),offset.lo);
         value += slope*ramp(offset,derivative);
     }
+    // The mean alone need not shrink with the search interval.
+    // Opposite slopes of two lockstep sources can almost cancel.
+    value.lo=std::max(value.lo,mean.lo);
+    value.hi=std::min(value.hi,mean.hi);
+    if (value.lo>value.hi) bad("Inconsistent derivative bounds after ramp.");
     return value;
 }
 
@@ -447,6 +489,23 @@ void Response::isolate(R a, R b, R gap, int& budget, int depth) {
     Box slope=sample({a,b},true);
     if (slope.lo>0 || slope.hi<0) return;
     R mid=std::midpoint(a,b);
+    // A sum of independently ranged shifted ramps loses their common
+    // time. On this open interval there are no slope knots, so keep
+    // cancellation at the center and range just the curvature.
+    if (a<mid && mid<b && !slope.zero() && (Box(slope.mag())*(Box(b)-a)).hi>gap) {
+        Box curvature;
+        for (auto& curve:curves) for (auto [start,change]:curve.driver.edges) {
+            if (start>=b) break;
+            Box age=Box(a,b)-start;
+            age.lo=std::max(R(0),age.lo);
+            curvature+=change*curve.ramp(age,2);
+        }
+        Box local=sample(mid,true)+curvature*(Box(a,b)-mid);
+        slope.lo=std::max(slope.lo,local.lo);
+        slope.hi=std::min(slope.hi,local.hi);
+        if (slope.lo>slope.hi) bad("Inconsistent derivative bounds during peak search.");
+        if (slope.lo>0 || slope.hi<0) return;
+    }
     Box center=sample(mid);
     Box spread=Box(slope.mag())*(Box(b)-a);
     // Bisection controls the excursion, not the arithmetic uncertainty

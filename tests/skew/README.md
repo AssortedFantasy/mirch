@@ -60,6 +60,12 @@ a witnessed violation. Exit 2 means unresolved against the limit, e.g.
 a limit inside the computed interval. Exit 3 means the enclosure or
 input failed. A successful solve can therefore have decision `fail`.
 
+For extracted wiring try a [72-neighbor crosstalk search](../../bench/spef/window.md).
+`--extract` selects the [sparse passive RC calculation](rc.md).
+The method is also chosen automatically on larger RC networks. On circuits
+that fit both solvers, Mirch can retry the other enclosure if the first
+one fails. The reported gap and decision rules are the same.
+
 ## Why the search works
 
 1. Eliminate grounded ideal voltage sources, acyclic grounded voltage
@@ -99,7 +105,7 @@ input failed. A successful solve can therefore have decision `fail`.
    minima. Identical enclosed response data and timing windows permit a
    shared schedule and multiplicity-weighted bounds.
 
-This covers positive R, L and C, grounded V, independent I, and grounded E
+The dense calculation covers positive R, L and C, grounded V, independent I, and grounded E
 buffers. Use DC or PWL excitation. It requires resolvable conductance and
 capacitance systems after elimination. Limits include 96 free nodes plus inductor currents before
 static elimination, 8,192 impulse slabs and work caps for projection,

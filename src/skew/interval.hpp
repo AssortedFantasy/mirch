@@ -73,6 +73,33 @@ inline Box dot(const Row& a, const Row& b) {
     return y;
 }
 
+// Long projection products dominate when many ports share one probe.
+// Expand around the lower endpoints. For each pair, the exact radius
+// about a.lo*b.lo is <= width(a)*|b| + width(b)*|a.lo|.
+// In round-to-nearest each nonnegative sum has a path of <= n+3
+// roundings. A subnormal difference of endpoints is exact. Account
+// separately for absolute underflow in products and additions. Bound
+// the error of the signed sum by the sum of absolute products, with
+// slack for rounding both that sum and the radius calculation. Use
+// elementary intervals on short, extreme or very large products.
+inline Box project(const Row& x,const Row& y) {
+    size_t n=x.size();
+    if (n<8 || n>4096) return dot(x,y);
+    R sum=0, size=0, radius=0;
+    for (size_t i=0;i<n;++i) {
+        Box a=x[i], b=y[i];
+        R p=a.lo*b.lo;
+        sum+=p;
+        size+=std::abs(p);
+        radius+=(a.hi-a.lo)*b.mag()+(b.hi-b.lo)*std::abs(a.lo);
+    }
+    constexpr R eps=std::numeric_limits<R>::epsilon();
+    R k=8*(n+4)*eps;
+    R error=(1+k)*radius+k*size+16*(n+4)*std::numeric_limits<R>::min();
+    if (!std::isfinite(sum) || !std::isfinite(error)) return dot(x,y);
+    return {down(sum-error),up(sum+error)};
+}
+
 // Solve for all right-hand sides at once, with midpoint pivot selection.
 // A pivot must exclude zero for the entire interval.
 inline void eliminate(Matrix& a) {

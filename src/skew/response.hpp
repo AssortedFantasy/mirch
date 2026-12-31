@@ -21,15 +21,7 @@ struct Driver : Delay {
     Box dc;
     Row deficit;
     vector<Edge> edges;
-};
-
-struct Network {
-    Matrix h;
-    Row probe;
-    Box bias;
-    vector<Driver> drivers;
-    size_t count=0;
-    Network(const Circuit& c, input::Map<Delay> shifts);
+    bool changing=false, finite_ramp=false;
 };
 
 // One adjoint impulse, shared by every port. On slab j use z=(t-j*dt)/dt.
@@ -40,16 +32,38 @@ struct Slab {
     Row integral;
     Matrix coefficients;
     R tail;
+    R start=0, width=0;
 };
-struct Impulse {
-    R dt;
+
+struct Network {
     vector<Slab> slabs;
-    explicit Impulse(const Network&, double);
+    Matrix h;
+    Row probe;
+    Box bias;
+    vector<Driver> drivers;
+    size_t count=0;
+    // RC mode proposals are checked against the original stamps. The
+    // uniform bound is added once, outside the search over launch times.
+    bool passive=false;
+    size_t physical=0;
+    vector<R> tau;
+    R uncertainty=0;
+    Network(const Circuit& c, input::Map<Delay> shifts, bool extract=false);
+    void rc_response(const Circuit& c, const Row& initial);
+    void dense(const Circuit&,const vector<const Device*>&,const vector<int>&,
+               const vector<int>&,const Row&,int,int,vector<int>&);
+};
+
+struct Impulse {
+    R dt=0;
+    vector<Slab> slabs;
+    explicit Impulse(Network&, double);
 };
 struct Section {
     Box integral;
     std::array<Box,order+1> coeff;
     R tail;
+    R start, width;
 };
 
 struct Curve {
