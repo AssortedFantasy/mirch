@@ -91,6 +91,8 @@ assert "--ask:2:" in invalid("E_UNIT", "--ask", ask, "--ask", "b = at(step.v(out
 invalid("E_SYNTAX", "--ask", ask + "; extra = R(src, 0, 1Ohm)", text=SCRATCH)
 invalid("E_DUPLICATE", "--ask", ask, "--ask", ask, text=SCRATCH)
 invalid("E_DUPLICATE", text=SCRATCH.replace("1F)", "value=1F, value=1F)"))
+assert "ideality=" in invalid("E_DUPLICATE", text=SCRATCH+"clamp = D(out, 0, is=10fA, n=1)\n")
+assert "ideality=" not in invalid("E_DUPLICATE", text=SCRATCH+"test = R(out, 0, n=1, value=1Ohm)\n")
 invalid("E_RANGE", text=SCRATCH.replace("1F", "1F / 0"))
 invalid("E_UNIT", text=SCRATCH.replace("1F", "1F ^ 1s"))
 invalid("E_SYNTAX", text=SCRATCH.replace("1F", "("*120 + "1F" + ")"*120))

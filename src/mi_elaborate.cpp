@@ -57,7 +57,7 @@ struct Arguments {
     std::map<string, const Arg*> fields;
 
     Arguments(const SourceSpan& site, const string& path, const vector<Arg>& args,
-              vector<string> positional = {}) : site(site), path(path) {
+              vector<string> positional = {}, std::string_view constructor = {}) : site(site), path(path) {
         size_t i = 0;
         bool named = false;
         for (auto& a : args) {
@@ -69,8 +69,12 @@ struct Arguments {
                          " requires named arguments" : " has too many positional arguments"));
                 key = positional[i++];
             } else named = true;
-            if (!fields.emplace(key, &a).second)
-                fail(a.source, path + " duplicate argument " + key, "E_DUPLICATE");
+            if (!fields.emplace(key, &a).second) {
+                string hint;
+                if (constructor=="D" && key=="n")
+                    hint = ". The n argument names the negative terminal. Use ideality= for the diode emission coefficient.";
+                fail(a.source, path + " duplicate argument " + key + hint, "E_DUPLICATE");
+            }
         }
     }
 
@@ -675,7 +679,7 @@ struct Elaboration {
             order = {"p", "n"};
             if (type != "D") order.push_back("value");
         }
-        Arguments args(call.source, path, call.args, order);
+        Arguments args(call.source, path, call.args, order, type);
         Device d;
         d.name = path;
         d.origin = call.source.location() + " " + path;
