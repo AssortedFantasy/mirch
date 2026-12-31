@@ -27,6 +27,8 @@ def schedule(args):
         rng.shuffle(launches)
         signs = [rng.choice((-1, 1)) for _ in range(n)]
         widths = [rng.randint(2, 23) for _ in range(n)]
+    if args.aligned:
+        launches, widths = [10]*n, [10]*n
     signs[n//2] = 0
     return list(zip(launches, widths, signs))
 
@@ -208,6 +210,7 @@ def main():
     drive.add_argument("--plates", action="store_true", help="switch outside capacitor plates")
     cli.add_argument("--snapshot-ps", type=float, help="check every bus node at a common time (ps)")
     cli.add_argument("--ammeters", action="store_true", help="check every resistor current at --snapshot-ps")
+    cli.add_argument("--aligned", action="store_true", help="launch all moving lines on the same 10-20 ps edge")
     cli.add_argument("--mesh", action="store_true", help="add longitudinal bypasses")
     cli.add_argument("--save", type=Path, help="new folder for the SPEF and native replay")
     cli.add_argument("--timeout", type=float, default=60.)
@@ -256,7 +259,8 @@ def main():
         details = dict(crest_V=actual["crest"], dip_V=actual["dip"], samples_ps=samples,
                        measured_V=measured.tolist(), reference_V=expected.tolist(), worst_V=worst)
     print(json.dumps(dict(lanes=args.lanes, sections=args.sections, seed=args.seed,
-                          mesh=args.mesh, current=args.current, plates=args.plates, method=row["stats"]["method"],
+                          mesh=args.mesh, current=args.current, plates=args.plates,
+                          aligned=args.aligned, method=row["stats"]["method"],
                           dispatch=row["stats"].get("dispatch"), steps=row["stats"]["steps"],
                           elapsed_s=end-start, solve_s=end-launch, **details)))
     budget = 1e-8 if row["stats"]["method"].startswith("rc-") else 1e-5

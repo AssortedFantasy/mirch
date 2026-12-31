@@ -222,6 +222,21 @@ directly from its signed normalized drop. When a mesh would need too
 many separate current projections, read from the common nodal field
 and include a rounding allowance based on $B|y|$ at both terminals.
 
+A single simultaneous edge can also be expensive. Even with just one
+input direction, building a continuous response for every current probe
+can exhaust the projection budget. Use `--aligned` to hold every moving
+lane to the same 10–20 ps ramp.
+
+```sh
+OPENBLAS_NUM_THREADS=1 python3 bench/spef/stagger.py 96 256 --seed 104 \
+  --aligned --mesh --ammeters --snapshot-ps 190
+```
+
+At `a250bb7` this case exceeded a 7 s timeout on Linux x86-64. Reading
+the mesh at one instant took 0.42 s with shared snapshots, including
+deck input and JSON decoding. The largest discrepancy across 30,720
+branch currents was 7.1 fA.
+
 On Linux x86-64 the first deck at `01f7d48` exceeded a 45 s timeout.
 With shared age bands and sparse launches `0fc2db6` returned all
 245,760 readings in 7.7 s including JSON. Generating the input through

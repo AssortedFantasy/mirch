@@ -892,6 +892,24 @@ Cm y z 50f
             expected = (pad-data["results"][f"at{j}y{i}"]["value"])/1000
             check(data["results"], f"at{j}r{i}", "A", expected, 1e-15)
 
+    # One drive direction, either many knots or many simultaneous
+    # readouts. Coupling sees no drop and each tap follows a 1 ns pole.
+    for width, stride, sample in ((60, 1, 157.25), (512, 300, 300)):
+        knots = " ".join(f"{i}p {i/1000}" for i in range(0, 301, stride))
+        aligned = [f"Vpad a 0 pwl({knots})", ".tran to=300p"]
+        for i in range(width):
+            aligned += [f"R{i} a z{i} 1k", f"C{i} z{i} 0 1p",
+                        f".measure tap{i} v(z{i}) at=300p"]
+            if i:
+                aligned.append(f"Cm{i} z{i} z{i-1} {i}f")
+        aligned.append(f".measure supply i(Vpad) at={sample}p")
+        result = solve("\n".join(aligned)+"\n", "--extract")
+        assert result["stats"]["method"] == "rc-snapshot", result["stats"]
+        for i in range(width):
+            check(result["results"], f"tap{i}", "V", .3+math.expm1(-.3), 1e-12)
+        current = width*math.expm1(-sample/1000)/1000
+        check(result["results"], "supply", "A", current, 1e-14)
+
     # KCL fixes the difference on the last arm at R*i, even with a
     # moving hub. A purely algebraic differential observation must
     # not force the dynamic observations back to time stepping.

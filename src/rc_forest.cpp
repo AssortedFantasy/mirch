@@ -712,13 +712,16 @@ struct Modes : rc::Metric {
     };
     vector<Contact> contacts;
 
+    bool contact_budget() const {
+        if (!mesh) return true;
+        size_t meters=std::count_if(group.probes.begin(),group.probes.end(),
+                                    [](const auto& p){return p.first.current;});
+        return meters*(n+mesh->spokes.size())<=64000000;
+    }
+
     bool prepare_contacts() {
+        if (!contact_budget()) return false;
         size_t terms=0;
-        if (mesh) {
-            size_t meters=std::count_if(group.probes.begin(),group.probes.end(),
-                                        [](const auto& p){return p.first.current;});
-            if (meters*(n+mesh->spokes.size())>64000000) return false;
-        }
         for (const auto& [pins,_]:group.probes) {
             auto& out=contacts.emplace_back();
             if (!pins.current) continue;
@@ -874,11 +877,11 @@ struct Modes : rc::Metric {
     // distinct time. Keep the ordinary continuous trajectory for every
     // other measurement, including a trace with point measurements.
     bool snapshots(const Circuit& c,Timeline& timeline,const vector<Segment>& segments,
-                   const Patterns& patterns,size_t& count) {
+                   const Patterns& patterns,size_t max_times,size_t& count) {
         struct Reading { size_t probe,index; Real value=0,error=0; };
         struct Batch { vector<Reading> checks; Row increment, variation; };
         std::map<double,Batch> jobs;
-        const size_t limit=std::min<size_t>({8,group.probes.size()/4,patterns.size()/3});
+        const size_t limit=std::min<size_t>({8,group.probes.size()/4,max_times});
         for (size_t p=0;p<group.probes.size();++p) {
             for (size_t i:group.probes[p].second) {
                 const auto& q=c.queries[i];
@@ -1059,23 +1062,31 @@ struct Modes : rc::Metric {
         // Bound actual space and work instead of limiting the number
         // of pads. A reciprocal block lives for just one receiver.
         bool many=!caps.empty() && patterns.size()>4;
-        if (many && n>direct_limit && outputs>=8) {
-            if (snapshots(c,timeline,segments,patterns,count)) return true;
-            contacts.clear();
-        }
         bool dual=many && (outputs<=4 || (n>direct_limit && outputs<=patterns.size()));
         size_t proposals=dual ? outputs : patterns.size();
-        if (segments.size()>256 || outputs*(segments.size()+1)>4000000 ||
-            (n>direct_limit && !caps.empty() && proposals*n>4*262144) ||
-            (!dual && std::min(n,rc::max_order)*outputs*patterns.size()>4000000)) return false;
-        if (group.sensing && !dual && !patterns.empty() && !caps.empty() && !prepare_contacts())
-            return false;
+        bool dynamic=!caps.empty() && !patterns.empty();
+        bool meters=dynamic && group.sensing && !dual;
+        bool over_budget=segments.size()>256 || outputs*(segments.size()+1)>4000000 ||
+            (n>direct_limit && dynamic && proposals*n>4*262144) ||
+            (!dual && std::min(n,rc::max_order)*outputs*patterns.size()>4000000) ||
+            (meters && !contact_budget());
+        // A common clock may have only one input direction. For
+        // a single read across most of a large network, avoid
+        // projecting a full history onto every tap. Try more times
+        // if those histories would exceed the work limits anyway.
+        bool dense=n>=rc::bulk && 2*outputs>=size_t(n);
+        if (dynamic && n>direct_limit && outputs>=8 && (dense || many || over_budget)) {
+            size_t times=over_budget ? 8 : std::max<size_t>(1,patterns.size()/3);
+            if (snapshots(c,timeline,segments,patterns,times,count)) return true;
+            contacts.clear();
+        }
+        if (over_budget || (meters && !prepare_contacts())) return false;
         // On large regions the basis and full-space checks dominate
         // time and memory. Try a smaller proposal first. The error
         // and measurement tests are identical at both orders.
         // A receiver projection has to control the variation over
         // many launches. Use its full order from the start.
-        if (n>=rc::bulk && !dual && !caps.empty() && !patterns.empty()) {
+        if (n>=rc::bulk && !dual && dynamic) {
             if (evaluate(c,timeline,segments,patterns,dual,56,order,reversed)) return true;
             for (const auto& [_,indices]:group.probes)
                 for (size_t i:indices) timeline.reset(i);
