@@ -62,6 +62,12 @@ ib = dc.i(b.p)
     assert device["name"] == "dut.Xleaf.Mch" and device["pins"] == ["left", "gate", "0", "0"]
     assert device["w"] == 2e-6 and device["l"] == 1e-6
     assert info["occurrences"][device["name"]]["definition"] == f"{lib}:8:1"
+    assert info["bindings"]["dut.Xleaf.l"]["value"] == 1e-6
+    run(top, "dut.Xleaf.l=1", error="E_UNIT")
+    # A direct edit to a private geometry parameter uses the import scale,
+    # just like a checked argument. Doubling L halves the saturated current.
+    current = run(top, "dut.Xleaf.l=2um")["results"]["ia"]["value"]
+    assert math.isclose(current, -25e-6, rel_tol=1e-11), current
     run(top, "dut.size=2V", error="E_UNIT")
     run(top, "dut.Xleaf.Mch.w=1", error="E_UNIT")
     for old, new, error in [
@@ -143,6 +149,38 @@ M1 p p n n mn w=1u l=1u
     run(checked,error="E_PARAM")
 
 
+def scaled_geometry(root):
+    # The drain uses explicit physical fields, the source computes the same
+    # diffusion from a 200 nm extension. A DC current alone can miss bad areas.
+    lib = root / "scaled.lib"
+    lib.write_text(""".model nch nmos level=54 version=4.8.3 vth0=.4
+.subckt cell d g w=1 l=.1 ad=.2 pd=2.4
+M1 d g 0 0 nch w={w} l={l} ad={ad} pd={pd} as={w*.2} ps={2*(w+.2)}
+.ends cell
+""")
+    top = root / "scaled.mi"
+    deck = """components kit from "scaled.lib" scale 1um
+net d, g
+vd = V(d,0,1V)
+vg = V(g,0,.7V)
+dut = kit.cell(d=d,g=g,w=2um,l=200nm,ad=.4[um^2],pd=4.4um)
+dc = op()
+id = dc.i(vd.p)
+"""
+    top.write_text(deck)
+    leaf = run("--inspect", top)["devices"][-1]
+    assert leaf["w"] == 2e-6 and math.isclose(leaf["l"], 2e-7, rel_tol=1e-14), leaf
+    for key, expected in (("ad",4e-13), ("as",4e-13), ("pd",4.4e-6), ("ps",4.4e-6)):
+        assert math.isclose(leaf["parameters"][key], expected, rel_tol=1e-14), leaf
+    # The same wrapper can accept metres for one field and convert it
+    # internally. Explicit units override only the declared parameter.
+    original = run(top)["results"]["id"]["value"]
+    lib.write_text(lib.read_text().replace("l={l}", "l={l*1Meg}"))
+    top.write_text(deck.replace("scale 1um", "units(l=1m) scale 1um"))
+    converted = run(top)["results"]["id"]["value"]
+    assert math.isclose(original, converted, rel_tol=1e-12), (original, converted)
+
+
 def compact(root):
     def check(total_nm, fingers, corner="typical", temp=27):
         # Write an independently chosen single card with literal geometry.
@@ -205,4 +243,5 @@ with tempfile.TemporaryDirectory() as folder:
     unused(Path(folder))
     shadowed_function(Path(folder))
     if run("--version","--json")["models"]["bsim4"]:
+        scaled_geometry(Path(folder))
         compact(Path(folder))

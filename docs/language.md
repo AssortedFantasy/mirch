@@ -285,15 +285,20 @@ both the component path and model section, and reuses the same
   recomputes dependent values. An edit to `dut.M1.w` replaces just the
   width, leaving the diffusion equations connected to their original inputs.
 - Each unit names the physical quantity corresponding to **one** in SPICE.
-  Lengths `w l width length total pd ps sa sb sd sc` default to metres,
-  `ad as` to square metres and `delvto delvt0` to volts. Other parameters
-  default to dimensionless. Give custom parameters their intended units.
-  `nf` and `fingers` require positive integer counts.
-- `units(w=1um,l=1um)` passes a checked 650 nm width as the scalar 0.65.
-  Keep the default physical device scale if the wrapper multiplies that
-  number by `1u` itself. If the source relies on SPICE `.option scale=1u`,
-  append `scale 1um` to the import. This scales MOS lengths and squares
-  the scale for MOS areas. Arithmetic inside SPICE remains untyped.
+  The geometry scale defaults to `1m`. It sets both the MOS device units
+  and the default units of wrapper parameters `w l width length total pd
+  ps sa sb sd sc`. Areas `ad as` use its square. Parameters `delvto delvt0`
+  default to volts and other parameters to dimensionless. Give custom
+  parameters their intended units. `nf` and `fingers` require positive
+  integer counts.
+- If the source relies on SPICE `.option scale=1u`, append `scale 1um`.
+  A checked width `w=650nm` then enters SPICE as 0.65 and a MOS device
+  with `w={w}` receives 650 nm. Arithmetic inside SPICE remains untyped.
+  Explicit `units(...)` overrides parameter units only. Use
+  `units(w=1m,l=1m) scale 1um` for a wrapper that accepts metres and
+  converts them to micrometres internally. Conversely, if the wrapper
+  multiplies micrometres by `1u` itself, use `units(w=1um,l=1um)` with
+  the default device scale.
 - Supported bodies use checked identifiers, local parameters and model
   cards, MOS, D, three-terminal Q, simple R/C/L, DC V/I, linear E/G,
   and X calls to other top-level definitions in the same library. A

@@ -54,9 +54,9 @@ Expr scalar(View token, const string& unit, const SourceSpan& at) {
     return {K::Spice, string(token), at, {{"unit", {K::Literal, unit, at, {}}, at}}};
 }
 
-string terminal_unit(const string& key, const string& scale) {
-    if (key == "w" || key == "l" || key == "pd" || key == "ps" ||
-        key == "sa" || key == "sb" || key == "sd" || key == "sc") return scale;
+string default_unit(const string& key, const string& scale) {
+    if (key == "w" || key == "l" || key == "width" || key == "length" || key == "total" ||
+        key == "pd" || key == "ps" || key == "sa" || key == "sb" || key == "sd" || key == "sc") return scale;
     if (key == "ad" || key == "as") {
         double distance = parse_quantity(scale).value;
         char buf[64];
@@ -81,12 +81,10 @@ struct Wrappers {
         for (const auto& [key, value] : fields.items) {
             auto declared = source.units.find(key);
             bool exposed = declared != source.units.end();
-            string unit = key == "total" || key == "width" || key == "length"
-                        ? "1m" : terminal_unit(key, "1m");
-            if (exposed) {
-                units_used.insert(key);
-                unit = declared->second;
-            }
+            // A checked argument is divided by this unit before SPICE
+            // arithmetic. Match the device scale for direct pass-through.
+            string unit = exposed ? declared->second : default_unit(key, source.scale);
+            if (exposed) units_used.insert(key);
             // A .param in the body is private unless its import explicitly
             // exports it. Public headers retain all their native defaults.
             auto& list = header || exposed ? def.parameters : def.params;
@@ -143,7 +141,7 @@ struct Wrappers {
             call.args.push_back({"model",{K::ModelRef,"." + string(in.name()),at,{}},at});
             Fields fields(in);
             for (const auto& [key,value] : fields.items)
-                field(key == "delvt0" ? "delvto" : key,value,terminal_unit(key,source.scale));
+                field(key == "delvt0" ? "delvto" : key,value,default_unit(key,source.scale));
         } else {
             static const std::map<char,std::pair<string,string>> parts{
                 {'r',{"R","1Ohm"}}, {'c',{"C","1F"}}, {'l',{"L","1H"}},
