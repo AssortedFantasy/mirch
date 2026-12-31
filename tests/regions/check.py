@@ -83,6 +83,37 @@ def near(row, name, target, budget):
     assert item["status"] == "ok" and abs(item["value"] - target) <= budget, (name, item, target)
 
 
+# DC rails differ by 8 binary64 ulps. Integrating each in isolation
+# rounds a 5000 V s common area before subtracting the tiny difference.
+a = """V1 a 0 1e12
+R1 a n1 1k
+C1 n1 0 1p ic=1e12
+"""
+b = """V2 b 0 1000000000000.001
+R2 b n2 1k
+C2 n2 0 1p ic=1000000000000.001
+"""
+diff_rc = """.tran to=5n init=given
+.measure point v(n1,n2) at=2n
+.measure area v(n1,n2) integral
+.measure sub v(n2,n1) integral from=1n to=4n
+"""
+for deck in (a+b, b+a):
+    row = run(deck+diff_rc)
+    near(row, "point", -2**-10, 0)
+    near(row, "area", -5e-9*2**-10, 1e-27)
+    near(row, "sub", 3e-9*2**-10, 1e-27)
+    assert row["stats"]["steps"] == 0
+
+# A 1 pA load causes a 1 nV drop on a common 1 TV rail. Both separate
+# samples round to the same voltage even in extended precision.
+loaded = b.replace("1000000000000.001", "1e12") + "I2 n2 0 1p\n"
+row = run(a+loaded+diff_rc)
+near(row, "point", -1e-9*expm1(-2), 1e-24)
+near(row, "area", 1e-18*(5+expm1(-5)), 1e-32)
+near(row, "sub", -1e-18*(3-exp(-1)+exp(-4)), 1e-32)
+
+
 # The pulse has a billionth arrival, even with an external comparator.
 # Changing the orientation flips edge direction and exchanges extrema.
 for pair in (reference+pulse, pulse+reference):

@@ -257,8 +257,12 @@ bool independent(const Circuit& c, const Evaluate& evaluate, Results& out, RunSt
                 // probes' own scale.
                 double magnitude = std::abs(out[i].value);
                 auto sampled = [](const string& m){ return m == "sdirk2" || m == "bdf"; };
-                if ((sampled(method) && std::abs(first) > magnitude) ||
-                    (sampled(work.method) && std::abs(r.value) > magnitude)) {
+                // Two exact RC responses can lose the entire signal when
+                // each sample or area rounds to binary64 before subtraction.
+                // A joint RC solve combines their poles before measuring.
+                const bool exact_pair = method == "exact-rc" && work.method == method;
+                if (((exact_pair || sampled(method)) && std::abs(first) > magnitude) ||
+                    ((exact_pair || sampled(work.method)) && std::abs(r.value) > magnitude)) {
                     const auto& q = c.queries[i];
                     int a = sets.root(q.index), b = sets.root(q.negative);
                     retry[std::minmax(a,b)].push_back(i);

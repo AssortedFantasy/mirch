@@ -28,6 +28,15 @@ measurements can use separate grids with a [retry](../differential/README.md)
 when subtraction could lose accuracy. Subtracting two peak heights or
 two arrival times would answer a different question.
 
+Even two DC-driven `exact-rc` regions can lose precision. The Zepto
+Z4-02 [case](check.py) starts two capacitors on 1 TV rails separated
+by 2⁻¹⁰ V as parsed. The expected area over 5 ns is −4.8828125 pV·s.
+At `d643c49`, subtracting two rounded areas near 5,000 V·s gave
+−4.5474735 pV·s. When either leg exceeds the difference in magnitude,
+`joint(exact-rc)` forms the differential signal before sampling or
+integration. The check also applies a 1 pA load to one of two matched
+1 kΩ filters, resolving the resulting 1 nV drop on equal rails.
+
 For an independent pair of terminals the [observer](../../src/regions_trace.cpp)
 first checks the components touching each terminal. An ideal grounded
 voltage source fixes the voltage regardless of other loads. A tap with
