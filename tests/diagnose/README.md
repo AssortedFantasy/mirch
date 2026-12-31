@@ -89,7 +89,10 @@ Use the top-level `solve` and `error.code` to classify a case. When a DC
 Newton attempt or the check on the rounded initial bias fails, `error.dc`
 adds the following fields.
 
-* `phase` is `bias` or `initialization` for specified initial conditions.
+* `phase` is `bias` for a static solve, `initialization` for specified
+  initial conditions or `event_projection` when reimposing storage
+  at a transient event. Event projections include `time` in seconds
+  on both the final attempt and any `last_unshunted` attempt.
   `stage` is `direct`, `contact` (an alternate starting guess), `shunt`
   or `unshunted` (the original equations after a shunt).
   `shunt` gives the temporary diagonal coefficient in S for electrical

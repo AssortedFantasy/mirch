@@ -763,3 +763,32 @@ for circuit, resistance, series_r in ((neutral, 1e9, 0), (neutral, 1e12, 0),
 # No representable arrival inside a refined tick.
 row = run(neutral + ".measure release v(n) fall=1 level=1e11\n", incomplete=True)
 assert row["results"]["release"]["status"] == "uncertain_crossing", row
+
+
+# Zepto Z1-09. On a 200 V reverse-biased junction a 28 fV rounding
+# step across 50 mΩ is 0.57 pA. Freeze the junction drop at the edge.
+# Only the supply return and the diode's series resistor limit the
+# initial displacement current. C changes by <2e-8 over the 3 µV swing.
+blocked = """Vbus rail 0 200
+Vgate g 0 pwl(0 0 2n 1)
+.model relay sw(vt=.5 vh=0 ron=.03 roff=1Meg)
+.model dmod d(is=1e-9 n=1.4 rs=.05 cjo=40p tt=30n)
+D1 ret rail dmod
+S1 ret 0 g 0 relay
+R1 ret 0 .05
+I1 0 ret 100u
+.tran to=1.01n
+.measure peak min i(D1) from=1n to=1.01n
+.measure mid i(D1) at=1.000194n
+.measure ret v(ret) at=1.01n
+"""
+r_on = 1/(1/.05+1/.03)
+before = (100e-6+1e-9)/(1/.05+1e-6)
+after = (100e-6+1e-9)*r_on
+pulse = (after-before)/(.05+r_on)
+tau = (.05+r_on)*40e-12/math.sqrt(201)
+for method in ("sdirk2", "bdf", "trap"):
+    row = run(blocked, overrides=(f"tran.method={method}",))
+    close(row, "peak", pulse-1e-9, 3e-12)
+    close(row, "mid", pulse*math.exp(-194e-15/tau)-1e-9, 3e-9)
+    close(row, "ret", after, 1e-13)

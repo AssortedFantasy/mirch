@@ -186,6 +186,28 @@ def check_newton(binary):
     assert "AC point 1" in ports["error"]["message"], ports
     assert ports["error"]["dc"]["update"] == dc["update"], ports
 
+    # A switched 1 MV divider drives the gate past the Newton budget.
+    # SDIRK2 localizes the edge, BDF schedules it. Both frozen solves
+    # must report the physical switching time, including the first try.
+    switched = """Vrail vdd 0 1Meg
+Vg g 0 pwl(0 0 2u 1)
+S1 vdd gate g 0 relay
+.model relay sw(vt=.5 vh=0 ron=1k roff=1e12)
+R2 gate 0 1k
+M1 0 gate 0 0 nn
+.model nn nmos (vto=0.6)
+.tran to=2u
+"""
+    for method in ("sdirk2", "bdf"):
+        row, = run("-", f"tran.method={method}", data=switched)
+        error = row["error"]
+        assert error["code"] == "E_CONVERGENCE" and "Initialization" not in error["message"], row
+        dc = error["dc"]
+        assert f'{dc["time"]:.17g} s' in error["message"], row
+        assert abs(dc["time"]-1e-6) <= math.ulp(1e-6), row
+        for attempt in (dc, dc["last_unshunted"]):
+            assert attempt["phase"] == "event_projection" and attempt["time"] == dc["time"], row
+
     # A finite correction divided by its tiny allowance can overflow.
     extreme = """Iin 0 gate 1e8
 R1 gate 0 1e295

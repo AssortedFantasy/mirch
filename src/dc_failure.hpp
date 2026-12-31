@@ -17,6 +17,7 @@ struct DCFailure {
     std::string code, message, pivot, equation;
     const char* stage = nullptr;
     bool given = false;
+    double projection_time = -1;
     double shunt = 0;
     long long iterations = 0;
     std::string failed_test;

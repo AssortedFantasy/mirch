@@ -1,4 +1,5 @@
 #include "switches.hpp"
+#include "dc_failure.hpp"
 #include "linear.hpp"
 #include "magnetics.hpp"
 #include "node_groups.hpp"
@@ -18,6 +19,12 @@
 namespace mirch {
 
 namespace {
+string where(double t) {
+    std::ostringstream out;
+    out << " at " << std::setprecision(17) << t << " s";
+    return out.str();
+}
+
 // Holding every winding current removes the voltage reference of a
 // two-terminal network fed only by windings. Its aggregate KCL is redundant.
 // Choose a temporary origin there and recover the physical common mode
@@ -108,7 +115,7 @@ Vec winding_event(Circuit& held, Stats& stats, Vec& rates, const Vec& left) {
 // while solving for free node voltages and all instantaneous currents.
 // In particular an inductor may change voltage but cannot change flux.
 Vec project_event(const Circuit& c, const Vec& left, double t, Stats& stats,
-                  std::span<const BehaviorRate> prescribed) {
+                  std::span<const BehaviorRate> prescribed) try {
     Circuit held = c;
     held.opt.given = true;
     Vec rates(c.size());
@@ -167,15 +174,12 @@ Vec project_event(const Circuit& c, const Vec& left, double t, Stats& stats,
         if (x.empty()) throw;
         return x;
     }
+} catch (const Error& e) {
+    // Both scheduled and localized transitions solve this frozen
+    // circuit at a local time of zero. Restore the trajectory clock.
+    if (e.dc) e.dc->projection_time = t;
+    throw Error(e.code,"Transient" + where(t) + ". " + e.what(),e.dc);
 }
-
-namespace {
-string where(double t) {
-    std::ostringstream out;
-    out << " at " << std::setprecision(17) << t << " s";
-    return out.str();
-}
-} // namespace
 
 bool has_switches(const Circuit& c) {
     return std::any_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
@@ -236,7 +240,8 @@ bool Switches::settle(Vec& x, double t, Stats& stats, DCNodes* dc, bool given) {
             } else if (given) x = initial(network,stats);
             else x = project_event(network,left,t,stats);
         } catch (const Error& e) {
-            throw Error(e.code, changed->name + where(t) + " after switching. " + e.what(), e.dc);
+            string when = dc || given ? where(t) : "";
+            throw Error(e.code, changed->name + " switched" + when + ". " + e.what(), e.dc);
         }
     }
 }

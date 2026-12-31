@@ -459,3 +459,20 @@ node comes first. The test checks both orders, the divider voltage on
 the return and the two decay modes. The 1 TΩ run gives 228.48359 GV
 and 22.84836 nV s. Explicit BDF and trap still fail the first step at
 this edge on both the grounded and series-return circuits.
+
+### Reverse-biased junction at a switch edge
+
+Zepto Z1-09 on `d643c49` stalled a totem-pole rectifier at 410.0108 µs.
+At 200 V, rounding the diode terminal voltage before subtracting the
+held junction drop makes the inferred current through 50 mΩ change
+in steps of 0.57 pA. This exceeds the Newton update floor of 0.1 pA.
+Keep the subtraction error until the series drop is known.
+
+The `blocked` case in `python3 tests/switch/check.py out/mirch` switches a
+100 µA return from 50 mΩ to 18.75 mΩ. The held junction voltage drives
+the 3.125 µV return change through a total of 68.75 mΩ. Including reverse
+leakage predicts −45.4560 µA at the edge, then −16.7204 µA after 194 fs
+using the depletion capacitance at −200 V. SDIRK2 gives −45.4560 and
+−16.7204 µA. The original 2 ms transient reaches 259.95376 V peak on
+SDIRK2 and 259.95384 V on automatic BDF. Method agreement on that deck
+does not validate the diode model at this reverse voltage.

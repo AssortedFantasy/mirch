@@ -146,7 +146,8 @@ struct Problem {
     // the guarded bias polish before publishing the departing state.
     bool event = false;
     Problem(const Circuit& c, bool given, const Vec* rates = nullptr,
-            const EventCharge* arrival = nullptr) : c(c), given(given), n(c.size()), seed(n) {
+            const EventCharge* arrival = nullptr) : c(c), given(given), n(c.size()), seed(n),
+            left(arrival ? &arrival->left : nullptr) {
         event = rates && std::any_of(c.devices.begin(), c.devices.end(), [](const Device& d) {
             return d.physics && d.physics->guarded;
         });
@@ -266,7 +267,6 @@ struct Problem {
             // capacitors share one voltage forest. Duplicate constraints
             // do not introduce duplicate rates or duplicate KCL rows.
             if (arrival) {
-                left = &arrival->left;
                 charge_constraints.reserve(std::min(size_t(c.nodes),arrival->flows.size()));
                 for (auto [row,p,m,g,device] : arrival->flows) {
                     if (network.find(p+1).root == network.find(m+1).root) continue;
@@ -528,6 +528,19 @@ struct Problem {
                   Vec* model_scale = nullptr) const {
         if (dc) dc->begin();
         stamp_dc(c,x,refined && !refined->v.empty() ? refined : nullptr,s,scale,dc,model_scale);
+        // At an event the junction charge holds vj. Rounding vp-vn
+        // before subtracting vj can toggle the inferred series current
+        // by ulp(vj)/Rs on every Newton step. Form the contact drop
+        // first, keeping the same KVL row, Jacobian and update test.
+        if (left) for (auto d : physics_devs) if (junction_diode(*d) && junction_storage(*d)) {
+            int p = d->pin[0], m = d->pin[1], i = d->branch;
+            double r = junction_resistance(*d,c.opt.temp_c+273.15);
+            if (!r) continue;
+            double drop = refined && !refined->v.empty() ?
+                double(refined->wide_drop(p,m) - x[d->physics_start]) :
+                double(detail::DoubleDouble::sum(get(x,p),-get(x,m)) - x[d->physics_start]);
+            s.f[i] = std::fma(-r,x[i],drop);
+        }
         if (!fixed_current.empty()) {
             std::erase_if(s.df, [&](Entry e) {
                 return fixed_current[e.row];
@@ -779,7 +792,8 @@ DCCheck update_check(const Problem& p, const Vec& x, const Vec& dx) {
                           std::shared_ptr<DCFailure> detail) {
     auto& c = p.c;
     std::ostringstream msg;
-    msg << (p.given ? "Initialization" : "DC bias") << " failed after " << iterations << " iterations";
+    msg << (p.left ? "Event projection" : p.given ? "Initialization" : "DC bias")
+        << " failed after " << iterations << " iterations";
     bool thermal = is_thermal_node(c,r.row);
     if (shunt) msg << " with a temporary shunt of " << diagnostic::quantity(shunt,thermal ? "W/K" : "S");
     if (r.row >= 0) {

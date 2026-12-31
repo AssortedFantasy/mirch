@@ -26,10 +26,11 @@ void write_check(std::ostream& out, const DCCheck& check) {
     out << '}';
 }
 
-void write_attempt(std::ostream& out, const DCFailure& dc, bool previous = false) {
-    out << "{\"code\":" << json(dc.code)
-        << ",\"phase\":\"" << (dc.given ? "initialization" : "bias")
-        << "\",\"stage\":" << json(dc.stage) << ",\"shunt\":" << dc.shunt
+void write_attempt(std::ostream& out, const DCFailure& dc, double time, bool previous = false) {
+    out << "{\"code\":" << json(dc.code);
+    if (time >= 0) out << ",\"phase\":\"event_projection\",\"time\":" << time;
+    else out << ",\"phase\":\"" << (dc.given ? "initialization" : "bias") << '\"';
+    out << ",\"stage\":" << json(dc.stage) << ",\"shunt\":" << dc.shunt
         << ",\"iterations\":" << dc.iterations;
     if (previous) out << ",\"message\":" << json(dc.message);
     if (!dc.pivot.empty()) out << ",\"pivot\":" << json(dc.pivot);
@@ -46,7 +47,7 @@ void write_attempt(std::ostream& out, const DCFailure& dc, bool previous = false
     }
     if (dc.last_unshunted) {
         out << ",\"last_unshunted\":";
-        write_attempt(out,*dc.last_unshunted,true);
+        write_attempt(out,*dc.last_unshunted,time,true);
     }
     out << '}';
 }
@@ -58,7 +59,7 @@ string json_error(const Error& e) {
         << ",\"message\":" << json(e.what());
     if (e.dc) {
         out << ",\"dc\":";
-        write_attempt(out,*e.dc);
+        write_attempt(out,*e.dc,e.dc->projection_time);
     }
     out << '}';
     return out.str();
