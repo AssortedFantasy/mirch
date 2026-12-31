@@ -3,7 +3,7 @@
 #include "physics_ir.hpp"
 
 #include <cstddef>
-#include <cstdlib>
+#include <new>
 #include <memory>
 #include <vector>
 
@@ -50,7 +50,7 @@ public:
     }
 
     void reset() {
-        if (data_) std::free(data_);
+        ::operator delete(data_, std::align_val_t{64});
         data_ = nullptr;
         size_ = capacity_ = 0;
     }
@@ -58,11 +58,9 @@ public:
     void resize(size_t n, double fill = 0.0) {
         if (n > capacity_) {
             reset();
+            if (n > SIZE_MAX / sizeof(double) - 7) throw std::bad_array_new_length();
             size_t padded = ((n + 7) / 8) * 8;
-            size_t bytes = padded * sizeof(double);
-            if (bytes == 0) bytes = 64;
-            data_ = static_cast<double*>(std::aligned_alloc(64, bytes));
-            if (!data_) throw std::bad_alloc();
+            data_ = static_cast<double*>(::operator new(padded * sizeof(double), std::align_val_t{64}));
             capacity_ = padded;
         }
         size_ = n;

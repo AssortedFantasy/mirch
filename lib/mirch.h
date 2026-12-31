@@ -5,7 +5,15 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#ifdef _WIN32
+#ifdef MIRCH_BUILD_DLL
+#define MIRCH_API __declspec(dllexport)
+#else
+#define MIRCH_API __declspec(dllimport)
+#endif
+#else
 #define MIRCH_API __attribute__((visibility("default")))
+#endif
 #define MIRCH_ABI_VERSION 1
 
 typedef struct mirch_session mirch_session;

@@ -5,6 +5,10 @@
 #ifdef __APPLE__
 #include <CommonCrypto/CommonDigest.h>
 #include <mach-o/dyld.h>
+#elif defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <bcrypt.h>
 #else
 #include <dlfcn.h>
 #endif
@@ -27,6 +31,16 @@ std::filesystem::path executable_path(std::error_code& ec) {
         return {};
     }
     return std::filesystem::canonical(name.c_str(), ec);
+#elif defined(_WIN32)
+    std::wstring path(32768, L'\0');
+    DWORD size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+    if (!size || size == path.size()) {
+        ec = std::error_code(GetLastError(), std::system_category());
+        return {};
+    }
+    ec.clear();
+    path.resize(size);
+    return path;
 #else
     return std::filesystem::read_symlink("/proc/self/exe", ec);
 #endif
@@ -62,6 +76,40 @@ struct Digest {
     string finish() {
         unsigned char bytes[CC_SHA256_DIGEST_LENGTH];
         if (CC_SHA256_Final(bytes,&context) != 1)
+            throw Error("E_HASH", "Cannot finish SHA-256.");
+        return hex_digest(bytes);
+    }
+};
+#elif defined(_WIN32)
+struct Digest {
+    BCRYPT_ALG_HANDLE algorithm{};
+    BCRYPT_HASH_HANDLE hash{};
+    Digest() {
+        if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0)
+            throw Error("E_HASH", "Cannot open SHA-256.");
+        if (BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0) < 0) {
+            BCryptCloseAlgorithmProvider(algorithm, 0);
+            throw Error("E_HASH", "Cannot initialize SHA-256.");
+        }
+    }
+    Digest(const Digest&) = delete;
+    Digest& operator=(const Digest&) = delete;
+    ~Digest() {
+        BCryptDestroyHash(hash);
+        BCryptCloseAlgorithmProvider(algorithm, 0);
+    }
+    void update(std::string_view bytes) {
+        while (!bytes.empty()) {
+            auto n = static_cast<ULONG>(std::min<size_t>(bytes.size(), 65536));
+            auto data = reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data()));
+            if (BCryptHashData(hash, data, n, 0) < 0)
+                throw Error("E_HASH", "Cannot update SHA-256.");
+            bytes.remove_prefix(n);
+        }
+    }
+    string finish() {
+        unsigned char bytes[32];
+        if (BCryptFinishHash(hash, bytes, sizeof bytes, 0) < 0)
             throw Error("E_HASH", "Cannot finish SHA-256.");
         return hex_digest(bytes);
     }
@@ -117,7 +165,7 @@ struct Digest {
 #endif
 
 const string& executable_hash() {
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(_WIN32)
     static const string hash = [] {
         std::error_code ec;
         const auto path = executable_path(ec);

@@ -110,7 +110,7 @@ def require_compiler(alternative):
                          f"For Linux ARM64 use tools/osdi_arm64.py on x86-64, then {alternative}.")
 
 
-def bsim_sources(ng, work=None):
+def bsim_sources(ng, work=None, *, windows=False):
     dirs = [ng / "src/include"] + [ng / "src/spicelib/devices" / ("bsim4"+suffix)
                                    for suffix in ("", "v5", "v6", "v7")]
     digest = sha256()
@@ -128,8 +128,12 @@ def bsim_sources(ng, work=None):
     if work is None:
         return
     config = work / "ng/build/src/include/ngspice/config.h"
-    config.parent.mkdir(parents=True)
-    config.write_text(HOST)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    guard = """#if !defined(__MINGW64__) || !__STDC_HOSTED__
+#error "The Windows BSIM4 build needs a hosted x64 MinGW C compiler."
+#endif
+"""
+    config.write_text(guard + HOST.removeprefix(HOST_GUARD) if windows else HOST)
 
 
 def compiler(path, work):

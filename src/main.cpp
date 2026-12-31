@@ -24,7 +24,11 @@
 #include "stb.hpp"
 #include <algorithm>
 #include <filesystem>
+#ifdef _WIN32
+#include "windows_host.hpp"
+#else
 #include <unistd.h>
+#endif
 #include "quantity.hpp"
 #include "skew.hpp"
 #include "disturb.hpp"
@@ -162,11 +166,15 @@ int host_command(int argc, char** argv) {
         words.insert(words.end(), {"--mirch",exe.string()});
     }
     for (int k=2; k<argc; ++k) words.emplace_back(argv[k]);
+#ifdef _WIN32
+    return windows_python(words);
+#else
     vector<char*> pointers;
     for (auto& w : words) pointers.push_back(w.data());
     pointers.push_back(nullptr);
     execvp("python3", pointers.data());
     throw Error("E_TOOL",string("Could not start python3. ") + std::strerror(errno));
+#endif
 }
 
 // Stream failed trials immediately. A terminal error need not produce a

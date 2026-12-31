@@ -10,7 +10,10 @@ namespace mirch {
 inline std::string model_setup(std::string_view family) {
     std::string command;
     std::string tip;
-#if defined(__linux__) && defined(__x86_64__)
+#if defined(_WIN32)
+    if (family == "OSDI")
+        return "The Windows build includes BSIM4. Use a Linux build for OSDI modules.";
+#elif defined(__linux__) && defined(__x86_64__)
     command = "python3 tools/models.py --fetch";
 #elif defined(__APPLE__) && defined(__aarch64__)
     if (family == "BSIM4") {

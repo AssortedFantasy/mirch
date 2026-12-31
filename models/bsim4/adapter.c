@@ -68,7 +68,15 @@ double DEVpnjlim(double v, double old, double vt, double crit, int *check) {
 bool cp_getvar(char *name, enum cp_types type, void *value, size_t size) { return false; }
 void *tmalloc(size_t n) { return calloc(1, n); }
 void txfree(const void *p) { free((void *)p); }
-char *dup_string(const char *s, size_t n) { return strndup(s, n); }
+char *dup_string(const char *s, size_t n) {
+    size_t len = strnlen(s, n);
+    char *copy = malloc(len + 1);
+    if (copy) {
+        memcpy(copy, s, len);
+        copy[len] = 0;
+    }
+    return copy;
+}
 char *tprintf(const char *fmt, ...) {
     va_list args;
     char *s;

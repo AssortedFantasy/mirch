@@ -10,6 +10,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <process.h>
+#include <atomic>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 #include <unordered_set>
@@ -66,7 +72,11 @@ string raw_header(const string& fields, size_t columns, long& position) {
     auto now = std::time(nullptr);
     std::tm utc{};
     char date[64]{};
+#ifdef _WIN32
+    if (gmtime_s(&utc,&now)==0) std::strftime(date,sizeof(date),"%a %b %d %H:%M:%S %Y",&utc);
+#else
     if (gmtime_r(&now,&utc)) std::strftime(date,sizeof(date),"%a %b %e %T %Y",&utc);
+#endif
     string h = string("Title: Mirch transient\nDate: ") + date +
                "\nPlotname: Transient Analysis\nFlags: real\nNo. Variables: " +
                std::to_string(columns) + "\nNo. Points: ";
@@ -146,6 +156,33 @@ TraceFile::TraceFile(const Circuit& c, const Request& req)
         return;
     }
     if (path.empty()) return;
+#ifdef _WIN32
+    // MSVCRT does not implement fopen("wx"). _O_EXCL protects both CSV
+    // and scratch creation, and CRT rename will never replace a target.
+    auto create = [&](const string& name) {
+        return _open(name.c_str(), _O_WRONLY | _O_BINARY | _O_CREAT | _O_EXCL | _O_NOINHERIT,
+                     _S_IREAD | _S_IWRITE);
+    };
+    int fd = -1;
+    if (format == TraceFormat::Csv) fd = create(path);
+    else {
+        if (!_access(path.c_str(),0)) throw Error("E_IO",path + " already exists");
+        static std::atomic<unsigned> serial{};
+        auto prefix = path.substr(0,path.find_last_of("/\\")+1) +
+                      ".mirch-trace-" + std::to_string(_getpid()) + "-";
+        for (int i=0; i<128; ++i) {
+            string name = prefix + std::to_string(serial++);
+            fd = create(name);
+            if (fd >= 0) { temporary.path.swap(name); break; }
+            if (errno != EEXIST) break;
+        }
+        buffer.resize(1 + columns);
+    }
+    if (fd >= 0) {
+        file.reset(_fdopen(fd,"wb"));
+        if (!file) _close(fd);
+    }
+#else
     if (format == TraceFormat::Csv) file.reset(std::fopen(path.c_str(),"wx"));
     else {
         static_assert(sizeof(double)==8 && std::numeric_limits<double>::is_iec559);
@@ -162,6 +199,7 @@ TraceFile::TraceFile(const Circuit& c, const Request& req)
         }
         buffer.resize(1 + columns);
     }
+#endif
     if (!file) throw Error("E_IO",path + " " + std::strerror(errno));
     const auto h = header(c,req,format,count_position);
     if (std::fwrite(h.data(),1,h.size(),file.get()) != h.size() || std::ferror(file.get()))
@@ -213,7 +251,15 @@ void TraceFile::finish() {
          std::fprintf(file.get(),"%*zu",width,count) != width || std::ferror(file.get())))
         throw Error("E_IO","Finalizing " + path + " failed");
     if (std::fclose(file.release())) throw Error("E_IO","Closing " + path + " failed");
-    if (!temporary.path.empty() && link(temporary.path.c_str(),path.c_str()))
-        throw Error("E_IO","Publishing " + path + " failed, " + std::strerror(errno));
+    if (temporary.path.empty()) return;
+#ifdef _WIN32
+    if (std::rename(temporary.path.c_str(),path.c_str()) == 0) {
+        temporary.path.clear();
+        return;
+    }
+#else
+    if (link(temporary.path.c_str(),path.c_str()) == 0) return;
+#endif
+    throw Error("E_IO","Publishing " + path + " failed, " + std::strerror(errno));
 }
 } // namespace mirch
