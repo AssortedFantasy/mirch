@@ -137,7 +137,7 @@ void check_order(const Circuit& c, Circuit& nonlinear, const Basis& b, const Sys
         const auto& q = c.queries[i];
         double floor = std::max(1e-9,8e-4*opt.rtol)*(q.current ? .001 : 1.);
         double scale = std::max(std::abs(coarse[i]),std::abs(check[i]));
-        double ratio = std::abs(coarse[i]-check[i])/(floor+.05*scale);
+        double ratio = std::abs(coarse[i]-check[i])/(floor+.02*scale);
         if (ratio > worst) { worst = ratio; index = i; }
     }
     if (worst > 1) {

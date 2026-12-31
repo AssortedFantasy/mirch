@@ -1,10 +1,12 @@
 #pragma once
 
 #include "basis.hpp"
+#include "../behavior_events.hpp"
 #include "../device_plan.hpp"
 #include <algorithm>
 #include <complex>
 #include <cmath>
+#include <optional>
 #include <set>
 #include <tuple>
 
@@ -18,9 +20,66 @@ inline bool body_switch(const Device& d) {
     return (d.kind == Kind::NMOS || d.kind == Kind::PMOS) &&
            d.model.level == 1 && d.model.gamma != 0 && d.pin[0] != d.pin[2];
 }
-inline vector<Surface> mos_surfaces(const Circuit& c) {
+// A behavioral knot with a control a*V(p,n)+b and a constant
+// threshold has the same trigonometric root problem as MOS cutoff.
+// Recognize that form from the parsed graph, including instance values.
+// Other controls keep the ordinary sampled projection.
+inline void behavior_surfaces(const Device& d, std::set<Surface>& surfaces) {
+    if (!d.physics || !d.physics->guarded) return;
+    const auto& data = *d.physics;
+    auto law = data.model->build.target<BehaviorLaw>();
+    if (!law) return;
+    struct Affine {
+        int p = -1, n = -1;
+        double gain = 0, bias = 0;
+        Affine scaled(double a) const { return {p,n,a*gain,a*bias}; }
+    };
+    vector<std::optional<Affine>> terms;
+    terms.reserve(law->graph.size());
+    for (const auto& node : law->graph.nodes()) {
+        auto form = [&]() -> std::optional<Affine> {
+            if (node.op == IrOp::Const) return Affine{-1,-1,0,node.value};
+            if (node.op == IrOp::Param) return Affine{-1,-1,0,data.params[node.index]};
+            if (node.op == IrOp::Sub) {
+                auto& a = law->graph.node(node.a);
+                auto& b = law->graph.node(node.b);
+                if (a.op == IrOp::Var && b.op == IrOp::Var)
+                    return Affine{data.resolved_pins[a.index],data.resolved_pins[b.index],1,0};
+            }
+            if (node.a < 0 || !terms[node.a]) return {};
+            auto x = *terms[node.a];
+            if (node.op == IrOp::Neg) return x.scaled(-1);
+            if (node.b < 0 || !terms[node.b]) return {};
+            auto y = *terms[node.b];
+            if (node.op == IrOp::Mul) {
+                if (!x.gain) return y.scaled(x.bias);
+                if (!y.gain) return x.scaled(y.bias);
+            }
+            if (node.op == IrOp::Div && !y.gain && y.bias) return x.scaled(1/y.bias);
+            if (node.op == IrOp::Add || node.op == IrOp::Sub) {
+                if (node.op == IrOp::Sub) y = y.scaled(-1);
+                if (y.gain) std::swap(x,y);
+                if (!y.gain) { x.bias += y.bias; return x; }
+            }
+            return {};
+        };
+        terms.push_back(form());
+    }
+    for (const auto& g : law->boundaries) {
+        if (g.surface == BehaviorLaw::Surface::Bin || g.surface == BehaviorLaw::Surface::Phase ||
+            !terms[g.positive] || !terms[g.negative]) continue;
+        auto x = *terms[g.positive], y = *terms[g.negative];
+        if (y.gain) std::swap(x,y);
+        if (x.p == x.n || !x.gain || y.gain || !std::isfinite(x.gain)) continue;
+        double threshold = (y.bias-x.bias)/x.gain;
+        if (std::isfinite(threshold)) surfaces.emplace(x.p,x.n,threshold);
+    }
+}
+
+inline vector<Surface> switching_surfaces(const Circuit& c) {
     std::set<Surface> unique;
     for (const auto& d : c.devices) {
+        behavior_surfaces(d,unique);
 #ifdef MIRCH_BSIM4
         // BSIM4 changes orientation on the intrinsic channel, behind
         // the drain and source contacts. Leave tunneling on its own grid.
@@ -49,7 +108,7 @@ inline vector<Surface> mos_surfaces(const Circuit& c) {
     return {unique.begin(),unique.end()};
 }
 
-// For a single-axis drive, the signed voltage separating two MOS regions
+// For a single-axis drive, the signed voltage separating two regions
 // is itself a real trigonometric polynomial of known degree. Isolate zeros
 // independently of the quadrature nodes, even when both grids would sample
 // the same region. Each pair of endpoints bounds the secant error by
@@ -62,7 +121,7 @@ class Boundaries {
     struct Point { double f, d2, d4; };
     Point evaluate(double t) {
         if (--budget < 0)
-            throw Error("E_HB_ALIAS", "Too many unresolved MOS region boundaries.");
+            throw Error("E_HB_ALIAS", "Too many unresolved switching boundaries.");
         Complex z = std::polar(1.,t), sum{}, d2{}, d4{};
         for (int h = int(wave.size())-1; h > 0; --h) {
             sum = (sum+wave[h])*z;
@@ -135,7 +194,7 @@ public:
             sixth += 2*std::abs(wave[h])*h*h*h*h*h*h;
         }
         if (!std::isfinite(sixth) || !std::isfinite(wave[0].real()))
-            throw Error("E_HB_RANGE", "Nonfinite MOS region boundary.");
+            throw Error("E_HB_RANGE", "Nonfinite switching boundary.");
         if (std::abs(wave[0].real()) >= swing) return;
         wave.resize(order+1);
         roundoff = 8*std::numeric_limits<double>::epsilon()*swing;

@@ -54,7 +54,7 @@ modes. It includes charge and flux, and recovers passive nodes and branch
 currents before comparing complex peak phasors. This works even if a
 large DC term would hide changes in the total current power.
 
-A phasor shift exceeding 5% of the larger magnitude plus a numerical
+A phasor shift exceeding 2% of the larger magnitude plus a numerical
 floor returns `E_HB_ORDER`. The floor is max(1e−9, 8e−4 × rtol) times
 1 V, 1 mA or 1 K according to the probe. This screens gross changes.
 It cannot bound the error of either order. Small shifts can accumulate,
@@ -185,6 +185,26 @@ tolerances (1e-7, 1e-15 and 1e-10) failed near startup at Vb2.
 This checks reduction and finite-order balance on shared model laws.
 
 ## Behavioral sources
+
+A boundary comparing an affine voltage difference with a constant can
+use the same crossing search as [MOS switches](#would-a-10-na-third-harmonic-limit-pass).
+This includes `limit((v(g)-.399)/1000,0,1m)`. With a 400 mV cosine at
+5.625°, both 16 and 32 uniform phases missed its conducting window at
+`d643c49`. Integrating over the conducting arc gives the third harmonic
+of the supply current as −28.593 − j8.674 nA. The [limiter test](regions.py)
+checks the complex coefficient, swapped bounds and a passive interior.
+Other controls, including nonlinear thresholds, can still require a
+finer phase grid.
+
+A loaded two-tone limiter in the same test exceeded the phase budget
+at (3,3). With boundary panels, the two-tone projection converges
+but increasing the order still moves the third harmonic. At (5,3)
+the 95 MHz spur is 15.126 mV. Increasing to (7,5) moves the complex
+phasor by just 3.0% even though the magnitude at (5,3) is 7.0% high.
+This case exposed a miss with a 5% order screen and motivated the
+2% screen above. At (13,3) HB gives 14.107 mV and integrating the
+load equation with RK4 gives 14.133 mV. Run `python3 tools/test.py rf`
+to replay the analytic and time-domain comparisons.
 
 For a cosine tone at 1 MHz, `100n*ddt(v(in))` leads the input by 90°
 and has zero DC. At 1 V peak the fundamental is **+j 0.628318531 V**.

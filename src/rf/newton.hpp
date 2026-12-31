@@ -113,7 +113,7 @@ struct Balance {
     Balance(const Circuit& active, const Basis& basis, const Vec& rhs, Stats& counters,
             const Circuit& original, const vector<int>& port = {})
         : nonlinear(active), b(basis), drive(rhs), stats(counters),
-          pins(terminals(active)), reduced(b.n,-1), surfaces(mos_surfaces(active)) {
+          pins(terminals(active)), reduced(b.n,-1), surfaces(switching_surfaces(active)) {
         for (int i = 0; i < int(pins.size()); ++i) reduced[pins[i]] = i;
         if (b.size() > max_coefficients || pins.size() > 128)
             throw Error("E_HB_SIZE", "Reduce nonlinear harmonics or circuit size for dense mode coupling.");
@@ -884,7 +884,7 @@ inline Vec steady(Balance& equations, Vec x, Vec& low) {
             }
         }
     }
-    throw Error("E_HB_ALIAS", "Unresolved nonlinear phase grid or hidden MOS region crossing. "
+    throw Error("E_HB_ALIAS", "Unresolved nonlinear phase grid or hidden switching boundary. "
                 "Increase samples and verify the chosen harmonic orders.");
 }
 } // namespace mirch::rf

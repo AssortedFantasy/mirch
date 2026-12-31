@@ -22,7 +22,72 @@ def lobe(k, b=.399, a=.4):
         a*a/4*(window(k-2) + window(k+2))])
 
 
+def limiter(run, phasor, close):
+    # The conducting window falls between points on both 16 and 32
+    # phase grids. Integrate (0.4*cos(theta)-0.399)/1000 on its support.
+    deck = """Vdrive g 0 tone(0 .4 1Meg 5.625)
+B1 y 0 I=limit((v(g)-.399)/1000,0,1m)
+Vm y 0 0
+.hb freq=1Meg harmonics=3 rtol=1e-7
+.measure third_real i(Vm) real k=3
+.measure third_imag i(Vm) imag k=3
+.end
+"""
+    a = math.acos(.399/.4)
+    peak = -2e-3/math.pi*(.2*(math.sin(2*a)/2+math.sin(4*a)/4)-.399*math.sin(3*a)/3)
+    target = peak*cmath.exp(3j*math.radians(5.625))
+    ladder = ''.join(f'Rw{i} w{i} 0 1k\n' for i in range(24))
+    for prefix in ('', ladder):
+        for law in ('(v(g)-.399)/1000,0,1m', '1m*v(g),1m,.399m'):
+            y = run(prefix + deck.replace('(v(g)-.399)/1000,0,1m', law))
+            close(phasor(y, 'third'), target, 1e-16)
+
+    # A loaded limiter moves its own clipping points. Verify the settled
+    # third harmonic by integrating the RC equation in phase.
+    loaded = """V1 in 0 tone(0 2.1 100Meg 0)
+R1 in out 500
+B1 out 0 I=limit(10m*v(out),-1m,1m)
+C1 out 0 1p
+.hb freq=100Meg harmonics=3 rtol=1e-6
+.measure third_real v(out) real k=3
+.measure third_imag v(out) imag k=3
+.end
+"""
+
+    def derivative(t, v):
+        drop = max(-.5, min(5*v, .5))
+        return (2.1*math.cos(t)-v-drop)/(.05*math.tau)
+
+    message = run(loaded, 'E_HB_ORDER')
+    assert 'third_real' in message and 'harmonics=5' in message, message
+    y = run(loaded.replace('harmonics=3', 'harmonics=31'))
+    target = settle(derivative, math.tau, 4, 16384, [3])[0]
+    close(target, settle(derivative, math.tau, 4, 32768, [3])[0], 1e-7)
+    close(phasor(y, 'third'), target, 2e-4)
+
+    # Two-tone clipping used to exhaust a million quadrature points.
+    # At (5,3) the spur is still 7% high despite a small order shift.
+    two = loaded.replace('V1 in 0', 'V2 a 0 tone(0 .1 105Meg 0)\nV1 in a')
+    two = two.replace('harmonics=3', 'harmonics=5 freq2=105Meg harmonics2=3')
+    two = two.replace('.end', '.measure spur v(out) mag k=2 l=-1\n.end')
+    spur = '\n'.join(line for line in two.splitlines() if 'third' not in line)
+    message = run(spur, 'E_HB_ORDER')
+    assert 'spur (k=2, l=-1)' in message and 'harmonics2=5' in message, message
+
+    def beat(t, v):
+        drop = max(-.5, min(5*v, .5))
+        return (2.1*math.cos(20*t)+.1*math.cos(21*t)-v-drop)/(.0025*math.tau)
+
+    target = settle(beat, math.tau, 2, 65536, [60, 19])
+    for a, b in zip(target, settle(beat, math.tau, 2, 32768, [60, 19])):
+        close(a, b, 5e-8)
+    y = run(two.replace('harmonics=5', 'harmonics=13'), probe='compared')
+    close(phasor(y, 'third'), target[0], 4e-4)
+    close(y['spur'], abs(target[1]), 3e-5)
+
+
 def check(run, phasor, close):
+    limiter(run, phasor, close)
     # The transistor conducts at every phase. A tiny reduction from the
     # saturation current fits between both the 16- and 32-point grids.
     deck = (HERE / 'triode.cir').read_text()
