@@ -149,11 +149,11 @@ def encode(values):
 
 
 def seconds(text):
-    duration = re.fullmatch(r"([+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)([munpf]?s)?", text)
+    duration = re.fullmatch(r"([+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)([munpf]s?|s)?", text)
     if duration is None:
         raise argparse.ArgumentTypeError("give seconds or a duration like 250ps")
-    unit = duration[2] or "s"
-    value = float(duration[1]) * {"s": 1, "ms": 1e-3, "us": 1e-6, "ns": 1e-9, "ps": 1e-12, "fs": 1e-15}[unit]
+    scale = (duration[2] or "").removesuffix("s")
+    value = float(duration[1]) * {"": 1, "m": 1e-3, "u": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15}[scale]
     if not math.isfinite(value):
         raise argparse.ArgumentTypeError("expected a finite duration")
     return value

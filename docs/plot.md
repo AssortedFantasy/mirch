@@ -111,7 +111,8 @@ critical decisions with the solver and refine the input grid.
 This [4 Gb/s coupled channel](../bench/line/backplane.py) has a 50 Ω
 termination and a switching neighbor. Choose a unit interval (UI) of
 250 ps and a first window starting at 1.2 ns. The receiver strobe at
-1.325 ns then lies 125 ps into the first window.
+1.325 ns then lies 125 ps into the first window. Both `--eye` and
+`--origin` take seconds. The short form `250p` means `250ps`.
 
 ```sh
 python3 -c 'from bench.line.backplane import deck; print(deck("vtt50"))' > link.cir

@@ -195,6 +195,9 @@ R1 in ref 10k
     eye.write_text("time,v(d)\n" + "".join(f"{t},{int(t > .5)}\n" for t in times))
     report = plot(eye, "--eye", "250ms", "--origin", "500ms")
     assert report["eye"] == .25
+    short = plot(eye, "--eye", "250m", "--origin", "500m", "-o", folder/"short.html")
+    assert short["eye"] == report["eye"] and short["groups"] == report["groups"]
+    assert "duration" in run("plot", eye, "--eye", "1nV", code=2)
     windows = report["groups"][0]["windows"]
     assert windows == [[.5, 2, 7], [.75, 5, 8], [1., 6, 9]]
     assert unpack(report["groups"][0]["x"]) == times
