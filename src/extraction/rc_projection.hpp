@@ -194,6 +194,24 @@ struct Projection {
         return true;
     }
 
+    // The cumulative rotations and lift need not leave U exactly
+    // orthonormal. Two projection passes on the actual lifted vectors
+    // suppress the O(||I-U^T U||) spurious component in the missing
+    // forcing. This especially matters for long, high-impedance paths.
+    // The residual check still includes everything left out.
+    Row coordinates(const Row& seed) const {
+        Row left=seed, weight(basis.size());
+        for (int pass=0; pass<2; ++pass) {
+            for (size_t k=0; k<basis.size(); ++k) {
+                const auto& u=basis[k];
+                Real a=std::inner_product(left.begin(),left.end(),u.begin(),Real(0));
+                weight[k]+=a;
+                if (!pass) for (size_t i=0; i<u.size(); ++i) left[i]-=a*u[i];
+            }
+        }
+        return weight;
+    }
+
     // Rotate in-place, one tile of the original coordinates at a
     // time. All rows must read the old tile before writing any of
     // the lifted modes. Preserve accumulation order within each row.

@@ -329,9 +329,9 @@ struct Modes : rc::Metric {
         Row drive, plates, lag;
         const Row& seed() const { return plates.empty() ? drive : lag; }
 
-        Real amplitude(const Row& u,Real t) const {
-            if (plates.empty()) return dot(drive,u);
-            return t>0 ? dot(lag,u)/t : 0;
+        Real gain(Real coefficient,Real tau) const {
+            if (plates.empty()) return coefficient;
+            return tau>0 ? coefficient/tau : 0;
         }
     };
 
@@ -350,7 +350,7 @@ struct Modes : rc::Metric {
         proposal.lift();
         tau=std::move(proposal.tau);
         const int m=int(tau.size());
-        Row amplitude(m);
+        Row amplitude=proposal.coordinates(input.seed());
         Matrix residual(m);
         Row missing=input.drive;
         // The slowest physical RC time is at most tr(B^T C B).
@@ -373,7 +373,7 @@ struct Modes : rc::Metric {
         for (int k=0; k<m; ++k) {
             const Vec& axis_k=proposal.basis[k];
             Row u(axis_k.begin(),axis_k.end());
-            amplitude[k]=input.amplitude(u,tau[k]);
+            amplitude[k]=input.gain(amplitude[k],tau[k]);
             error.slow=std::max(error.slow,tau[k]);
             error.lag+=2*tau[k]*std::abs(amplitude[k])*norm(u);
             Row physical=voltage(u);
@@ -530,7 +530,7 @@ struct Modes : rc::Metric {
             // gain, including instantaneous algebraic feedthrough.
             Row missing=input.drive;
             for (int k=0; k<n; ++k) {
-                Real amplitude=input.amplitude(q[k],tau[k]);
+                Real amplitude=input.gain(dot(input.seed(),q[k]),tau[k]);
                 record(k,amplitude,modes[k]);
                 for (int j=0; j<n; ++j) missing[j]-=amplitude*q[k][j];
                 block.error.value+=std::abs(amplitude)*defect[k];

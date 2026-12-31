@@ -667,3 +667,16 @@ x86-64, rotating the projected basis in tiles, releasing shifted factors
 after the last projection and retaining just the requested voltages
 reduced peak RSS from 316 MiB (`6e4eca4`) to 221 MiB. The five results
 were identical. The full residual still uses every node.
+
+The lifted eigenvectors are only approximately orthogonal. A second
+projection of the missing forcing kept all 448 cases below on the
+continuous RC paths (largest sample difference 2.72 pV on Linux
+x86-64). Three had fallen back to SDIRK2 on `cff3891`. With the second
+set of sizes and seeds, a further 320 cases differed by at most 3.03 pV.
+Both tests use the same full residual limits.
+
+```sh
+export OPENBLAS_NUM_THREADS=1
+python3 bench/spef/irregular.py --first 9 --seeds 28 --sizes 52 135 260 401 --jobs 8
+python3 bench/spef/irregular.py --first 71 --seeds 16 --sizes 49 109 257 384 513 --jobs 8
+```
