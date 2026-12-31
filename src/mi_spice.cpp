@@ -1,4 +1,5 @@
 #include "mi_spice.hpp"
+#include "hierarchy.hpp"
 #include "model_library.hpp"
 #include "parameter_arithmetic.hpp"
 
@@ -139,9 +140,21 @@ struct Wrappers {
             // A leading dot is private to the binder and denotes this
             // component library's own cards, including local shadowing.
             call.args.push_back({"model",{K::ModelRef,"." + string(in.name()),at,{}},at});
+            auto property = [&](string key, View value) {
+                if (key=="delvt0") key = "delvto";
+                string unit = default_unit(key,source.scale);
+                if (tag=='d') {
+                    if (key=="perim") key = "pj";
+                    if (key=="area") unit = default_unit("ad",source.scale);
+                    if (key=="pj" || key=="lm" || key=="wm" || key=="lp" || key=="wp")
+                        unit = source.scale;
+                    if (key=="dtemp") unit = "1K";
+                }
+                field(key,value,unit);
+            };
+            if (tag=='d' && input::positional_area(in)) property("area",in.field_value());
             Fields fields(in);
-            for (const auto& [key,value] : fields.items)
-                field(key == "delvt0" ? "delvto" : key,value,default_unit(key,source.scale));
+            for (const auto& [key,value] : fields.items) property(key,value);
         } else {
             static const std::map<char,std::pair<string,string>> parts{
                 {'r',{"R","1Ohm"}}, {'c',{"C","1F"}}, {'l',{"L","1H"}},

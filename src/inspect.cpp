@@ -514,9 +514,23 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
             if (d.physics_count) internal_nodes(d.physics_start,d.physics_count);
             if (int slot = thermal_sink_pin(d); slot >= 0 && d.pin[slot] >= 0)
                 out << ",\"thermal_sink\":" << json(node(d.pin[slot]));
-            for (size_t i=0; i<law.params.size(); ++i)
-                if (int(i) != law.temp_k_param)
-                    out << ',' << json(law.params[i].name) << ':' << d.physics->params.at(i);
+            if (layout_diode(d)) {
+                auto g = diode_layout(d,c.opt.temp_c+273.15);
+                out << ",\"level\":" << d.model.level << ",\"temp\":" << g.celsius
+                    << ",\"effective_area\":" << g.area << ",\"effective_pj\":" << g.perimeter
+                    << ",\"bottom_F\":" << g.bottom << ",\"sidewall_F\":" << g.edge
+                    << ",\"overlap_F\":" << g.overlap << ",\"series_ohm\":" << g.series;
+            }
+            for (size_t i=0; i<law.params.size(); ++i) {
+                if (int(i)==law.temp_k_param) continue;
+                auto name = law.params[i].name;
+                if (layout_diode(d)) {
+                    if (name.starts_with("__")) continue;
+                    if (name=="m") name = "mj";
+                    else if (name=="mult") name = "m";
+                }
+                out << ',' << json(name) << ':' << d.physics->params.at(i);
+            }
         } else if (d.kind == Kind::Switch) {
             const auto& s = *d.model.relay;
             out << ",\"model\":" << json(d.model.name) << ",\"ron\":" << s.ron

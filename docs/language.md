@@ -661,6 +661,10 @@ The namespace is case-sensitive. Card lookup follows native spelling
 rules, including case-insensitive names. Use `process["n-oxide.7"]` for a
 literal key with punctuation. Dots and brackets inside quotes belong
 to the foreign name. A diode can use `D(a, 0, model=process.clamp)`.
+For a [level 3 junction](../tests/diode/README.md#process-junctions) use
+`D(a, 0, model=process.pad, area=6[um^2], pj=10um, m=2)` or supply
+`w=2um, l=3um`. Use dimensionless area and edge factors with level 1.
+Checked TEMP is absolute in K and DTEMP is a temperature difference in K.
 For native `.model gain npn (...)` use `BJT(c=out, b=base, e=0, model=process.gain)`.
 The native card retains its own numeric conventions, including °C for TNOM.
 The optional [compact-model build](models.md) supports BSIM4 with

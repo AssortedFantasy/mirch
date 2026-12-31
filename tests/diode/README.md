@@ -53,6 +53,50 @@ continuation at strong reverse bias and adds a numerical shunt. The
 comparison uses forward conduction. An explicit RTH selects the separate
 self-heating model, where CJ0 retains its original constant-capacitance meaning.
 
+## Process junctions
+
+```spice
+.model pad D level=3 is=1u jsw=1p n=1.2 rs=6e-10
++ cj=1m pb=.7 mj=.5 cjp=1n php=.55 mjsw=.3
+D1 sense bulk pad area=6p pj=10u m=2
+```
+
+At level 3, each copy has 6 µm² of bottom and 10 µm of sidewall.
+IS and JSW are densities in A/m² and A/m. The bottom capacitance
+density CJ (CJO) and edge density CJP (CJSW) use independent
+`PB/MJ/FC` and `PHP/MJSW/FCS` depletion integrals. At 27 °C the
+example has 12 fF + 20 fF at zero bias and a 50 Ω series contact.
+Use `mirch inspect` to check totals including the multiplier. A drawn
+rectangle `w=2u l=3u` gives the same junction here. XW adds to both
+dimensions before computing area and perimeter. Mirch applies M once,
+including for rectangles. Use explicit AREA and PJ for cross-simulator
+replay. A bare area or PERIM also works. AREA defaults to 1 and PJ to 0
+unless supplied on the model. At level 1 these are dimensionless factors.
+Instance `m` multiplies devices. Use `--wrt D1.mj` for the bottom grading
+coefficient of a geometry-aware diode.
+
+- Each emission law uses the temperature scaling above. Without NS, the
+  edge uses 1 for its temperature exponent and N for its voltage slope.
+  JTUN and JTUNSW add opposing exponentials with NTUN, XTITUN and KEG.
+  IK (IKF), IKR and IKP soften the corresponding forward, reverse and
+  sidewall currents by dividing by `1 + sqrt(|I|/Iknee)`. A zero knee
+  disables that correction. Fitted laws use net-current shot noise.
+- TLEV 0 and 1 use additive and fractional TCV respectively. Level 3 IBV
+  gives the opposing breakdown current per m² at −BV, before knee
+  correction. Ordinary leakage also flows there. A zero BV is rejected.
+  TLEVC=1 replaces the silicon capacitance correction with linear CTA,
+  CTP and potential shifts −TPB, −TPHP per degree from 27 °C.
+  Set local temperature with TEMP (°C) or DTEMP (K above ambient).
+- WM/LM and WP/LP add constant oxide plate capacitances at the junction.
+  XM and XP are mask offsets in metres. XOM and XOI are in ångströms.
+  Self-heating, a separate sidewall contact, and other temperature
+  selectors are outside this model.
+
+[Electrical checks](layout.py) compare area and perimeter derivatives,
+reverse leakage, equilibrium noise and AC admittance with independent
+equations. The ramp traverses both depletion joins and integrates
+terminal charge under three methods. Its supply sees the opposite charge.
+
 ## Stored charge and breakdown
 
 Adding any of the following fields selects the isothermal `junction_diode`

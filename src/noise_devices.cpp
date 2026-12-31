@@ -148,7 +148,7 @@ vector<CurrentNoise> device_noise(const Device& d, const Vec& bias, const DCNode
         bool extended = junction_diode(d);
         bool breakdown = extended && junction_breakdown(d);
         if (shot == JunctionShot::Auto)
-            shot = d.model.diode().n == 1 && !breakdown ? JunctionShot::Bidirectional : JunctionShot::Net;
+            shot = d.model.diode().n == 1 && !breakdown && junction_simple_shot(d) ? JunctionShot::Bidirectional : JunctionShot::Net;
         if (shot == JunctionShot::Bidirectional && breakdown)
             throw Error("E_NOISE_MODEL", d.origin + " " + d.name +
                         " bidirectional shot noise requires a junction without BV. "
@@ -158,7 +158,9 @@ vector<CurrentNoise> device_noise(const Device& d, const Vec& bias, const DCNode
                         " bidirectional shot noise requires n=1. A fitted ideality factor does "
                         "not determine the microscopic currents. Use --junction-shot net for "
                         "the SPICE net-current approximation.");
-        auto [is,scale] = diode_data(d.model,temp_c);
+        if (shot == JunctionShot::Bidirectional && !junction_simple_shot(d))
+            throw Error("E_NOISE_MODEL",d.name + " requires --junction-shot net for the fitted conduction law.");
+        auto [is,scale] = extended ? junction_forward(d,temp_c+273.15) : diode_data(d.model,temp_c);
         if (extended) {
             a = d.physics_start;
             b = -1;
@@ -166,8 +168,7 @@ vector<CurrentNoise> device_noise(const Device& d, const Vec& bias, const DCNode
         double v = wide ? wide->drop(a,b) : get(bias,a)-get(bias,b);
         // At a periodic stage the terminal current also carries dQ/dt.
         // Shot and excess noise follow only conduction at the internal bias.
-        double current = diode_current(is,v/scale);
-        if (breakdown) current -= junction_breakdown_current(d,temp_c+273.15,v);
+        double current = extended ? junction_conduction(d,temp_c+273.15,v) : diode_current(is,v/scale);
         if (shot == JunctionShot::Bidirectional) {
             // Independent Poisson streams Is*exp(V/Vt) and Is flow in
             // opposite directions on the same branch. Their independent
@@ -186,7 +187,7 @@ vector<CurrentNoise> device_noise(const Device& d, const Vec& bias, const DCNode
             if (rs > 0) {
                 // Voltage source in the branch KVL row. A junction
                 // current injection would incorrectly bypass its pole.
-                gen.add(d.branch,-1,".rs",4*k*temp*rs);
+                gen.add(d.branch,-1,".rs",4*k*junction_temperature(d,temp)*rs);
                 law += "_rs_thermal";
             }
         }

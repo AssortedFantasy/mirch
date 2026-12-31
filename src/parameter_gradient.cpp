@@ -1,5 +1,6 @@
 #include "parameter_gradient.hpp"
 #include "parameter_stencil.hpp"
+#include "junction_diode.hpp"
 #include "ac_gradient_grid.hpp"
 #include "cli.hpp"
 #include "ac_band.hpp"
@@ -133,6 +134,12 @@ struct Direction {
             // Q and Flux parameters are bound in lexical scope. Follow
             // the changed law coefficients even if all linear fields are
             // unchanged. The full stencil includes the device response.
+            if (junction_diode(a)) {
+                if (!b.physics || b.physics->model!=a.physics->model)
+                    changed("diode law at "+a.name);
+                for (const auto& [field,index] : a.physics->exposed_params)
+                    record(field,a.physics->params[index],b.physics->params.at(index));
+            }
             if (a.physics && a.physics->constitutive) {
                 if (!b.physics || !b.physics->constitutive || a.physics->model->id != b.physics->model->id)
                     changed("constitutive law at "+a.name);

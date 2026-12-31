@@ -394,7 +394,7 @@ struct NodalLinear::DiodeCuts {
 
     void prepare(const Circuit& c) {
         auto eligible = [](const Device& d) {
-            return d.kind == Kind::D || (junction_diode(d) &&
+            return d.kind == Kind::D || (junction_diode(d) && !layout_diode(d) &&
                                         !junction_depletion(d) && !junction_breakdown(d));
         };
         if (c.prebias || std::count_if(c.devices.begin(),c.devices.end(),eligible) < 2) return;

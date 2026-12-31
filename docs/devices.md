@@ -35,6 +35,12 @@ more SDIRK2 steps than checking its [internal contact](../tests/diode/README.md#
 Start charged devices from DC or prebias. An explicit `rth` selects a
 different self-heating law with constant `cj0`, incompatible with these fields.
 
+For [level 3 junctions](../tests/diode/README.md#process-junctions), use
+`D1 sense bulk pad area=6p pj=10u` or `D1 sense bulk pad w=2u l=3u`.
+Check `effective_area`, `effective_pj`, `bottom_F`, `sidewall_F` and
+`series_ohm` with `mirch inspect`. Geometry changes the leakage as well
+as the stored charge.
+
 Add `rth` in K/W to a diode model or resistor instance to enable
 self-heating. For a [thermistor](physics-ir.md#self-heating-resistors)
 try `Rntc in 0 10k rth=1k cth=1m beta=3950`. A

@@ -33,7 +33,7 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
             channel=true;
             continue;
         }
-        if (d.kind==Kind::D || (junction_diode(d) && !junction_breakdown(d))) {
+        if (d.kind==Kind::D || (junction_diode(d) && !layout_diode(d) && !junction_breakdown(d))) {
             storage |= junction_diode(d) && junction_storage(d);
             diode=true;
             continue;

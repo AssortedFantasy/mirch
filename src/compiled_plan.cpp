@@ -1159,7 +1159,7 @@ struct CompiledPlan::Impl {
 
                 // A local diode row is F = Ijunction - Iterminal.
                 // Its relative KCL scale uses the two opposing currents.
-                if (c_out && g.model == &junction_diode_model())
+                if (c_out && junction_model(g.model))
                     for (int i = 0; i < tc; ++i) {
                         const auto& d = circuit.devices[g.device_indices[base+i]];
                         double terminal = x[d.branch];
@@ -1323,7 +1323,7 @@ struct CompiledPlan::Impl {
                                diode_data(p[0], p[1], p[2], p[3], p[4], temp_k));
             }
         }
-        for (const auto& g : groups) if (g.model == &junction_diode_model())
+        for (const auto& g : groups) if (junction_model(g.model))
             for (size_t i = 0; i < g.inst_params.size(); ++i)
                 validate_junction(circuit.devices[g.device_indices[i]],g.inst_params[i],temp_k);
         if (!folded_rails.empty()) unfolded().update_temperature(temp_c);
@@ -1364,7 +1364,7 @@ struct CompiledPlan::Impl {
         if (g.model == &shockley_diode_model() &&
             !valid_diode(diode_data(params[0], params[1], params[2], params[3], params[4], params[5])))
             return false;
-        if (g.model == &junction_diode_model() &&
+        if (junction_model(g.model) &&
             !valid_junction(params,params[g.model->temp_k_param])) return false;
         if (g.model == &sat_inductor_model() && !valid_coil(params)) return false;
         if (g.model == &voltage_cap_model() && !positive_capacitance(params[1], params[2])) return false;
@@ -1374,7 +1374,7 @@ struct CompiledPlan::Impl {
         std::vector<double> hoisted;
         g.kernel.eval_setup(params, hoisted);
         g.batch.update_lane(lane, hoisted);
-        if (g.model == &junction_diode_model()) refresh_damping();
+        if (junction_model(g.model)) refresh_damping();
         rebuild_fixed_and_pattern();
         return true;
     }

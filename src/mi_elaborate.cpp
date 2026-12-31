@@ -735,6 +735,31 @@ struct Elaboration {
                 d.kind = Kind::D;
                 if (auto a = args.take("model")) {
                     bind_model(scope, d, args, instance, a->expr);
+                    vector<std::pair<string,double>> values;
+                    auto read = [&](const string& key, Dimension dim, Range range) {
+                        auto arg = args.take(key);
+                        if (!arg) return;
+                        // A SPICE wrapper can bind a locally shadowed card.
+                        // Only now do we know if AREA and PJ are scale
+                        // factors (level 1) or physical dimensions (level 3).
+                        bool ratio = dim==scalar_dim && (key=="area" || key=="pj");
+                        if (arg->expr.kind==Expr::Kind::Spice && ratio) {
+                            auto adjusted = *arg;
+                            adjusted.expr.args.at(0).expr.text = "1";
+                            values.emplace_back(key,property(scope,path+"."+key,adjusted,dim,range));
+                        } else if (arg->expr.kind==Expr::Kind::Spice && key=="temp") {
+                            values.emplace_back(key,property(scope,path+"."+key,*arg,scalar_dim,Any));
+                        } else values.emplace_back(key=="m" ? "mult" : key,
+                            property(scope,path+"."+key,*arg,dim,range));
+                    };
+                    bool density = d.model.level==3;
+                    read("area",density ? area_dim : scalar_dim,Positive);
+                    read("pj",density ? length_dim : scalar_dim,Nonnegative);
+                    for (auto k : {"w","l","wm","lm","wp","lp"}) read(k,length_dim,Positive);
+                    read("m",scalar_dim,Positive);
+                    read("dtemp",temperature_dim,Any);
+                    read("temp",temperature_dim,Kelvin);
+                    bind_diode_geometry(d,values);
                 } else {
                     DiodeCard diode;
                     if (auto a = args.take("is"))

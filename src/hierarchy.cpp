@@ -280,7 +280,11 @@ struct Scope {
                 break;
             }
             [[fallthrough]];
-        case 'n': case 't': case 'd': case 'm': rewrite_fields(in, out); break;
+        case 'n': case 't': case 'm': rewrite_fields(in, out); break;
+        case 'd':
+            if (positional_area(in)) out += " area=" + resolve_value(in.field_value());
+            if (!in.empty()) rewrite_fields(in,out);
+            break;
         case 'f': case 'h': case 'e': case 'g': case 'k':
             if (!in.empty()) out += " " + resolve_value(in.field_value());
             break;
@@ -876,6 +880,7 @@ void index_library(std::span<const Line> definitions, const FunctionScope& globa
                 int pins = name.front() == 'm' ? 4 : name.front() == 'q' ? 3 : 2;
                 for (int i = 0; i < pins; ++i) in.name();
                 in.name(); // model or fourth terminal
+                if (tag=='d' && positional_area(in)) expression(in.field_value());
                 if (tag=='q') {
                     // No model binding in an unused definition. A final
                     // numeric token can itself be a structural name.

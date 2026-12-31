@@ -900,6 +900,16 @@ struct CardBinding {
         Fields fields(in, in.eat('('));
         if (type == "d") {
             kind = Kind::D;
+            // Canonicalize aliases before binding so two spellings never
+            // silently shadow one another, including in scoped cards.
+            auto alias = [&](View name, View canonical) {
+                for (auto& [k,token] : fields.items) if (k == name) {
+                    for (auto& item : fields.items) if (item.first == canonical)
+                        fail(k + " duplicates " + string(canonical),"E_DUPLICATE");
+                    k = canonical;
+                }
+            };
+            alias("js","is"); alias("tref","tnom");
             DiodeCard diode;
             diode.is = positive(field(fields, "is", diode.is), "is");
             diode.n = positive(field(fields, "n", diode.n), "n");
@@ -932,20 +942,23 @@ struct CardBinding {
                 m.physics_model = std::move(pd);
             } else {
                 m.set_diode(diode);
-                if (field(fields, "level", 1) != 1)
-                    fail("only level 1 diode models are supported", "E_MODEL");
+                auto level = field(fields,"level",1);
+                if (level!=1 && level!=3)
+                    fail("supported diode levels are 1 and 3", "E_MODEL");
+                m.level = int(level);
+                alias("cj","cjo"); alias("cj0","cjo"); alias("pb","vj");
+                alias("mj","m"); alias("trs1","trs"); alias("isw","jsw");
+                alias("cjp","cjsw"); alias("vjsw","php"); alias("ik","ikf");
+                alias("nz","nbv"); alias("vb","bv"); alias("vrb","bv"); alias("var","bv");
+                alias("ctc","cta"); alias("tvj","tpb");
                 vector<std::pair<string,double>> extra;
                 for (auto key : {"cjo","vj","m","fc","tt","rs","bv","ibv","nbv",
-                                 "trs","trs2","ttt1","ttt2","tcv"}) {
+                                 "trs","trs2","ttt1","ttt2","tcv","area","pj",
+                                 "jsw","ns","cjsw","php","mjsw","fcs","tlev","tlevc",
+                                 "cta","ctp","tpb","tphp","ikf","ikr","ikp",
+                                 "jtun","jtunsw","ntun","xtitun","keg","xw",
+                                 "lm","wm","lp","wp","xom","xoi","xm","xp"}) {
                     auto token = fields.take(key);
-                    auto alias = [&](View name) {
-                        auto other = fields.take(name);
-                        if (other.empty()) return;
-                        if (!token.empty()) fail(string(name) + " duplicates " + key, "E_DUPLICATE");
-                        token = other;
-                    };
-                    if (View(key) == "cjo") alias("cj0");
-                    if (View(key) == "trs") alias("trs1");
                     if (!token.empty()) extra.emplace_back(key,value(token));
                 }
                 bind_junction(m,extra);
@@ -1160,7 +1173,7 @@ struct CardBinding {
                  "Use model-specific parameters instead", "E_OPTION");
         const bool jfet = type == "njf" || type == "pjf";
         if (mos1 || jfet || m.bipolar || (kind == Kind::D && (!m.physics_model ||
-            m.physics_model->model == &junction_diode_model()))) {
+            junction_model(m.physics_model->model)))) {
             NoiseCard noise;
             noise.kf = field(fields, "kf", noise.kf);
             noise.af = field(fields, "af", noise.af);
@@ -1967,6 +1980,8 @@ struct Binding : CardBinding {
         }
         case 'd': case 'm': {
             auto name = lower(in.name());
+            View area;
+            if (tag=='d' && positional_area(in)) area = in.field_value();
             Fields fields(in);
             auto dimensions = [&](double default_w, double default_l) {
                 d.w = positive(replace(key + ".w", field(fields, "w", default_w, true)), "w");
@@ -2066,6 +2081,26 @@ struct Binding : CardBinding {
             if (model.physics_model) {
                 bind_physics_card(d);
                 has_physics = true;
+            }
+            if (tag=='d' && (area.size() || !fields.items.empty() || layout_diode(d) || !overrides.empty())) {
+                vector<std::pair<string,double>> geometry;
+                auto read = [&](string name, View alternate = {}, View bare = {}) {
+                    auto token = fields.take(name);
+                    auto other = alternate.empty() ? bare : fields.take(alternate);
+                    if (!other.empty()) {
+                        if (!token.empty()) fail("duplicate diode " + name,"E_DUPLICATE");
+                        token = other;
+                    }
+                    auto id = key + "." + name;
+                    if (!token.empty() || overrides.contains(id))
+                        geometry.emplace_back(name=="m" ? "mult" : name,
+                                              replace(id,token.empty() ? 0. : value(token)));
+                };
+                read("area",{},area);
+                read("pj","perim");
+                for (auto param : {"w","l","dtemp","temp","m","lm","wm","lp","wp"}) read(param);
+                bind_diode_geometry(d,geometry);
+                if (d.physics) has_physics = true;
             }
             fields.finish();
             break;

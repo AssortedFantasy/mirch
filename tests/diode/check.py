@@ -346,6 +346,8 @@ if __name__ == "__main__":
     parser.add_argument("--report", action="store_true")
     opt = parser.parse_args()
     import dynamics
+    import layout
+    layout.check(run)
     dynamics.check(run,opt.ngspice)
     if opt.buck:
         dynamics.buck_startup(run)

@@ -1381,6 +1381,12 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
             // nonlinear law after the controls have just settled. Try
             // this correction too, even at a standalone operating point.
             bool law_moves = std::any_of(p.physics_devs.begin(),p.physics_devs.end(),[&](auto d) {
+                // The first tangent of a reverse-biased junction can be
+                // several times its actual leakage, yet still pass the
+                // absolute KCL budget. Recheck the corrected terminal
+                // current once, including every dependent source.
+                if (!p.given && junction_diode(*d))
+                    return std::abs(dx[d->branch]) > 1e-10*std::abs(x[d->branch]);
                 return d->physics->behavior && moving_output(*d,x,dx);
             });
             bool control_moves = p.c.opt.analysis == Analysis::Tran &&
