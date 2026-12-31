@@ -13,15 +13,17 @@ std::unique_ptr<DCBalance> DCBalance::node_sums(int nodes) {
 }
 
 std::unique_ptr<DCBalance> DCBalance::currents(const Circuit& c) {
-    bool independent = false, controlled = false;
+    int independent = 0;
+    bool controlled = false;
     for (const auto& d : c.devices) {
         if (d.pin[0] == d.pin[1]) continue;
-        if (d.kind == Kind::I) independent = true;
+        if (d.kind == Kind::I) ++independent;
         if (d.kind == Kind::G && d.value && d.pin[2] != d.pin[3]) controlled = true;
     }
     if (!independent && !controlled) return {};
     auto sum = node_sums(c.nodes);
     sum->refine_linear = controlled;
+    sum->multiple_drives = independent>1;
     return sum;
 }
 

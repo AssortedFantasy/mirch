@@ -790,6 +790,12 @@ class Integrator {
                 else if (d->pin[0] < 0 && d->pin[1] >= 0) prescribed.emplace_back(d->pin[1], -d->source.at(end,d->value));
                 continue;
             }
+            if (d->kind==Kind::I && balance && balance->multiple_drives &&
+                (d->source.wave==Wave::PWL || d->source.wave==Wave::Pulse)) {
+                auto drop=affine_current(*d,start)-affine_current(*d,end);
+                balance->flow(forcing,d->pin[0],d->pin[1],drop.hi,drop.lo);
+                continue;
+            }
             double before = d->source.at(start, d->value);
             double diff = d->source.at(end, d->value) - before;
             if (d->source.wave == Wave::Sin) {

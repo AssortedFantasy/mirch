@@ -169,7 +169,10 @@ void apply(const Circuit& c, const Op& op, const Device& d, const Vec& x, double
         else if (!s.split_storage && p != n && op.value != 0) flow(s.q, p, n, op.value*v);
         break;
     case Kind::I:
-        if (p != n) current(s, currents, p, n, d.source.at(time, op.value), dc);
+        if (p != n) {
+            auto i=current_value(d,op.value,time,dc);
+            current(s,currents,p,n,i.hi,dc,i.lo);
+        }
         break;
     case Kind::F:
         // Only voltages have refined differences. A controlling current

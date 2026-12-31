@@ -325,16 +325,27 @@ C1 x 0 1f
                 ".measure one v(x) at=1", ".measure two v(x) at=2"]
         if first == "0 0":
             body += [".measure hit v(x) rise=1 level=1e-6"]
-        for order in (ramps, ramps[::-1]):
-            row = solve("\n".join(order+body)+"\n", "--extract", success=first!="0 0")
-            assert row["stats"]["method"] == "rc-forest", row
+        def verify(row, tolerance):
             if first == "0 0":
                 assert row["results"]["hit"]["status"] == "no_crossing_in_window"
             for key, t in (("one", 1), ("two", 2)):
                 step = -math.expm1(-t)
                 ramp = t-step
                 shift = {"0 0": 0., "0 1e-20": 1-ramp/3, "0 0 1e-20 0": -step/3+ramp/9}
-                check(row["results"], key, "V", 1e-5*shift[first], 2e-16)
+                check(row["results"], key, "V", 1e-5*shift[first], tolerance)
+
+        for order in (ramps, ramps[::-1]):
+            row = solve("\n".join(order+body)+"\n", "--extract", success=first!="0 0")
+            assert row["stats"]["method"] == "rc-forest", row
+            verify(row, 2e-16)
+
+        # A trace or an explicit method takes the same KCL data
+        # through time integration. Force each path independently.
+        for method in ("bdf", "trap", "sdirk2"):
+            row = solve("\n".join(ramps+body)+"\n", "tran.method="+method,
+                        "tran.maxsteps=5000", success=first!="0 0")
+            assert row["stats"]["method"] == method, row
+            verify(row, 1e-8)
 
     # Branch currents only cancel after reaching the common root.
     # KCL over all the free nodes eliminates Iab, Cf and all internal

@@ -21,6 +21,7 @@ private:
 
 public:
     bool refine_linear = false;
+    bool multiple_drives = false;
     vector<int> roots;
     Vec external, magnitude;
 
@@ -61,6 +62,16 @@ public:
         cross(b,-value,-remainder);
     }
 };
+
+// Compensating the KCL sum cannot recover a low word discarded
+// while interpolating each opposing current.
+detail::DoubleDouble affine_current(const Device&,double t);
+inline detail::DoubleDouble current_value(const Device& d,double dc,double t,const DCBalance* sum) {
+    if (sum && sum->multiple_drives &&
+        (d.source.wave==Wave::PWL || d.source.wave==Wave::Pulse))
+        return affine_current(d,t);
+    return d.source.at(t,dc);
+}
 
 void stamp_currents(const Circuit&, const Vec&, double time, System&, DCBalance*);
 void stamp_dc(const Circuit&, const Vec&, const DCNodes*, System&, Vec&, DCBalance*, Vec* model_scale);

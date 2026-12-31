@@ -1074,8 +1074,10 @@ struct CompiledPlan::Impl {
             if (v.p != v.n) flow_current(sys.f, currents, balance, v.p, v.n, x[v.branch]);
             sys.f[v.branch] = (get(x, v.p) - get(x, v.n)) - v.d->source.at(source_time, v.value);
         }
-        for (const auto& isrc : isources)
-            flow_current(sys.f, currents, balance, isrc.p, isrc.n, isrc.d->source.at(source_time, isrc.value));
+        for (const auto& isrc : isources) {
+            auto i=current_value(*isrc.d,isrc.value,source_time,balance);
+            flow_current(sys.f,currents,balance,isrc.p,isrc.n,i.hi,i.lo);
+        }
         for (const auto& g : vccs) {
             double i = g.gm * (get(x, g.cp) - get(x, g.cn));
             double rem = refine ? double(g.gm * drop(g.cp,g.cn) - i) : 0;

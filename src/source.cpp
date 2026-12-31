@@ -137,10 +137,19 @@ double Source::at(double t, double dc) const {
     return args[0];
 }
 
-detail::DoubleDouble affine_overdrive(const Device& v, double t, double target, double dt) {
+static detail::DoubleDouble affine_value(const Device& v, double t, double target, double dt,
+                                         bool nearest) {
     using detail::DoubleDouble;
     const auto& args=v.source.args;
     auto value=[&](double left,double right,double a,double b) {
+        if (nearest) {
+            if (right-t < t-left) {
+                std::swap(a,b);
+                std::swap(left,right);
+            }
+            DoubleDouble u=(DoubleDouble(t)-left)/(DoubleDouble(right)-left);
+            return DoubleDouble(a)+(DoubleDouble(b)-a)*u;
+        }
         DoubleDouble s=(DoubleDouble(b)-a)/(DoubleDouble(right)-left);
         return (DoubleDouble(a)-target)+s*(DoubleDouble(t)-left+dt);
     };
@@ -153,6 +162,17 @@ detail::DoubleDouble affine_overdrive(const Device& v, double t, double target, 
         if (t>=down && t<low) return value(down,low,args[1],args[0]);
     }
     return v.source.at(t,v.value)-target;
+}
+
+detail::DoubleDouble affine_overdrive(const Device& v, double t, double target, double dt) {
+    return affine_value(v,t,target,dt,false);
+}
+
+detail::DoubleDouble affine_current(const Device& d,double t) {
+    auto value=affine_value(d,t,0,0,true);
+    if (!std::isfinite(value.hi) || !std::isfinite(value.lo))
+        return d.source.at(t,d.value);
+    return value;
 }
 
 Source::Ramp Source::right_ramp(double t) const {
