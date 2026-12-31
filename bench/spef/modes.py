@@ -42,6 +42,18 @@ def test(seed):
             c[j,i] -= link
             deck.append(f"Cm{i} n{i} n{j} {link*1e-15}")
 
+    if args.mesh:
+        # Keep both improvements independent. The second root is
+        # resistively terminated, so DC output is no longer a copy
+        # of the input. Add chords at multiple depths.
+        for i in [1, *rng.sample(range(2,n), (n-2)//4)]:
+            j = rng.randrange(i)
+            r = 10 ** rng.uniform(-3, .3)
+            deck.append(f"Rx{i} n{i} n{j} {r*1e3}")
+            g[i,i] += 1/r
+            g[j,j] += 1/r
+            g[i,j] -= 1/r
+            g[j,i] -= 1/r
     if args.plates:
         deck.append("V2 0 ext pwl(0 0 10p 0 20p .75)")
         for i in rng.sample(range(n), n//3+1):
@@ -91,6 +103,7 @@ def test(seed):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("mirch", type=Path)
+    cli.add_argument("--mesh", action="store_true", help="add resistive chords and a load")
     cli.add_argument("--plates", action="store_true", help="add prescribed capacitor plates")
     cli.add_argument("--count", type=int, default=128)
     cli.add_argument("--jobs", type=int, default=1)

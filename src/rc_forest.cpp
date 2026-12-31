@@ -37,6 +37,8 @@ struct Resistance {
 struct Region {
     vector<int> nodes; // parents before children
     vector<rc::Cap> caps;
+    bool meshed = false;
+    vector<rc::Wire> wires; // populated only for mesh regions
     vector<std::pair<size_t,int>> plates; // capacitor index and prescribed far node
     std::map<std::pair<int,int>,vector<size_t>> probes;
 };
@@ -44,7 +46,7 @@ struct Region {
 constexpr int direct_limit=48;
 
 struct Forest {
-    bool large=false;
+    bool large=false, meshed=false;
     vector<Resistance> tree;
     vector<Region> regions;
     int active = 0, free = 0;
@@ -103,8 +105,9 @@ struct Forest {
                 edges[b].push_back({a,g});
             }
         }
-        // Check even unobserved islands. A floating component, loop or
-        // competing supply goes back to the ordinary circuit solver.
+        // Reach every free node from a fixed voltage. A second
+        // route, including a competing supply, needs the mesh factor.
+        vector<bool> loops(tree.size());
         for (size_t k=0; k<order.size(); ++k) {
             int p=order[k];
             for (auto [i,g] : edges[p]) {
@@ -115,7 +118,10 @@ struct Forest {
                     t.rail=tree[p].rail;
                     order.push_back(i);
                 }
-                if (t.parent!=p) return false;
+                if (t.parent!=p) {
+                    loops[fixed(i) ? p : i]=true;
+                    continue;
+                }
                 t.g+=g; // parallel conductances
                 if (!std::isfinite(double(t.g))) return false;
             }
@@ -145,6 +151,7 @@ struct Forest {
         for (int i : order) {
             int id=region[sets.find(i)];
             if (id<0) continue;
+            if (loops[i]) regions[id].meshed=meshed=true;
             auto& nodes=regions[id].nodes;
             if (nodes.size()>=32768) return false; // bound projection workspace
             if (nodes.size()>=direct_limit) large=true;
@@ -152,12 +159,17 @@ struct Forest {
             nodes.push_back(i);
             ++active;
         }
-        for (const auto& d : c.devices) if (d.kind==Kind::C) {
+        for (const auto& d : c.devices) if (d.kind==Kind::C || (meshed && d.kind==Kind::R)) {
             int a=node(d.pin[0]), b=node(d.pin[1]);
             if (fixed(a)) std::swap(a,b);
             int id=region[sets.find(a)];
             if (id<0) continue;
             auto& r=regions[id];
+            if (d.kind==Kind::R) {
+                if (r.meshed)
+                    r.wires.push_back({tree[a].local,tree[b].local,fixed(b) ? b : -1,1/d.value});
+                continue;
+            }
             if (tree[b].drive) r.plates.emplace_back(r.caps.size(),b);
             r.caps.push_back({tree[a].local,tree[b].local,d.value});
         }
@@ -194,7 +206,12 @@ struct Modes : rc::Metric {
     }
 
     bool decompose() {
-        for (int i=0; i<n; ++i) {
+        if (group.meshed) {
+            mesh=std::make_unique<rc::Mesh>();
+            if (!mesh->build(n,group.wires,path)) return false;
+            for (const auto& w:group.wires)
+                if (w.rail>=0 && tree[w.rail].drive) sources.push_back(w.rail);
+        } else for (int i=0; i<n; ++i) {
             const auto& t=tree[group.nodes[i]];
             parent[i]=tree[t.parent].local;
             rail[i]=t.rail;
@@ -271,9 +288,12 @@ struct Modes : rc::Metric {
             ++additions[a];
             if (b>=0) ++additions[b];
         }
-        for (int p:parent) if (p>=0) ++additions[p];
-        for (int i=0; i<n; ++i)
-            additions[i]+=4+(parent[i]<0 ? 0 : additions[parent[i]]);
+        if (mesh) mesh->depth(additions);
+        else {
+            for (int p:parent) if (p>=0) ++additions[p];
+            for (int i=0; i<n; ++i)
+                additions[i]+=4+(parent[i]<0 ? 0 : additions[parent[i]]);
+        }
         Real rounding=eps*(12+*std::max_element(additions.begin(),additions.end()));
         for (int k=0; k<m; ++k) {
             Row u=proposal.lift(k);
@@ -314,8 +334,33 @@ struct Modes : rc::Metric {
         return std::isfinite(error.value) && std::isfinite(error.slope);
     }
 
-    Real dc(int i, double t) const {
-        return i<0 ? 0 : tree[rail[i]].voltage(rail[i],t);
+    // The conductance term at a driven terminal is g*V. For a
+    // resistor mesh the DC profile need not equal any single rail.
+    template<class F> void bias(F voltage_at,Row& step,Row& drive) const {
+        if (mesh) {
+            for (const auto& w:group.wires)
+                if (w.rail>=0) drive[w.a]+=w.g*voltage_at(w.rail);
+            mesh->transpose(mesh->base,drive);
+            mesh->voltage(mesh->base,drive,step);
+        } else for (int i=0; i<n; ++i) {
+            step[i]=parent[i]>=0 ? step[parent[i]] : voltage_at(rail[i]);
+            if (parent[i]<0) drive[i]=step[i]/root_r[i];
+        }
+    }
+
+    std::map<double,Row> plateaus;
+    Real dc(int a,int b,size_t probe,double t) {
+        auto at=[&](int s){return tree[s].voltage(s,t);};
+        if (!mesh) return at(rail[a])-(b<0 ? 0 : at(rail[b]));
+        auto [it,fresh]=plateaus.try_emplace(t);
+        if (fresh) {
+            Row step(n),drive(n);
+            bias(at,step,drive);
+            for (const auto& [pins,_]:group.probes)
+                it->second.push_back(step[tree[pins.first].local]-
+                    (pins.second<0 ? 0 : step[tree[pins.second].local]));
+        }
+        return it->second[probe];
     }
 
     // One spectrum per distinct input direction. Store weights only at
@@ -336,10 +381,7 @@ struct Modes : rc::Metric {
         };
         Row step(n), amplitude(n);
         Input input{Row(n),{},{}};
-        for (int i=0; i<n; ++i) {
-            step[i]=parent[i]>=0 ? step[parent[i]] : change(rail[i]);
-            if (parent[i]<0) input.drive[i]=step[i]/root_r[i];
-        }
+        bias(change,step,input.drive);
         for (auto [k,s]:group.plates) if (Real v=change(s)) {
             if (input.plates.empty()) input.plates.resize(caps.size());
             input.plates[k]=v;
@@ -439,12 +481,13 @@ struct Modes : rc::Metric {
             start=end;
         }
 
+        if (mesh && group.probes.size()*(1+segments.size())>4000000) return false;
         size_t p=0;
         for (const auto& [pins,indices] : group.probes) {
             int a=tree[pins.first].local, b=pins.second<0 ? -1 : tree[pins.second].local;
             Real gain=std::sqrt(path[a])+(b<0 ? 0 : std::sqrt(path[b]));
             Spectrum state;
-            state.constant=dc(a,0)-dc(b,0);
+            state.constant=dc(a,b,p,0);
             const double last=horizon(indices);
             if (last==0) {
                 for (size_t j:indices)
@@ -471,7 +514,7 @@ struct Modes : rc::Metric {
                 state.advance(id<0 ? nullptr : &changes[id],scale*width,width);
                 // Recover the exact static baseline on a plateau. Only
                 // the decaying terms depend on the route taken to it.
-                if (id<0) state.constant=dc(a,start)-dc(b,start);
+                if (id<0) state.constant=dc(a,b,p,start);
                 if (id>=0) {
                     const auto& err=blocks[id].error;
                     Real factor=gain*std::abs(scale);
@@ -507,9 +550,11 @@ bool forest(const Circuit& c, Results& results, Stats& stats, bool requested) {
     for (auto& group : top.regions)
         if (!Modes(group,top.tree).run(c,timeline,order)) return false;
     if (!timeline.finish(results)) return false;
-    stats.method=order ? "rc-krylov" : "rc-forest";
+    stats.method=top.meshed ? (order ? "rc-mesh-krylov" : "rc-mesh") :
+                              (order ? "rc-krylov" : "rc-forest");
     stats.active_states=top.active;
-    stats.dispatch="Passive RC trees behind ideal drives. Retained "+
+    stats.dispatch=string(top.meshed ? "Passive RC meshes" : "Passive RC trees")+
+                   " behind ideal drives. Retained "+
                    std::to_string(top.active)+" of "+std::to_string(top.free)+" free nodes.";
     if (order) stats.dispatch+=" Checked up to "+std::to_string(order)+" projected modes per input.";
     return true;

@@ -1,8 +1,8 @@
 #pragma once
 #include "extraction/jacobi.hpp"
-#include "extraction/spectrum.hpp"
+#include "extraction/rc_mesh.hpp"
 
-// Matrix-free rational Krylov projection for passive RC trees. The
+// Matrix-free rational Krylov projection for passive RC networks. The
 // subspace is only a proposal. Check it in the original equations before
 // using any of its poles or reporting a measurement.
 namespace mirch::extraction::rc {
@@ -13,11 +13,13 @@ struct Metric {
     int n;
     vector<int> parent;
     Row root_r;
+    std::unique_ptr<Mesh> mesh;
 
-    Metric(const vector<Cap>& caps,int n) : caps(caps),n(n),parent(n),root_r(n) {}
+    Metric(const vector<Cap>& caps,int n) : caps(caps),n(n),parent(n,-1),root_r(n) {}
 
     // B y, then B^T C x. Parents always precede children.
     template<class T> void voltage(const vector<T>& y,vector<T>& x) const {
+        if (mesh) return mesh->voltage(mesh->base,y,x);
         for (int i=0; i<n; ++i)
             x[i]=T(root_r[i])*y[i]+(parent[i]<0 ? T(0) : x[parent[i]]);
     }
@@ -34,6 +36,7 @@ struct Metric {
             z[a]+=charge;
             if (b>=0) z[b]+=absolute ? charge : -charge;
         }
+        if (mesh) return mesh->transpose(mesh->base,z);
         for (int i=n-1; i>=0; --i) {
             if (parent[i]>=0) z[parent[i]]+=z[i];
             z[i]*=T(root_r[i]);
@@ -53,7 +56,10 @@ class Shift {
     const Metric& tree;
     int n;
     Vec d, inverse, load, x;
+    std::map<double,Mesh::Factor<double>> shifts;
+    Mesh::Factor<double>* active=nullptr;
     void precondition(const Vec& v,Vec& y) {
+        if (active) return tree.mesh->precondition(*active,v,y,x);
         std::fill(load.begin(),load.end(),0.);
         for (int i=n-1; i>=0; --i) {
             int p=tree.parent[i];
@@ -75,7 +81,12 @@ public:
             d[a]+=c/s;
             if (b>=0) d[b]+=c/s;
         }
-        for (int i=n-1; i>=0; --i) {
+        if (tree.mesh) {
+            auto [it,added]=shifts.try_emplace(s);
+            active=&it->second;
+            if (added && !tree.mesh->factor(*active,&d)) active->root.clear();
+            if (active->root.empty()) return Vec(n);
+        } else for (int i=n-1; i>=0; --i) {
             double r=tree.root_r[i];
             inverse[i]=1/(1+r*r*d[i]);
             if (int p=tree.parent[i]; p>=0) d[p]+=d[i]*inverse[i];

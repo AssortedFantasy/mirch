@@ -89,8 +89,15 @@ def forest(binary, check):
     check(obs["results"], "first", "s", ref["results"]["first"]["value"], 1e-16)
     broken = solve(deck.replace("Rx a", "Rx open"), success=False)
     assert broken["error"]["code"] == "E_SINGULAR"
-    loop = solve(deck.replace("Rx a x 2.3k", "Rx a x 2.3k\nRextra x b 1k"))
-    assert loop["stats"]["method"] != "rc-forest"
+    loop_body = deck.replace("Rx a x 2.3k", "Rx a x 2.3k\nRextra x b 1k")
+    loop = solve(loop_body)
+    # X has two known supplies but shares no free node with a probe.
+    assert loop["stats"]["method"] == "rc-forest" and loop["results"] == values
+    observed = loop_body.replace(".end", ".measure divider v(x) at=35p\n.end")
+    mesh = solve(observed, "--extract")
+    assert mesh["stats"]["method"] == "rc-mesh", mesh
+    ref = solve(observed, "tran.method=bdf", "tran.rtol=1e-8", "tran.atol=1e-11")
+    check(mesh["results"], "divider", "V", ref["results"]["divider"]["value"], 2e-7)
     # A supply-current measurement spans all branches on the shared rail.
     load = solve(deck.replace(".end", ".measure rail i(Va) at=15p\n.end"))
     assert load["stats"]["method"] != "rc-forest"
@@ -232,6 +239,30 @@ Cx x 0 1f
                 assert current["stats"]["method"] not in ("rc-forest", "rc-krylov")
                 # The 2 pF fixed capacitor alone draws 200 mA.
                 assert abs(current["results"]["src"]["value"]) >= .2-1e-9
+
+    # Bridge driven through two series 500 ohm resistors per arm.
+    # By symmetry no current traverses the bridge resistor, even with
+    # a very small resistance connecting the arm midpoints. Each
+    # arm is 1 kOhm, feeding 200 fF through their parallel combination.
+    for via in ("1u", "100", "1g"):
+        bridge = f"""Va a 0 pwl(0 0 10p 1)
+Ra a x 500
+Rb a z 500
+Rvia z x {via}
+Rc x y 500
+Rd y z 500
+Cy y 0 200f
+.tran to=200p
+.measure edge v(y) rise=1 level=.5
+.measure arm v(x,z) at=20p
+.measure branch v(x) at=70p
+"""
+        row = solve(bridge, "--extract")
+        assert row["stats"]["method"]=="rc-mesh"
+        deficit = -10*math.expm1(-.1)
+        check(row["results"], "arm", "V", 0., 1e-10)
+        check(row["results"], "branch", "V", 1-.5*deficit*math.exp(-.6), 1e-10)
+        check(row["results"], "edge", "s", (10+100*math.log(2*deficit))*1e-12, 1e-20)
 
     # A 191-pin bus with independently timed launches at opposite ends.
     # Grounded conductances are identical (some split between two vias).
