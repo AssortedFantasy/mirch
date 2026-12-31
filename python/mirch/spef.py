@@ -1,0 +1,273 @@
+"""Read distributed SPEF and extract electrically connected RC subcircuits."""
+from collections import defaultdict
+from dataclasses import asdict, dataclass
+import gzip
+import math
+from pathlib import Path
+import re
+
+from ._spef_reader import Reader, SpefError
+
+
+def read_spef(source, *, corner=None):
+    """Read a path (.gz supported) or text stream. Triplets need min, typ or max."""
+    reader = Reader(corner)
+    if hasattr(source, "read"):
+        reader.read(source)
+    else:
+        path = Path(source)
+        opener = gzip.open if path.suffix.lower() == ".gz" else open
+        with opener(path, "rt", encoding="utf-8-sig") as stream:
+            reader.read(stream)
+    return Spef(reader)
+
+
+class Spef:
+    def __init__(self, reader):
+        self.nets = reader.nets
+        self.corner = reader.corner
+        self.ports = reader.ports
+        self.headers = reader.headers
+        self.units = reader.units
+        self.owner = {}
+        self.links = defaultdict(list)
+        self.mirrors = 0
+        self._index()
+
+    def _index(self):
+        # A coupling record may precede the entire other net. Establish
+        # ownership from unambiguous declarations before resolving either end.
+        pins = set()
+
+        def claim(node, line):
+            owner = self.owner.setdefault(node, net.name)
+            if owner != net.name:
+                raise SpefError(f"line {line}: {node!r} belongs to both {owner!r} and {net.name!r}")
+
+        pairs = {}
+        for net in self.nets.values():
+            for pin in net.pins:
+                claim(pin.name, pin.line)
+                if pin.name in pins:
+                    raise SpefError(f"line {pin.line}: repeated pin {pin.name!r}")
+                pins.add(pin.name)
+            for e in net.resistors:
+                claim(e.a, e.line)
+                claim(e.b, e.line)
+            for e in net.capacitors:
+                if e.b is None:
+                    claim(e.a, e.line)
+                else:
+                    key = (e.a, e.b) if e.a <= e.b else (e.b, e.a)
+                    pairs.setdefault(key, {}).setdefault(net.name, []).append(e)
+
+        for (a, b), copies in pairs.items():
+            owners = {self.owner.get(a), self.owner.get(b)}
+            first = next(iter(copies.values()))
+            if not copies.keys() <= owners:
+                raise SpefError(f"line {first[0].line}: coupling {a!r} to {b!r} needs an "
+                                "endpoint on its declaring net (check *CONN and *RES)")
+            if len(copies) == 2:
+                second = list(copies.values())[1]
+                if sorted(e.value for e in first) != sorted(e.value for e in second):
+                    raise SpefError(f"lines {first[0].line}, {second[0].line}: conflicting "
+                                    f"coupling copies between {a!r} and {b!r}")
+                self.mirrors += len(second)
+            for owner in owners:
+                if owner is not None:
+                    self.links[owner].extend(first)
+
+    def neighbors(self, name):
+        """Sum capacitance to each neighboring distributed net in farads."""
+        if name not in self.nets:
+            raise SpefError(f"unknown net {name!r}")
+        totals = defaultdict(float)
+        for e in self.links.get(name, ()):
+            for end in (e.a, e.b):
+                other = self.owner.get(end)
+                if other is not None and other != name and e.value:
+                    totals[other] += e.value
+        return dict(sorted(totals.items(), key=lambda pair: (-pair[1], pair[0])))
+
+    def extract(self, *names, hops=0, boundary="error"):
+        """Select whole nets, optionally growing through nonzero coupling edges."""
+        if boundary not in ("error", "ground"):
+            raise SpefError("boundary must be error or ground")
+        if not isinstance(hops, int) or hops < 0:
+            raise SpefError("hops must be a nonnegative integer")
+        selected = set(names or self.nets)
+        for name in names:
+            if name not in self.nets:
+                raise SpefError(f"unknown net {name!r} (names are case sensitive, use --list)")
+        frontier = selected
+        for _ in range(hops):
+            frontier = {n for seed in frontier for n in self.neighbors(seed)} - selected
+            if not frontier:
+                break
+            selected.update(frontier)
+        return Network(self, selected, boundary)
+
+
+class _Groups:
+    def __init__(self):
+        self.parent = {}
+
+    def root(self, node):
+        p = self.parent
+        p.setdefault(node, node)
+        while p[node] != node:
+            p[node] = p[p[node]]
+            node = p[node]
+        return node
+
+    def join(self, a, b):
+        a, b = self.root(a), self.root(b)
+        if a == b:
+            return False
+        self.parent[a] = b
+        return True
+
+
+@dataclass(frozen=True, slots=True)
+class Component:
+    """A native device with original endpoint names and the originating record."""
+    name: str
+    a: str
+    b: str | None
+    value: float
+    line: int
+    index: int
+
+
+class Network:
+    def __init__(self, spef, selected, boundary):
+        self.nets = tuple(n for n in spef.nets if n in selected)
+        self.pins = tuple(p for n in self.nets for p in spef.nets[n].pins)
+        self.nodes = {p.name: f"p{i}" for i, p in enumerate(self.pins, 1)}
+        self.components = []
+        self.grounded = []
+        self.omitted = defaultdict(int)
+        self.boundary = boundary
+        seen = set()
+
+        def add(kind, e, a, b):
+            if a == b:
+                self.omitted["self_loops"] += 1
+                return
+            if kind == "C" and not e.value:
+                self.omitted["zero_caps"] += 1
+                return
+            for end in (a, b):
+                if end is not None and end not in self.nodes:
+                    self.nodes[end] = f"n{len(self.nodes)-len(self.pins)+1}"
+            # Line numbers also give stable edit handles when selecting a subset.
+            self.components.append(Component(f"{kind}{e.line}", a, b, e.value, e.line, e.index))
+
+        for name in self.nets:
+            net = spef.nets[name]
+            if not net.pins:
+                raise SpefError(f"line {net.line}: {name!r} needs *CONN pins for extraction")
+            if net.declared_f and not net.capacitors and not spef.links.get(name):
+                raise SpefError(f"line {net.line}: {name!r} declares capacitance without "
+                                "distributed capacitor records")
+            # Keep a spanning forest of ideal shorts. A loop of redundant
+            # voltage constraints would manufacture singular branch currents.
+            shorts = _Groups()
+            paths = _Groups()
+            for e in net.resistors:
+                paths.join(e.a, e.b)
+                if e.value == 0 and e.a != e.b and not shorts.join(e.a, e.b):
+                    self.omitted["redundant_shorts"] += 1
+                    continue
+                add("R" if e.value else "V", e, e.a, e.b)
+            for e in net.capacitors:
+                if e.b is None:
+                    if e.value:
+                        paths.root(e.a)
+                    add("C", e, e.a, None)
+            for e in spef.links.get(name, ()):
+                if e.line in seen:
+                    continue
+                seen.add(e.line)
+                a, b = e.a, e.b
+                if spef.owner.get(a) not in selected:
+                    a, b = b, a
+                if e.value and spef.owner.get(b) not in selected:
+                    if boundary == "error":
+                        other = spef.owner.get(b)
+                        hint = f"include net {other!r}" if other else "supply the missing network"
+                        raise SpefError(f"line {e.line}: coupling from {a!r} to {b!r} "
+                                        f"leaves the selection, {hint} or use --boundary ground")
+                    self.grounded.append(dict(line=e.line, node=a, outside=b, farads=e.value))
+                    b = None
+                add("C", e, a, b)
+            root = paths.root(net.pins[0].name)
+            for pin in net.pins:
+                paths.root(pin.name)
+            for node in paths.parent:
+                if paths.root(node) != root:
+                    raise SpefError(f"line {net.line}: {name!r} has no resistive path from "
+                                    f"{net.pins[0].name!r} to {node!r}")
+        if not self.components:
+            raise SpefError("selection contains no nontrivial RC elements")
+
+    def summary(self):
+        return dict(nets=len(self.nets), pins=len(self.pins), nodes=len(self.nodes),
+                    resistors=sum(c.name.startswith("R") for c in self.components),
+                    shorts=sum(c.name.startswith("V") for c in self.components),
+                    ground_f=math.fsum(c.value for c in self.components if c.b is None),
+                    coupling_f=math.fsum(c.value for c in self.components
+                                         if c.b is not None and c.name.startswith("C")),
+                    boundary=self.boundary, grounded_count=len(self.grounded),
+                    grounded_f=math.fsum(c["farads"] for c in self.grounded),
+                    omitted=dict(self.omitted))
+
+    def manifest(self):
+        """Return JSON-compatible pin, internal node, device and boundary mappings."""
+        return dict(summary=self.summary(), nets=self.nets, pins=[asdict(p) for p in self.pins],
+                    nodes=self.nodes, grounded=self.grounded,
+                    components=[asdict(c) for c in self.components])
+
+    def subckt(self, name="wires"):
+        """Return an include-ready native definition. Ports follow self.pins."""
+        _identifier(name)
+        lines = [f"* SPEF {len(self.nets)} nets, {len(self.pins)} pins, "
+                 f"{len(self.grounded)} grounded boundary capacitors"]
+        if self.grounded:
+            lines.append(f"* Boundary approximation adds {self.summary()['grounded_f']:.12g} F to ground")
+        for pin in self.pins:
+            label = f"* {self.nodes[pin.name]} {pin.kind} {pin.direction} {ascii(pin.name)}"
+            if pin.load_f is not None:
+                label += f" (pin load {pin.load_f!r} F excluded)"
+            lines.append(label)
+        lines.append(f".subckt {name} " + " ".join(self.nodes[p.name] for p in self.pins))
+        for c in self.components:
+            b = self.nodes[c.b] if c.b is not None else "0"
+            lines.append(f"{c.name} {self.nodes[c.a]} {b} {c.value!r}")
+        lines.append(f".ends {name}")
+        return "\n".join(lines) + "\n"
+
+    def instance(self, bindings, *, name="wires", instance="Xwire"):
+        """Connect pins by exact SPEF spelling. Require all bindings, including open ends."""
+        _identifier(name)
+        _identifier(instance)
+        if instance[0].lower() != "x" or len(instance) < 2:
+            raise SpefError("instance name must start with X and have a suffix")
+        expected = {p.name for p in self.pins}
+        missing = expected.difference(bindings)
+        extra = set(bindings).difference(expected)
+        if missing or extra:
+            raise SpefError(f"pin bindings differ: missing {sorted(missing)}, extra {sorted(extra)}")
+        actual = [bindings[p.name] for p in self.pins]
+        spelling = {}
+        for node in actual:
+            if not isinstance(node, str) or not re.fullmatch("[a-zA-Z0-9_]+", node):
+                raise SpefError(f"invalid external node {node!r}")
+            if spelling.setdefault(node.lower(), node) != node:
+                raise SpefError(f"ambiguous case-only node difference at {node!r}")
+        return " ".join([instance, *actual, name]) + "\n"
+
+
+def _identifier(name):
+    if not isinstance(name, str) or not re.fullmatch("[a-zA-Z][a-zA-Z0-9_]*", name):
+        raise SpefError(f"invalid native identifier {name!r}")

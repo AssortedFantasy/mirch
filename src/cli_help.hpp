@@ -24,6 +24,7 @@ Ask another question
   plot              explore saved traces and sweeps in an offline HTML file
   ports             scattering matrices, Touchstone input and export
   channel           fit a passive Touchstone subcircuit for transient use
+  spef              inspect extracted wiring or emit a coupled RC subcircuit
   stb               loop gain and stability margins
   pss               periodic steady state
   noise             spectra and differences between timed samples

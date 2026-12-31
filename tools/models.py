@@ -349,7 +349,7 @@ def host_tools(stage):
     (stage / "tools").mkdir()
     for name in ("__init__.py", "cli_errors.py", "decision.py", "decision_cli.py", "pdk.py", "pdk_module.py",
                  "pdk_cells.py", "pdk_local.py", "models.py", "import.py", "step.py",
-                 "plot.py", "plot.html", "trace_input.py", "fit_channel.py"):
+                 "plot.py", "plot.html", "trace_input.py", "fit_channel.py", "spef.py"):
         shutil.copy2(ROOT / "tools" / name, stage / "tools" / name)
     (stage / "tools/import_spice").mkdir()
     for module in (ROOT / "tools/import_spice").glob("*.py"):

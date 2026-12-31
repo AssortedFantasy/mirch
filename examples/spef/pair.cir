@@ -1,0 +1,9 @@
+* Complementary drive of two identical RC lines
+.include "pair.inc"
+Va a 0 pulse(0 1 10p 1p 1p 2n 5n)
+Vb b 0 pulse(1 0 10p 1p 1p 2n 5n)
+Xbus a y b z pair
+.tran to=1n rtol=1e-7
+.measure edge v(y) rise=1 level=.5
+.measure other v(z) at=150p
+.end

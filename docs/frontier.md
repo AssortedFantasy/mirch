@@ -497,6 +497,9 @@ verify the new winner.
 
 ### Q43 Which physical change would reverse a post-layout failure?
 
+Compare [coupled SPEF wires](../bench/spef/README.md) with the same nets
+cut at the victim boundary. Does the decision survive a neighbor switching?
+
 Start with [schematic and extracted cells](../examples/asap7/README.md).
 A local derivative picks out the most sensitive parasitic. Can you
 actually change that capacitance without changing coupling, resistance

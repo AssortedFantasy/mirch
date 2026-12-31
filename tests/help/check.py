@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as tmp:
         edit = "feed.value=2kOhm" if topic == "mi" else "R1.r=2k"
         assert "1.386" in invoke(*args, edit, stdin=body, cwd=tmp)
     for topic in ("run", "check", "outline", "inspect", "bias", "sensitivity", "ports", "noise",
-                  "disturb", "skew", "fault", "tolerance", "compare", "pdk", "import", "channel"):
+                  "disturb", "skew", "fault", "tolerance", "compare", "pdk", "import", "channel", "spef"):
         result = invoke("--help", topic, cwd=tmp)
         assert topic in result and result == invoke(topic, "--help", cwd=tmp), (topic, result)
         assert result == invoke("--json", topic, "--help", cwd=tmp)

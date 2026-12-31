@@ -74,7 +74,13 @@ def check(work):
         half = 120e-9 + 1e-6 * math.log(-2 * math.expm1(-0.02) / 0.02)
         assert math.isclose(answer["results"]["half"]["value"], half, rel_tol=1e-5), answer
 
+    # Exercise the installed SPEF helper and its private Python imports.
+    pair = ROOT / "examples/spef"
     for binary in (cli, kit / "bin/mirch"):
+        wires = run(binary, "spef", pair / "pair.spef", "--emit", "pair")
+        deck = (pair / "pair.cir").read_text().replace('.include "pair.inc"', wires)
+        edge = json.loads(run(binary, "run", "-", "--json", stdin=deck))["results"]["edge"]
+        assert math.isclose(edge["value"], 149.12964e-12, abs_tol=2e-15), edge
         run(sys.executable, "-I", ROOT / "bench/qualification/check.py", binary)
 
     # The BSIM4 private drain can cross Vds=0 on releasing the initial

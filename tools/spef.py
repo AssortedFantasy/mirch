@@ -1,0 +1,100 @@
+"""Inspect distributed SPEF or emit a native RC subcircuit for Mirch."""
+
+from dataclasses import asdict
+import json
+import math
+from pathlib import Path
+import sys
+import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
+from tools.cli_errors import Once, Parser, invalid
+from mirch.spef import SpefError, read_spef
+
+
+def describe(data, name):
+    net = data.nets.get(name)
+    if net is None:
+        raise SpefError(f"unknown net {name!r} (names are case sensitive, use --list)")
+    ground = math.fsum(e.value for e in net.capacitors if e.b is None)
+    coupled = math.fsum(e.value for e in data.links.get(name, ()) if e.a != e.b)
+    return dict(name=name, pins=[asdict(p) for p in net.pins], declared_f=net.declared_f,
+                ground_f=ground, coupling_f=coupled, neighbors_f=data.neighbors(name),
+                resistors=len(net.resistors))
+
+
+def main():
+    cli = Parser(prog="mirch spef", description=__doc__, allow_abbrev=False,
+                 epilog="Inspect a net first. Include its aggressors with more --net options "
+                 "or --hops 1. Use --emit wires to write a .subckt to stdout.")
+    cli.add_argument("path", help="text SPEF, .spef.gz or - for stdin")
+    cli.add_argument("--corner", choices=("min", "typ", "max"), action=Once,
+                     help="select one value from each triplet")
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--list", action="store_true", help="list net names in file order")
+    mode.add_argument("--emit", metavar="NAME", action=Once,
+                      help="write an include-ready definition with pin comments")
+    cli.add_argument("--net", action="append", metavar="NET",
+                     help="select exact expanded SPEF name (repeatable)")
+    cli.add_argument("--hops", type=int, action=Once, help="grow extraction by coupling hops")
+    cli.add_argument("--boundary", choices=("error", "ground"), action=Once,
+                     help="handle cut capacitors (default error)")
+    cli.add_argument("--json", action="store_true", help="include mappings and text when emitting")
+    args = cli.parse_args()
+    if args.list and args.net:
+        cli.error("use --list or --net")
+    if args.emit is None and (args.boundary is not None or args.hops is not None):
+        cli.error("--boundary and --hops require --emit NAME")
+    try:
+        data = read_spef(sys.stdin if args.path == "-" else args.path, corner=args.corner)
+        result = dict(status="ok", design=data.headers.get("*DESIGN"), corner=data.corner,
+                      design_flow=data.headers.get("*DESIGN_FLOW"), units=data.units,
+                      net_count=len(data.nets), mirrored_copies=data.mirrors)
+        if args.emit is not None:
+            network = data.extract(*(args.net or ()), hops=args.hops or 0,
+                                   boundary=args.boundary or "error")
+            deck = network.subckt(args.emit)
+            if args.json:
+                result.update(network.manifest(), subckt=deck)
+            else:
+                print(deck, end="")
+                return 0
+        elif args.list:
+            result["nets"] = list(data.nets)
+            if not args.json:
+                for name in data.nets:
+                    print(name)
+                return 0
+        elif args.net:
+            result["nets"] = [describe(data, name) for name in args.net]
+            if not args.json:
+                for net in result["nets"]:
+                    print(f"{net['name']}  {net['resistors']} resistors, "
+                          f"{net['ground_f']*1e15:.7g} fF ground, "
+                          f"{net['coupling_f']*1e15:.7g} fF coupling")
+                    for pin in net["pins"]:
+                        print(f"  {pin['kind']} {pin['direction']}  {pin['name']}")
+                    for other, c in net["neighbors_f"].items():
+                        print(f"  {c*1e15:.7g} fF to {other}")
+                return 0
+        else:
+            if not args.json:
+                print(f"{result['design'] or 'SPEF'}  {len(data.nets)} distributed nets, "
+                      f"{data.mirrors} mirrored coupling records")
+                print("Use --list for names, --net NET for pins and neighbors, "
+                      "--emit NAME for a subcircuit.")
+                return 0
+        print(json.dumps(result, allow_nan=False))
+        return 0
+    except (OSError, ValueError, EOFError, OverflowError, zlib.error) as exc:
+        message = f"{args.path}: {exc}"
+        if args.json:
+            invalid("E_SPEF", message)
+        else:
+            print(f"E_SPEF: {message}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

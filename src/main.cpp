@@ -140,6 +140,7 @@ int host_command(int argc, char** argv) {
     else if (command == "pdk") tool /= "pdk.py";
     else if (command == "step") tool /= "step.py";
     else if (command == "plot") tool /= "plot.py";
+    else if (command == "spef") tool /= "spef.py";
     else if (command == "channel") tool /= "fit_channel.py";
     else return 2;
     if (ec || !std::filesystem::is_regular_file(tool,ec))
@@ -719,7 +720,7 @@ int dispatch(int argc, char** argv) {
             if (name != "ports" && name != "bias" && name != "compare" && name != "pdk" &&
                 name != "noise" && name != "disturb" && name != "skew" && name != "fault" &&
                 name != "tolerance" && name != "import" && name != "plot" && name != "step" &&
-                name != "channel" && name != "stb" && name != "pss") {
+                name != "channel" && name != "spef" && name != "stb" && name != "pss") {
                 throw Error("E_OPTION","Unknown help topic " + string(name) + ". See mirch --help.");
             }
             std::swap(argv[1],argv[2]);
@@ -751,7 +752,7 @@ int dispatch(int argc, char** argv) {
         if (cmd == "ports") return ports_cli(argc-1,argv+1,flags.module);
         if (cmd == "bias") return bias_cli(argc-1,argv+1,flags.module);
         if (cmd == "compare" || cmd == "pdk" || cmd == "import" || cmd == "plot" ||
-            cmd == "channel" || cmd == "step") return host_command(argc,argv);
+            cmd == "channel" || cmd == "spef" || cmd == "step") return host_command(argc,argv);
         if (cmd == "--quantity") {
             if (argc < 3) throw Error("E_OPTION","Expected one or more physical quantities.");
             for (int k=2; k<argc; ++k) {

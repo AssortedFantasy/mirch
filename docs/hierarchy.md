@@ -1,5 +1,7 @@
 # Hierarchical circuits
 
+Use [mirch spef](spef.md) to generate a subcircuit from extracted RC wiring.
+
 A single deck can instantiate the same circuit many times, measure a
 private node and change one component from the command line. For example,
 save this divider as `out/div.cir` after [building Mirch](../README.md).

@@ -122,7 +122,8 @@ and load [`libmirch.so`](lib/README.md) for zero-copy NumPy waveforms.
 
 For more demanding models, try a [PI loop and a voltage-controlled oscillator](examples/behavior/README.md),
 [oscillator noise at a measured threshold](bench/pss/phase.md),
-[a noisy latch](bench/noise/transient.md) or
+[a noisy latch](bench/noise/transient.md),
+[routed SPEF wires](docs/spef.md) (source build) or
 [a measured channel driven in transient](docs/ports.md#drive-a-channel-in-transient).
 
 ## Status and limits
