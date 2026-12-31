@@ -796,6 +796,19 @@ R1 p 0 1k
     forced = run("-", "--period", "10n", "--probe", "p", "--warmup", "20n", deck=junction)
     near(forced["mean_v"], -.1, 1e-7)
     near(forced["ripple_pp_v"], .1, 1e-6)
+    # Junction charge vanishes when the input crosses the reservoir
+    # voltage. Compare the periodic solution of its scalar ODE and
+    # require the exact period-averaged KCL at the output.
+    rectifier = """Vin in 0 sin(0 5 1Meg)
+D1 in out rect
+Rload out 0 1k
+Cload out 0 10n
+.model rect d is=1p cjo=2p
+.tran to=20u maxstep=1n rtol=3e-8 atol=1e-11
+"""
+    orbit = run("-", "--period", "1u", "--probe", "out", "--warmup", "0", deck=rectifier)
+    near(orbit["mean_v"], 4.208143214, 2e-7)
+    near(orbit["states"]["i(Vin)"]["mean"], -orbit["mean_v"]/1000, 1e-9)
     # Independent balance: integral L di = 0 and integral C dv = 0.
     # Ripple comes from the two analytic LC arcs in lab/periodic.
     pwm = ("examples/pss/pwm.cir", "--period", "2u", "--probe", "out")

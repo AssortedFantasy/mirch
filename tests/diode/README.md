@@ -286,6 +286,24 @@ The linear divider checks phase and amplitude. It cannot establish
 accuracy under reverse recovery. The [switch test](../switch/README.md#floating-plates-and-junction-contacts)
 compares observed and internal diode currents during commutation.
 
+### Zero junction charge during shooting
+
+At zero series resistance the source can carry the full displacement
+current. Near zero bias, relative tolerance on charge vanishes while
+the absolute voltage tolerance still permits a change in charge of
+`Cj(Vj) atol`. SDIRK2 propagates this allowance to unsampled diode and
+driver currents in either orientation. The conduction and voltage tests
+still apply. The raw stages remain available to the shooting Jacobian.
+
+Run `python3 tests/pss/check.py out/mirch`. On `d643c49` the 1 MHz
+rectifier in Zepto Z3-20 exhausted the clock at 330.62 ns. With
+`rtol=1e-8` the mean is 4.208143214 V. Independently, let x be the
+input, y the output and J the Shockley current at x−y. Integrate
+`(10 nF + Cj) y' = J + Cj x' − y/(1 kΩ)` with RK4 from 4 V.
+Using the third period, 200 ps and 50 ps grids agree within 5 pV
+on the same mean. The regression uses `rtol=3e-8` and also checks
+the mean source current against the resistive load.
+
 ### Stacked voltage supplies
 
 A loaded midpoint between ideal voltage sources breaks the series

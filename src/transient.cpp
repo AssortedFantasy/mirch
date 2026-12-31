@@ -243,7 +243,7 @@ class Integrator {
     struct JunctionContact { int node = -1; double resistance = 0; };
     vector<JunctionContact> junction_contacts;
     vector<std::pair<int,double>> source_points;
-    Vec junction_capacitance, differential_budget;
+    Vec junction_capacitance, junction_floor, differential_budget;
     bool bipolar_ports = false;
     struct SenseVoltage { int node, pin, branch; double gain; bool crossed = false; };
     vector<SenseVoltage> senses;
@@ -461,7 +461,7 @@ class Integrator {
             if (double r = junction_resistance(d,c.opt.temp_c+273.15); r > 0) {
                 if (junction_contacts.empty()) junction_contacts.resize(c.size());
                 junction_contacts[d.branch] = {d.physics_start,r};
-            }
+            } else junction_floor.resize(c.nodes);
             // Add the same signed KCL to a single grounded driver to
             // eliminate i there too, regardless of junction polarity.
             for (int side : {0,1}) {
@@ -498,10 +498,10 @@ class Integrator {
         }
     }
 
-    template<class... Fields>
+    template<bool absolute = false, class... Fields>
     void sum_contacts(Fields&... fields) const {
         for (auto [pin,inner] : contact_charges) ((fields[pin] += fields[inner]),...);
-        for (auto [pin,inner] : negative_contacts) ((fields[pin] -= fields[inner]),...);
+        for (auto [pin,inner] : negative_contacts) ((fields[pin] += absolute ? fields[inner] : -fields[inner]),...);
         for (auto [parent,child] : supply_ties) ((fields[parent] += fields[child]),...);
     }
 
@@ -1888,10 +1888,31 @@ public:
                     });
                     sum_contacts(differential_budget);
                 }
+                if (!junction_contacts.empty() || !junction_floor.empty()) {
+                    // A private junction row has exactly one charge derivative.
+                    junction_capacitance.assign(c.nodes,0);
+                    for_each_dq(sys,[&](int row, int col, double value) {
+                        if (row == col && row < c.nodes) junction_capacitance[row] += value;
+                    });
+                }
+                if (!junction_floor.empty()) {
+                    // At Vj = 0, relative charge alone gives no budget for
+                    // displacement. Propagate the absolute voltage tolerance
+                    // through dQ/dVj to unsampled zero-Rs branches and their
+                    // drivers. Errors add in either junction orientation.
+                    std::fill(junction_floor.begin(),junction_floor.end(),0);
+                    for (auto d : zero_rs) if (d->branch >= 0 && current_test[d->branch] == Both) {
+                        int j = d->physics_start;
+                        junction_floor[j] = c.opt.atol * junction_capacitance[j];
+                    }
+                    sum_contacts<true>(junction_floor);
+                }
                 for (const auto& d : charge_ports) if (d.contact != ContactTest::Sample) {
                     for (int k : d.pin) {
                         double q = std::max(std::abs(get(rhs,k)), std::abs(get(scale,k)));
                         double budget = c.opt.rtol*q;
+                        if (!junction_floor.empty() && current_test[d.branch] == Both)
+                            budget = std::max(budget,get(junction_floor,k));
                         if (!current_test.empty() && current_test[d.branch] == DifferentialPort)
                             budget = std::max(budget,get(differential_budget,k));
                         charge_floor[d.branch] += 0.25 * budget / (end - t);
@@ -1927,13 +1948,6 @@ public:
             }
         } else if (!iterate_stages()) {
             linear_step(x, t, end, alpha);
-        }
-        if (!junction_contacts.empty()) {
-            // A private junction row has exactly one charge derivative.
-            junction_capacitance.assign(c.nodes,0);
-            for_each_dq(sys,[&](int row, int col, double value) {
-                if (row == col && row < c.nodes) junction_capacitance[row] += value;
-            });
         }
         exempted.clear();
         unresolved_ramps.clear();
