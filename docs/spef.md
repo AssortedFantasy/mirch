@@ -55,6 +55,12 @@ wire to a supply. The manifest and probes use `n1` and `v(Xbus.n1)`.
   neighbor, or use `--boundary ground` to hold the omitted endpoint at
   zero volts. This approximation can miss a glitch. The include reports
   how much was grounded. JSON identifies every affected record.
+- With `--boundary ports`, retain the capacitors and expose one extra pin
+  per distinct outside node, after the selected terminals. Connect those
+  pins to known waveforms or to the rest of the network. The JSON
+  `outside` map gives each far endpoint's owning net, or `null` for a
+  missing network. When connecting two cuts, include a shared capacitor
+  on **one side only**. Two copies would double its current.
 - Add `--json` to `--emit NAME` for the definition, source lines, original
   element indices, SI values and node mapping. A resistor recorded on line
   32 becomes `R32`. Edit it with `Xbus.R32.r=2k` on the example circuit,
@@ -82,6 +88,30 @@ Give open loads distinct external node names. Reusing a node ties those
 pins together. Use `w.manifest()` for the mapping and `w.summary()` for
 physical element totals.
 
+## Reproduce a glitch with an external aggressor
+
+```sh
+out/mirch spef examples/spef/pair.spef --net 'lane[0]' --boundary ports --emit victim > out/victim.inc
+```
+
+The third pin is the far plate of the 50 fF capacitor, `top/rx:D1`.
+Run this circuit beside the include. The ramp injects 5 mA for 10 ps
+into the parallel combination of 1 kΩ and 150 fF. Expect
+5 V × (1 − exp(−10/150)) = **322.47 mV** at the end of the ramp.
+Grounding the omitted endpoint would give zero.
+
+```spice
+.include "victim.inc"
+Xv 0 quiet far victim
+Va far 0 pulse(0 1 10p 10p 10p 2n 5n)
+.tran to=250p
+.measure peak v(quiet) at=20p
+```
+
+The voltage here is imposed **at the capacitor plate**. Driving that
+pin with a waveform measured at the other end of a long wire can give
+a different answer. Keep both nets when their loads interact.
+
 ## Scope and checks
 
 This is a line-oriented distributed RC subset. One record goes on each
@@ -93,11 +123,13 @@ capacitance policy before adding device loads. Header totals can follow
 different coupling conventions and are reported separately.
 
 Parallel elements survive. For two-sided coupling, both nets must list
-the same multiset of selected values between the same nodes. Only the first
+the same multiset of values between the same nodes across all columns. Only the first
 copy is emitted. A zero-ohm resistor becomes an ideal 0 V source. Additional
 shorts closing a short-only loop, self-loops and zero capacitors are
 counted as omissions. Every selected net needs pins and a resistive path
-between its terminals and internal storage nodes.
+between its terminals and internal storage nodes. A declared `*N` belongs
+to that net, even on a one-sided coupling. A used `*PORTS` entry must
+have a matching `*P`. The JSON retains `*C` coordinates in source units.
 
 The reader rejects unsupported sections such as reduced `*R_NET` models
 and inductance, unresolved map entries, duplicate ownership and malformed

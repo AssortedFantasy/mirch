@@ -21,7 +21,7 @@ def describe(data, name):
     coupled = math.fsum(e.value for e in data.links.get(name, ()) if e.a != e.b)
     return dict(name=name, pins=[asdict(p) for p in net.pins], declared_f=net.declared_f,
                 ground_f=ground, coupling_f=coupled, neighbors_f=data.neighbors(name),
-                resistors=len(net.resistors))
+                resistors=len(net.resistors), internal={k: asdict(v) for k, v in net.internal.items()})
 
 
 def main():
@@ -38,8 +38,8 @@ def main():
     cli.add_argument("--net", action="append", metavar="NET",
                      help="select exact expanded SPEF name (repeatable)")
     cli.add_argument("--hops", type=int, action=Once, help="grow extraction by coupling hops")
-    cli.add_argument("--boundary", choices=("error", "ground"), action=Once,
-                     help="handle cut capacitors (default error)")
+    cli.add_argument("--boundary", choices=("error", "ground", "ports"), action=Once,
+                     help="keep cut nodes as ports, ground them or refuse the cut (default)")
     cli.add_argument("--json", action="store_true", help="include mappings and text when emitting")
     args = cli.parse_args()
     if args.list and args.net:

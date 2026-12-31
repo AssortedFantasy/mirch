@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 import re
 
-from ._spef_reader import Reader, SpefError
+from ._spef_reader import Pin, Reader, SpefError
 
 
 def read_spef(source, *, corner=None):
@@ -38,6 +38,7 @@ class Spef:
         # A coupling record may precede the entire other net. Establish
         # ownership from unambiguous declarations before resolving either end.
         pins = set()
+        pending_ports = set(self.ports)
 
         def claim(node, line):
             owner = self.owner.setdefault(node, net.name)
@@ -51,6 +52,12 @@ class Spef:
                 if pin.name in pins:
                     raise SpefError(f"line {pin.line}: repeated pin {pin.name!r}")
                 pins.add(pin.name)
+                if pin.kind == "P":
+                    pending_ports.discard(pin.name)
+            for name, junction in net.internal.items():
+                claim(name, junction.line)
+                if name in pins:
+                    raise SpefError(f"line {junction.line}: *N {name!r} is already a pin")
             for e in net.resistors:
                 claim(e.a, e.line)
                 claim(e.b, e.line)
@@ -61,7 +68,23 @@ class Spef:
                     key = (e.a, e.b) if e.a <= e.b else (e.b, e.a)
                     pairs.setdefault(key, {}).setdefault(net.name, []).append(e)
 
+        # Ports may belong to nets outside a partial extraction, but a
+        # referenced port cannot silently turn into an internal junction.
+        def check_port(node):
+            if node in pending_ports:
+                raise SpefError(f"line {self.ports[node].line}: *PORTS entry {node!r} is used "
+                                "without a matching *P in *CONN")
+
+        for node in sorted(pending_ports):
+            if node in self.owner:
+                check_port(node)
+
+        def signatures(elements):
+            return sorted(e.triplet or (e.value,)*3 for e in elements)
+
         for (a, b), copies in pairs.items():
+            check_port(a)
+            check_port(b)
             owners = {self.owner.get(a), self.owner.get(b)}
             first = next(iter(copies.values()))
             if not copies.keys() <= owners:
@@ -69,7 +92,7 @@ class Spef:
                                 "endpoint on its declaring net (check *CONN and *RES)")
             if len(copies) == 2:
                 second = list(copies.values())[1]
-                if sorted(e.value for e in first) != sorted(e.value for e in second):
+                if signatures(first) != signatures(second):
                     raise SpefError(f"lines {first[0].line}, {second[0].line}: conflicting "
                                     f"coupling copies between {a!r} and {b!r}")
                 self.mirrors += len(second)
@@ -91,8 +114,8 @@ class Spef:
 
     def extract(self, *names, hops=0, boundary="error"):
         """Select whole nets, optionally growing through nonzero coupling edges."""
-        if boundary not in ("error", "ground"):
-            raise SpefError("boundary must be error or ground")
+        if boundary not in ("error", "ground", "ports"):
+            raise SpefError("boundary must be error, ground or ports")
         if not isinstance(hops, int) or hops < 0:
             raise SpefError("hops must be a nonnegative integer")
         selected = set(names or self.nets)
@@ -143,6 +166,21 @@ class Network:
     def __init__(self, spef, selected, boundary):
         self.nets = tuple(n for n in spef.nets if n in selected)
         self.pins = tuple(p for n in self.nets for p in spef.nets[n].pins)
+        self.internal = {k: v for n in self.nets for k, v in spef.nets[n].internal.items()}
+        self.outside = {}
+        if boundary == "ports":
+            # One external voltage per cut node, including parallel
+            # elements and fanout to more than one selected net.
+            ports = {}
+            for net in self.nets:
+                for e in spef.links.get(net, ()):
+                    if e.value:
+                        for end in (e.a, e.b):
+                            owner = spef.owner.get(end)
+                            if owner not in selected and end not in ports:
+                                self.outside[end] = owner
+                                ports[end] = Pin(end, "boundary", "B", None, None, e.line)
+            self.pins += tuple(ports.values())
         self.nodes = {p.name: f"p{i}" for i, p in enumerate(self.pins, 1)}
         self.components = []
         self.grounded = []
@@ -186,6 +224,12 @@ class Network:
                         paths.root(e.a)
                     add("C", e, e.a, None)
             for e in spef.links.get(name, ()):
+                # Check the local endpoint even on a mirror already
+                # emitted from the far side, or a one-sided incoming cap.
+                if e.value and e.a != e.b:
+                    for node in (e.a, e.b):
+                        if spef.owner.get(node) == name:
+                            paths.root(node)
                 if e.line in seen:
                     continue
                 seen.add(e.line)
@@ -197,9 +241,10 @@ class Network:
                         other = spef.owner.get(b)
                         hint = f"include net {other!r}" if other else "supply the missing network"
                         raise SpefError(f"line {e.line}: coupling from {a!r} to {b!r} "
-                                        f"leaves the selection, {hint} or use --boundary ground")
-                    self.grounded.append(dict(line=e.line, node=a, outside=b, farads=e.value))
-                    b = None
+                                        f"leaves the selection, {hint} or use --boundary ports or ground")
+                    if boundary == "ground":
+                        self.grounded.append(dict(line=e.line, node=a, outside=b, farads=e.value))
+                        b = None
                 add("C", e, a, b)
             root = paths.root(net.pins[0].name)
             for pin in net.pins:
@@ -218,14 +263,16 @@ class Network:
                     ground_f=math.fsum(c.value for c in self.components if c.b is None),
                     coupling_f=math.fsum(c.value for c in self.components
                                          if c.b is not None and c.name.startswith("C")),
-                    boundary=self.boundary, grounded_count=len(self.grounded),
+                    boundary=self.boundary, boundary_ports=len(self.outside),
+                    grounded_count=len(self.grounded),
                     grounded_f=math.fsum(c["farads"] for c in self.grounded),
                     omitted=dict(self.omitted))
 
     def manifest(self):
         """Return JSON-compatible pin, internal node, device and boundary mappings."""
         return dict(summary=self.summary(), nets=self.nets, pins=[asdict(p) for p in self.pins],
-                    nodes=self.nodes, grounded=self.grounded,
+                    nodes=self.nodes, grounded=self.grounded, outside=self.outside,
+                    internal={k: asdict(v) for k, v in self.internal.items()},
                     components=[asdict(c) for c in self.components])
 
     def subckt(self, name="wires"):

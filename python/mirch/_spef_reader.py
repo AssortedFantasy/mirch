@@ -16,6 +16,13 @@ class Pin:
     cell: str | None
     load_f: float | None
     line: int
+    xy: tuple[float, float] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Junction:
+    line: int
+    xy: tuple[float, float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +32,7 @@ class Element:
     value: float
     line: int
     index: int
+    triplet: tuple[float, float, float] | None = None
 
 
 @dataclass(slots=True)
@@ -34,6 +42,7 @@ class Net:
     line: int
     pins: list[Pin] = field(default_factory=list)
     resistors: list[Element] = field(default_factory=list)
+    internal: dict[str, Junction] = field(default_factory=dict)
     capacitors: list[Element] = field(default_factory=list)
 
 
@@ -116,7 +125,7 @@ class Reader:
             raise SpefError(f"undefined *NAME_MAP entry in {text!r}")
         return self.mapping[match[1]] + match[2]
 
-    def value(self, text, unit="*C_UNIT"):
+    def quantity(self, text, unit):
         if unit not in self.units:
             raise SpefError(f"missing {unit}")
         fields = text.split(":")
@@ -126,15 +135,18 @@ class Reader:
         if min(values) < 0:
             raise SpefError(f"negative passive value {text!r}")
         if len(values) == 1:
-            return values[0]
+            return values[0], None
         if self.corner is None:
             raise SpefError("triplet requires --corner min, typ or max")
-        return values[_CORNERS.index(self.corner)]
+        return values[_CORNERS.index(self.corner)], tuple(values)
+
+    def value(self, text):
+        return self.quantity(text, "*C_UNIT")[0]
 
     def pin(self, words, kind):
         if len(words) < 2 or words[1] not in ("I", "O", "B"):
             raise SpefError("expected connection name and direction I, O or B")
-        cell = load = None
+        cell = load = xy = None
         seen = set()
         i = 2
         while i < len(words):
@@ -144,8 +156,7 @@ class Reader:
                 raise SpefError(f"duplicate pin attribute {tag}")
             seen.add(tag)
             if tag == "*C" and i+1 < len(words):
-                number(words[i])
-                number(words[i+1])
+                xy = number(words[i]), number(words[i+1])
                 i += 2
             elif tag == "*D" and i < len(words):
                 cell = self.name(words[i])
@@ -155,7 +166,7 @@ class Reader:
                 i += 1
             else:
                 raise SpefError(f"unsupported or incomplete pin attribute {tag!r}")
-        return Pin(self.name(words[0]), kind, words[1], cell, load, self.line)
+        return Pin(self.name(words[0]), kind, words[1], cell, load, self.line, xy)
 
     def header(self, words):
         key, *args = words
@@ -227,15 +238,18 @@ class Reader:
                 port = self.ports[pin.name]
                 if port.direction != pin.direction:
                     raise SpefError(f"direction differs from *PORTS for {pin.name!r}")
+                if pin.xy is None and port.xy is not None:
+                    pin = replace(pin, xy=port.xy)
                 if port.load_f is not None:
                     if pin.load_f is not None and pin.load_f != port.load_f:
                         raise SpefError(f"load differs from *PORTS for {pin.name!r}")
                     pin = replace(pin, load_f=port.load_f)
             self.net.pins.append(pin)
         elif self.section == "*CONN" and key == "*N" and len(words) == 5 and words[2] == "*C":
-            self.name(words[1])
-            number(words[3])
-            number(words[4])
+            name = self.name(words[1])
+            if name in self.net.internal:
+                raise SpefError(f"repeated *N {name!r}")
+            self.net.internal[name] = Junction(self.line, (number(words[3]), number(words[4])))
         elif self.section in ("*CAP", "*RES") and key.isascii() and key.isdecimal():
             cap = self.section == "*CAP"
             if len(words) != 4 and not (cap and len(words) == 3):
@@ -244,9 +258,9 @@ class Reader:
             if idx in self.indices:
                 raise SpefError(f"repeated {self.section} index {key}")
             self.indices.add(idx)
-            value = self.value(words[-1], "*C_UNIT" if cap else "*R_UNIT")
+            value, triplet = self.quantity(words[-1], "*C_UNIT" if cap else "*R_UNIT")
             e = Element(self.name(words[1]), self.name(words[2]) if len(words) == 4 else None,
-                        value, self.line, idx)
+                        value, self.line, idx, triplet)
             (self.net.capacitors if cap else self.net.resistors).append(e)
         else:
             raise SpefError(f"unsupported or misplaced {key!r} in {self.net.name!r}")

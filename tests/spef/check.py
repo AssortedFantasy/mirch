@@ -208,3 +208,55 @@ Vbias {via} 0 .9
 """)
 assert math.isclose(observed["at_rx"], 1/3) and math.isclose(observed["mid"], 2/3)
 assert abs(observed["leak"]) < 1e-18
+
+# Exact subnetwork boundary when the far end is prescribed. A 10 ps
+# ramp injects Cc*dV/dt for one ramp duration, then zero current.
+exposed = pair.extract("lane[0]", boundary="ports")
+assert exposed.outside == {"top/rx:D1": "lane[1]"}
+assert not exposed.grounded and math.isclose(exposed.summary()["coupling_f"], 50e-15)
+rejects("missing", lambda: exposed.instance({"A": "0", "top/rx:D0": "y"}))
+port_cli = json.loads(invoke("spef", "-", "--emit", "cut", "--boundary", "ports",
+                             "--net", "lane[0]", "--json", text=source))
+assert port_cli["outside"] == exposed.outside
+assert port_cli["pins"][-1]["kind"] == "boundary"
+assert port_cli["pins"][1]["xy"] == [10, 20]
+for network in (w, exposed, parse(parallel).extract("lane[0]", boundary="ports"),
+                parse(both).extract("lane[0]", boundary="ports")):
+    wiring = {"A": "0", "top/rx:D0": "y", "top/rx:D1": "z"}
+    if network is w:
+        wiring["B"] = "0"
+    result, _ = solve(network.subckt() + network.instance(wiring) + """V1 z 0 pulse(0 1 10p 10p 10p 2n 5n)
+.tran to=250p rtol=1e-7 atol=1e-10
+.measure peak v(y) at=20p
+.measure tail v(y) at=170p
+""")
+    peak = -5*math.expm1(-10/150)
+    assert abs(result["peak"]-peak) < 2e-6, result
+    assert abs(result["tail"]-peak/math.e) < 2e-6, result
+assert parse(one).extract("lane[1]", boundary="ports").outside == {"top/rx:D0": "lane[0]"}
+external = parse(one.replace("2 *3:D0 *3:D1 50", "2 *3:D0 other:Y 50"))
+assert external.extract(boundary="ports").outside == {"other:Y": None}
+
+# The net claiming an internal endpoint may own neither copy of a
+# coupling record. Grounding an outside endpoint must never hide a
+# floating local charge. Test both source orders.
+floating = one.replace("*P *5 I", "*P *5 I\n*N *2:1 *C 2 7").replace(
+    "2 *3:D0 *3:D1 50", "2 *3:D0 *2:1 50")
+head, a, b = floating.split("*D_NET")
+for body in (floating, head+"*D_NET"+b+"*D_NET"+a):
+    for mode in ("error", "ports", "ground"):
+        rejects("resistive path", lambda: parse(body).extract(boundary=mode))
+connected = parse(floating.replace("1 *5 *3:D1 1", "1 *5 *3:D1 1\n2 *2:1 *3:D1 .25"))
+assert connected.owner["lane[1]:1"] == "lane[1]"
+assert connected.extract().internal["lane[1]:1"].xy == (2, 7)
+rejects("repeated *N", lambda: parse(floating.replace(
+    "*N *2:1 *C 2 7", "*N *2:1 *C 2 7\n*N *2:1 *C 2 7")))
+rejects("already a pin", lambda: parse(floating.replace("*N *2:1", "*N *5")))
+rejects("both", lambda: parse(floating.replace("*N *2:1", "*N *3:D0")))
+rejects("matching *P", lambda: parse(source.replace("*P *5 I", "")))
+assert parse(source.replace("*PORTS", "*PORTS\nunused O")).extract().nodes == w.nodes
+# Even if the typ columns match, a corrupt mirrored record must not
+# change with the order in which the nets were encountered.
+triplets = source.replace("*3:D0 *3:D1 50", "*3:D0 *3:D1 30:50:70").replace(
+    "*3:D1 *3:D0 50", "*3:D1 *3:D0 30:50:90")
+rejects("conflicting", lambda: parse(triplets, corner="typ"))
