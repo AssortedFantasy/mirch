@@ -328,7 +328,7 @@ void remote_scale(int n) {
               std::abs(b[2]/rail-49.*68/4292) < 1e-12 &&
               std::abs(b[3]/rail-49.*20/4292) < 1e-12 &&
               stats.worst_backward_error <= 1e-10,
-              "lost a weak remote voltage after partitioning");
+              "lost a weak remote voltage during elimination");
     };
     verify(.3);
     auto before = stats.factors;
@@ -1046,6 +1046,7 @@ int main() try {
     tied_contacts();
     broad_factors();
     quiet_block();
+    remote_scale(5);
     remote_scale(128);
     remote_scale(17);
     contact_current();

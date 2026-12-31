@@ -1791,7 +1791,7 @@ struct GuardedSolver {
                     // actual backward-error denominator. Give homogeneous
                     // zero-scale rows the highest weight. This changes only
                     // the pivot order. Recheck every original equation.
-                    if (!weighted && a.n > dense_limit) {
+                    if (!weighted) {
                         Vec weights(a.n);
                         for (int i = 0; i < a.n; ++i) {
                             // Bound the exponent before conversion. This also
@@ -1803,7 +1803,8 @@ struct GuardedSolver {
                         }
                         ++s.factors;
                         try {
-                            sparse.retry(a,s,weights);
+                            if (a.n <= dense_limit) dense.factor(a,s,std::move(weights));
+                            else sparse.retry(a,s,weights);
                             weighted = reordered = true;
                             continue;
                         } catch (const LinearFailure&) {

@@ -534,10 +534,17 @@ and selective refinement lose the response at the far end of the divider.
 Its expected voltage is 18/34 × 0.3 × 10⁻¹⁵⁰ × 49 × 20 / 4292 V,
 about 3.6264 × 10⁻¹⁵² V. Replay with the same command as above.
 
-On exhausted sparse refinement, try one final pivot order. Use the same
+The unpadded five-row version also loses the far-end voltage with dense
+elimination. At `d643c49` it failed the row 3 check with unit backward
+error. This also affected a clocked feedback integrator (Zepto Z1-06).
+Its ten-unknown solve failed on a quiet branch while adding independent
+loads moved it onto the sparse path and yielded 0.24999997446 V average
+output. Both sizes now give that result with BDF and trapezoidal integration.
+
+On exhausted dense or sparse refinement, try one final pivot order. Use the same
 bounded binary weights as in the scaled-pivot retry, this time normalizing
 by the measured row scales `|A||x| + |b|`. A homogeneous row with zero
-scale gets maximum priority. Retry within a fill budget and check every
+scale gets maximum priority. Bound sparse fill and check every
 original equation. A poor initial solution can mislead this heuristic.
 
 The motivating slow-corner ten-transistor stack drives a gate with
