@@ -1,5 +1,7 @@
 #include "regeneration.hpp"
 #include "error.hpp"
+#include "capacitor_initial.hpp"
+#include "dense_cholesky.hpp"
 #include "stamp.hpp"
 #include "system.hpp"
 
@@ -10,8 +12,8 @@
 
 namespace mirch {
 namespace {
-using Real = long double;
-using Row = vector<Real>;
+using dense::Real;
+using dense::Row;
 
 struct Sum {
     Real value = 0, tail = 0;
@@ -33,6 +35,7 @@ struct Startup {
     Sum bias;
     Real rate = 0, residual = 0, curvature = 0, floor = 0;
     Real local_curvature = 0, local_radius = infinity;
+    Real modulation = 0, cubic = 0;
     int witness = 0;
 
     bool direction(const vector<Row>& a) {
@@ -74,55 +77,90 @@ struct Startup {
         // The dense audit is intended for small explicit storage systems.
         // Grounded ideal voltage rails are prescribed, so have no derivative
         // with respect to a storage node. Current drives may be scheduled.
-        Vec x(c.size()), cap(c.nodes);
-        vector<int> index(c.nodes,-1);
+        const int ground = c.nodes;
+        auto slot = [ground](int i) { return i < 0 ? ground : i; };
+        Row x0(ground+1);
+        vector<int> fixed(ground+1);
+        fixed[ground] = 1;
         for (const auto& d : c.devices) {
             auto [p,n,g,b] = d.pin;
             switch (d.kind) {
-            case Kind::V: case Kind::C: {
-                if (std::min(p,n) >= 0 || std::max(p,n) < 0 || d.source.wave != Wave::DC)
-                    return false;
+            case Kind::V: {
                 int i = std::max(p,n);
-                if (index[i] != -1) return false;
-                if (d.kind == Kind::V) {
-                    index[i] = -2;
-                    x[i] = p < 0 ? -d.value : d.value;
-                } else {
-                    if (node.size() == 24) return false;
-                    index[i] = int(node.size());
-                    x[i] = p < 0 ? -d.ic : d.ic;
-                    node.push_back(i);
-                    initial.push_back(x[i]);
-                    cap[i] = d.value;
-                    floor = std::max(floor,Real(std::abs(x[i])));
-                }
+                if (std::min(p,n) >= 0 || i < 0 || fixed[i] || d.source.wave != Wave::DC)
+                    return false;
+                fixed[i] = 1;
+                x0[i] = p < 0 ? -d.value : d.value;
                 break;
             }
+            case Kind::C:
+                if (d.source.wave != Wave::DC || !(d.value > 0)) return false;
+                break;
             case Kind::NMOS: case Kind::PMOS:
-                if (d.model.level != 1 || d.model.gamma || d.model.lambda ||
-                    d.model.cgs || d.model.cgd) return false;
+                if (d.model.level != 1 || d.model.gamma || d.model.cgs || d.model.cgd)
+                    return false;
                 break;
             case Kind::I:
-                if (d.source.wave == Wave::Sin) return false; // audit assumes affine drive
+                if (d.source.wave != Wave::DC && d.source.wave != Wave::PWL &&
+                    d.source.wave != Wave::Pulse) return false; // audit assumes affine drive
                 break;
             case Kind::R: case Kind::G: break;
             default: return false;
             }
         }
-        if (node.empty() || std::find(index.begin(),index.end(),-1) != index.end()) return false;
+        vector<int> index(ground+1,-1);
+        for (int i=0; i<ground; ++i) if (!fixed[i]) {
+            if (node.size() == max_startup_states) return false;
+            index[i] = int(node.size());
+            node.push_back(i);
+        }
+        if (node.empty()) return false;
+        const size_t size = node.size();
+        CapacitorInitial ic(ground+1);
+        vector<Row> cap(size,Row(size));
+        for (const auto& d : c.devices) if (d.kind == Kind::C) {
+            int p = slot(d.pin[0]), n = slot(d.pin[1]);
+            ic.add(p,n,d.ic);
+            if (p == n) continue;
+            int i = index[p], j = index[n];
+            if (i >= 0) cap[i][i] += d.value;
+            if (j >= 0) cap[j][j] += d.value;
+            if (i >= 0 && j >= 0) {
+                cap[i][j] -= d.value;
+                cap[j][i] -= d.value;
+            }
+        }
+        if (!ic.solve(fixed,x0) || !dense::cholesky(cap)) return false;
+        for (int i : node) {
+            initial.push_back(x0[i]);
+            floor = std::max(floor,std::abs(x0[i]));
+        }
         floor = 32*std::numeric_limits<double>::epsilon()*std::max(1.L,floor);
+        Vec x(c.size());
+        std::copy_n(x0.begin(),ground,x.begin());
         System sys;
         stamp(c,x,0,sys);
-        vector<Row> a(node.size(),Row(node.size()));
-        for (auto [i,j,g] : sys.df) if (i < c.nodes && j < c.nodes && index[i] >= 0 && index[j] >= 0)
-            a[index[i]][index[j]] -= Real(g)/cap[i];
+        // Solve C A = -J column by column. The left projection of
+        // currents then uses the same factor to obtain C^-T w.
+        auto solve = [&](Row& column) {
+            dense::forward(cap,column);
+            dense::backward(cap,column);
+        };
+        vector<Row> a(size,Row(size));
+        for (auto [i,j,g] : sys.df) if (i < ground && j < ground && index[i] >= 0 && index[j] >= 0)
+            a[index[j]][index[i]] -= g;
+        for (auto& column : a) solve(column);
+        for (size_t i=0; i<size; ++i) for (size_t j=0; j<i; ++j) std::swap(a[i][j],a[j][i]);
         if (!direction(a) || !(rate*c.opt.stop > 1)) return false;
+        Row dual = left;
+        solve(dual);
+        auto voltage = [&](int i) { return x0[slot(i)]; };
 
         // Evaluate the projection of F at the initial state independently
         // and with compensation. Opposing channel currents can otherwise
         // erase the entire independent drive before the first linear solve.
         auto weight = [&](int i) -> Real {
-            return i < 0 || index[i] < 0 ? 0 : left[index[i]]/cap[i];
+            return i < 0 || index[i] < 0 ? 0 : dual[index[i]];
         };
         vector<Row> quadratic(node.size(),Row(node.size()));
         vector<Sum> tangent(node.size());
@@ -140,12 +178,12 @@ struct Startup {
             if (!gain) continue;
             if (d.kind == Kind::I) drive.emplace_back(&d,gain);
             if (d.kind == Kind::R) {
-                bias.add(gain*(Real(get(x,p))-get(x,n))/d.value);
+                bias.add(gain*(voltage(p)-voltage(n))/d.value);
                 gradient(p,gain/d.value);
                 gradient(n,-gain/d.value);
             }
             if (d.kind == Kind::G) {
-                bias.add(gain*d.value*(Real(get(x,u))-get(x,v)));
+                bias.add(gain*d.value*(voltage(u)-voltage(v)));
                 gradient(u,gain*d.value);
                 gradient(v,-gain*d.value);
             }
@@ -156,15 +194,29 @@ struct Startup {
             // is 1-Lipschitz, giving <= 4*beta*rho^2 total remainder.
             int sign = d.kind == Kind::NMOS ? 1 : -1;
             auto over = [&](int pin) {
-                return std::max(0.L,sign*(Real(get(x,n))-get(x,pin)-d.model.vto));
+                return std::max(0.L,sign*(voltage(n)-voltage(pin)-d.model.vto));
             };
             Real low = over(u), high = over(p);
             Real beta = Real(d.model.kp)*d.w/d.l;
-            bias.add(gain*sign*beta*(low-high)*(low+high)/2);
-            curvature += std::abs(gain)*4*beta;
+            Real drop = voltage(p)-voltage(u);
+            Real lambda = d.model.lambda, mod = 1+lambda*std::abs(drop);
+            Real bare = gain*sign*beta*(low-high)*(low+high)/2;
+            bias.add(bare*mod);
+            Real slope = bare*lambda*(drop < 0 ? -1 : 1);
+            gradient(p,slope);
+            gradient(u,-slope);
+            curvature += std::abs(gain)*4*beta*mod;
 
-            // Until the nearest overdrive changes sign, each active
-            // channel term is a quadratic in the state voltages. Sum its
+            // I = H (1 + lambda |D|). Beyond the fixed multiplier
+            // above, bound |delta H| |delta D| by beta times
+            // 4 (low+high) rho^2 + 8 rho^3. A sign reversal adds at
+            // most beta (low+high) rho^2 because |H| <= beta |D|
+            // (low+high)/2 and |D| (2 rho - |D|) <= rho^2.
+            modulation += std::abs(gain)*beta*lambda*5*(low+high);
+            cubic += std::abs(gain)*beta*lambda*8;
+
+            // Until the nearest overdrive changes sign, the channel
+            // with the multiplier frozen is quadratic. Sum its
             // projected coefficients before bounding the remainder. This
             // keeps a common-mode displacement from hiding a much smaller
             // signal when the projected nonlinear terms cancel.
@@ -172,7 +224,7 @@ struct Startup {
                 int i = n < 0 ? -1 : index[n];
                 int j = terminal < 0 ? -1 : index[terminal];
                 if ((i < 0 && j < 0) || i == j) return;
-                Real overdrive = sign*(Real(get(x,n))-get(x,terminal)-d.model.vto);
+                Real overdrive = sign*(voltage(n)-voltage(terminal)-d.model.vto);
                 int moving = (i >= 0)+(j >= 0);
                 local_radius = std::min(local_radius,std::abs(overdrive)/moving);
                 if (overdrive <= 0) return;
@@ -185,8 +237,8 @@ struct Startup {
                     quadratic[j][i] -= factor;
                 }
             };
-            collect(u,gain*sign*beta/2);
-            collect(p,-gain*sign*beta/2);
+            collect(u,gain*sign*beta*mod/2);
+            collect(p,-gain*sign*beta*mod/2);
         }
         for (const auto& row : quadratic) for (auto q : row) local_curvature += std::abs(q);
         // The binary64 Jacobian found a candidate. Measure its defect
@@ -233,9 +285,14 @@ Sample nonlinear_regeneration(const Circuit& c) {
         // either an inaccurate state or a missed interior excursion.
         Real radius = 2*std::max(last,motion)+r.floor;
         Real curvature = radius < r.local_radius ? r.local_curvature : r.curvature;
+        curvature += r.modulation+r.cubic*radius;
         Real remainder = (r.residual+curvature*radius)*radius;
         Real envelope = error+one*remainder/r.rate;
-        Real budget = 16*c.opt.atol*decay+std::clamp(64*c.opt.rtol,0.005,0.25)*std::abs(predicted);
+        // A growing difference may be smaller than the absolute
+        // per-node tolerance. Cap its absolute allowance at the larger
+        // of voltage roundoff and a second relative margin.
+        Real relative = std::clamp(64*c.opt.rtol,0.005,0.25)*std::abs(predicted);
+        Real budget = relative+std::min(16*c.opt.atol*decay,std::max(r.floor*decay,relative));
         if (std::abs(predicted-decay*observed) > envelope+budget) {
             std::ostringstream out;
             out << std::setprecision(12) << "At " << t << " s, the startup mode near "

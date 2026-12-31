@@ -4,6 +4,7 @@
 #include "analysis.hpp"
 #include "meter.hpp"
 #include "capacitor_initial.hpp"
+#include "regeneration.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -429,6 +430,7 @@ class Readout {
     size_t next = 0;
     Vec out;
     std::unique_ptr<Meter> meter;
+    Sample verify;
 public:
     Readout(const Circuit& c, const Network& net) : c(c), net(net), result(c.queries.size()) {
         continuous.opt = c.opt;
@@ -447,10 +449,10 @@ public:
         });
         std::sort(probes.begin(), probes.end());
         probes.erase(std::unique(probes.begin(), probes.end()), probes.end());
-        if (!ids.empty()) {
-            out.resize(c.nodes);
-            meter = std::make_unique<Meter>(continuous);
-        }
+        if (!net.channels.empty() && c.nodes+1-int(net.rail.size()) <= max_startup_states)
+            verify = nonlinear_regeneration(c);
+        if (verify || !ids.empty()) out.resize(c.nodes);
+        if (!ids.empty()) meter = std::make_unique<Meter>(continuous);
     }
 
     void sample(double begin, double end, const Vec& prior) {
@@ -465,10 +467,15 @@ public:
             if (!std::isfinite(y)) throw Error("E_TRACE", "Nonfinite value for " + q.name);
             result[id] = Result{"V", y};
         }
-        if (meter) {
+        // The startup projection needs the physical voltages, including
+        // unobserved nodes that map to a folded representative.
+        if (verify) {
+            for (int p=0; p<c.nodes; ++p) out[p] = net.voltage(p,net.x);
+            if (end > begin) verify(end,out);
+        } else if (meter) {
             for (int p : probes) out[p] = net.voltage(p,net.x);
-            meter->sample(end,out);
         }
+        if (meter) meter->sample(end,out);
     }
 
     Results finish() {

@@ -621,16 +621,42 @@ Iminus x 0 1
 
 
 def startup_witness():
-    def observed(deck):
-        trial = subprocess.run([MIRCH,"--generic","-"],input=deck,text=True,
+    def observed(deck, flags=("--generic",)):
+        trial = subprocess.run([MIRCH,"run","-",*flags,"--json"],input=deck,text=True,
                                capture_output=True,timeout=10)
         data = json.loads(trial.stdout)
         if not trial.returncode and data["status"] == "ok":
             return data
-        if (data["solve"] == "failed" and data["error"]["code"] == "E_GROWTH" and
+        if (trial.returncode and data["solve"] == "failed" and data["error"]["code"] == "E_GROWTH" and
                 "startup mode" in data["error"]["message"]):
             return None
         raise AssertionError(data)
+
+    # For the complementary latch in saturation, write the output
+    # voltages as 0.5+x and 0.5+y. In ns, the difference grows at
+    # (1 + lambda*(3/8 + 2*x*y))/(1 + 2*Cc/C). The nonlinear correction
+    # in these modulated cases is below 1 ppm over the whole interval.
+    core = (DECKS / "latch.cir").read_text().split("C1 a")[0]
+    for lm, cc, stop in [(0,0,24), (.05,0,20), (0,.2,20), (.05,.2,20)]:
+        rate = (1+.375*lm)/(1+2*cc)
+        for seed in [0, 2**-39 if stop == 24 else 2**-40, 2**-50, -2**-50]:
+            deck = core.replace("kp=2m",f"kp=2m lambda={lm}")
+            deck += f"C1 a 0 1p ic={.5+seed}\nC2 b 0 1p ic=.5\n"
+            if cc:
+                deck += f"Cab b a {cc}p ic={-seed}\n"
+            deck += f".tran to={stop}n init=given\n.measure diff v(a,b) at={stop}n\n"
+            expected = seed*math.exp(rate*stop)
+            flags = [(), ("--generic",)]
+            if abs(seed) == 2**-50:
+                flags += [("--memory",), ("tran.method=bdf",), ("tran.method=trap",)]
+            for args in flags:
+                result = observed(deck,args)
+                if result:
+                    close(result,"diff",expected,.01*abs(expected))
+                    if not args and result["stats"]["method"] != "memory":
+                        raise AssertionError(result)
+                elif abs(seed) != 2**-50:
+                    raise AssertionError((deck,args,"lost a resolved or balanced latch"))
 
     # In saturation d'=d/ns+I/C. A 1 aA drive must become visible.
     latch = (DECKS / "latch.cir").read_text()

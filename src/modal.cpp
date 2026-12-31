@@ -1,5 +1,6 @@
 #include "analysis.hpp"
 #include "capacitor_initial.hpp"
+#include "dense_cholesky.hpp"
 #include "extraction/jacobi.hpp"
 
 #include <algorithm>
@@ -10,43 +11,13 @@ namespace {
 
 // Dense setup is only useful for small blocks. Keep guard digits through the
 // basis changes and differences between nearly equal voltages.
-using Real = long double;
-using Row = vector<Real>;
-using Matrix = vector<Row>;
+using dense::Real;
+using dense::Row;
+using dense::Matrix;
+using dense::cholesky;
+using dense::forward;
+using dense::backward;
 constexpr Real eps = std::numeric_limits<Real>::epsilon();
-
-bool cholesky(Matrix& a) {
-    const int n = a.size();
-    for (int i = 0; i < n; ++i) {
-        for (int j = 0; j <= i; ++j) {
-            Real v = a[i][j];
-            for (int k = 0; k < j; ++k) v -= a[i][k] * a[j][k];
-            if (j == i) {
-                // A tiny pivot even after diagonal scaling can indicate a
-                // floating island or a numerically unresolved time constant.
-                if (!(v > (1e10L * eps) * a[i][i])) return false;
-                a[i][i] = std::sqrt(v);
-            } else {
-                a[i][j] = v / a[j][j];
-            }
-        }
-    }
-    return true;
-}
-
-void forward(const Matrix& l, Row& b) {
-    for (int i = 0; i < int(l.size()); ++i) {
-        for (int k = 0; k < i; ++k) b[i] -= l[i][k] * b[k];
-        b[i] /= l[i][i];
-    }
-}
-
-void backward(const Matrix& l, Row& b) {
-    for (int i = int(l.size()) - 1; i >= 0; --i) {
-        for (int k = i + 1; k < int(l.size()); ++k) b[i] -= l[k][i] * b[k];
-        b[i] /= l[i][i];
-    }
-}
 
 bool narrow(Real x, double& y) {
     if (!(std::abs(x) <= std::numeric_limits<double>::max())) return false;

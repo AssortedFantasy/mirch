@@ -923,11 +923,15 @@ All charge terms and the ordinary error controls remain active.
 
 The [startup monitor](../../src/regeneration.cpp) looks for a growing
 coordinate in the initial Jacobian A of an explicit storage system.
-It runs once at startup for a given-IC feedback circuit with 1–24 free
-nodes, each on one grounded capacitor. Other nodes must be grounded
-DC voltage supplies. Supported devices are R, G, independent current
-sources and level 1 MOS with zero body effect, channel-length modulation
-and gate capacitances. The test uses no probes or device-pair matching.
+It checks given-IC feedback circuits with 1–24 free nodes. The
+[memory path](../../src/sram.cpp) counts physical nodes before folding
+and maps the accepted states back to their original voltages.
+Capacitor ICs and grounded DC supplies must determine all voltages.
+Supported devices are R, G, piecewise affine current sources and level 1
+MOS with optional channel-length modulation, zero body effect and no
+gate capacitances. A Cholesky factor of the free capacitance matrix
+handles coupling in both the tangent A = −C⁻¹J and the projection of
+device currents onto C⁻ᵀw. The test uses no probes or device-pair matching.
 
 Let x₀ be the initial voltage vector. Shifted power iteration supplies
 a candidate left eigenvector w with unit 1-norm and a real rate λ large
@@ -941,16 +945,21 @@ For u = w(x − x₀), while all voltage excursions are at most ρ,
 u′ = λ u + f(t) + η(t),    |η| ≤ r ρ + K ρ².
 ```
 
-In all regions including reversal, each MOS channel is the signed
+In all regions including reversal, each unmodulated MOS channel is the signed
 difference of two squared positive overdrives, scaled by β/2. Each
 overdrive moves by at most 2ρ. The derivative of max(v,0)²/2 is
 1-Lipschitz, so one channel contributes at most 4βρ² in current
 remainder. Scale by the terminal projection weights to accumulate K.
+With channel-length modulation, multiply this bound by the initial
+multiplier and include its slope in the tangent. The product of changes
+and any drain reversal add at most β·L·(5(u+v) + 8ρ) to the channel's
+quadratic coefficient, where L is the model's lambda and u, v are the
+initial positive overdrives at the source and drain.
 
 That bound alone misses a 1 aA differential kick superposed on two
 equal 100 pA currents. Common motion increases the radius while the
 nonlinear terms actually cancel in the differential equation. Within
-the nearest overdrive sign change the vector field is quadratic.
+the nearest overdrive sign change the unmodulated field is quadratic.
 Accumulate its signed coefficients after projection and use their
 absolute sum as a tighter K there. Recompute the projected tangent
 with compensated extended precision to measure the eigenvector defect.
@@ -960,13 +969,23 @@ to 10⁻²² A. Outside that region the broader bound still applies.
 Propagate the scalar forcing and allowance analytically between accepted
 steps. Test the hypothesis that the interior excursion stayed within
 twice the larger endpoint displacement from x₀ plus a roundoff floor.
-A disagreement beyond the integrated allowance and the same absolute
-and relative margins as the linear check raises `E_GROWTH`. Either a
+A disagreement beyond the integrated allowance and numerical margins
+raises `E_GROWTH`. A per-node absolute tolerance could hide the entire
+growing difference. Cap that allowance at the larger of the roundoff
+floor and one relative margin, in addition to the relative test. Either a
 sample is inaccurate or a larger excursion may have gone unobserved.
 The calculation is a diagnostic. It uses floating-point device data
 and a conditional bound, monitors one real direction, and stops when
 the accumulated allowance becomes uninformative. Agreement says little
 about other directions, later instabilities or missed interior events.
+
+In the [latch](../../bench/analog/latch.cir) at 0.5 V, start one side
+2⁻⁵⁰ V higher and sample after 20 ns. With 0.2 pF between nodes, the
+differential capacitance is 1.4 pF and the exact difference is 1.42137 nV.
+With no coupling and lambda = 0.05 V⁻¹, the initial rate is 1.01875/ns
+and the difference reaches 626.975 nV. Tests accept an answer within 1%
+or a startup diagnostic and require successful balanced and larger-seed
+controls. Replay with `python3 tests/transient/check.py out/mirch`.
 
 [Startup tests](check.py) include complementary latches and even loops
 of one-sided current-biased inverters. In the latter, alternating signed
