@@ -355,13 +355,13 @@ Cextra p 0 {cap}
                     ir = -1e-15 / (stop - start)
                     close(data, "ir", ir, abs(ir)*1e-12)
             # Extending the run beyond the sample should preserve the
-            # current. It still cannot time the discontinuity itself.
+            # current. With every voltage prescribed, KCL on the two
+            # known slopes locates the whole current jump at start.
             probe = deck.replace(f"to={stop}", "to=150p")
             probe += ".measure drop i(Vbase) fall=1 level=-5u\n"
-            data = run(probe, "incomplete")
+            data = run(probe)
             close(data, "base", expected, 1e-14)
-            if data["results"]["drop"]["status"] != "uncertain_crossing":
-                raise AssertionError(data)
+            close(data, "drop", start, 0.)
 
 
 def adjacent_knots():

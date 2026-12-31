@@ -2373,7 +2373,8 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     BehaviorEvents behavior;
     stats.method = charge ? "sdirk2-charge" : "sdirk2";
     SlopeCorners limits(c,restart_state ? SlopeCorners::Use::Shooting :
-                          tangent || observer ? SlopeCorners::Use::Adjoint : SlopeCorners::Use::Transient);
+                          tangent || observer ? SlopeCorners::Use::Adjoint :
+                          charge ? SlopeCorners::Use::StageCharge : SlopeCorners::Use::Transient);
     const bool replay_outputs = observer && (tangent || restart_state) && limits.replayable();
     const bool project_outputs = replay_outputs && limits.projects();
     behavior.start(c,x,limits.projects() && !tangent && !observer);

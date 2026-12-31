@@ -1,4 +1,6 @@
 #include "corner.hpp"
+#include "bias_hold.hpp"
+#include "differential_charge.hpp"
 #include "compiled_plan.hpp"
 #include "transient_feedback.hpp"
 #include "csc.hpp"
@@ -188,6 +190,10 @@ SlopeCorners::~SlopeCorners() = default;
 
 SlopeCorners::SlopeCorners(const Circuit& c, vector<int>* mapping, Use use)
     : circuit(c), given(c.opt.given) {
+    // Stage quadrature integrates the raw displacement current. A
+    // current integral alone does not need instantaneous interpolation.
+    bool stage_charge = use == Use::StageCharge;
+    if (stage_charge) use = Use::Transient;
     bool stage_adjoint = use != Use::Transient;
     // Retain the smaller C,V projection and the coupled F/H solve
     // where available. A G current driving L can require a projection
@@ -203,6 +209,10 @@ SlopeCorners::SlopeCorners(const Circuit& c, vector<int>* mapping, Use use)
         });
     if ((windings || smooth) && affine(c,mapping,use)) {
         complete = coupled = true;
+        return;
+    }
+    if (!mapping && !stage_adjoint && !stage_charge && prescribed_terminals(c)) {
+        complete = true;
         return;
     }
     passive(c,mapping,stage_adjoint);
@@ -616,6 +626,45 @@ bool SlopeCorners::controlled(const Circuit& c, vector<int>* mapping) {
     return true;
 }
 
+// When independent voltages form a spanning tree there is no free
+// storage coordinate. The same tree determines V' from source slopes
+// and every source current from F + Q_V V' = 0. Stamp the full terminal
+// Jacobian, including cross terms, at each bias. No adapter-private nodes,
+// lifted resistors or feedback through source currents are admissible.
+bool SlopeCorners::prescribed_terminals(const Circuit& c) {
+    if (given || c.prebias || c.size()-c.nodes != c.nodes ||
+        !compact_affine_drives(c,CompactUse::Terminals)) return false;
+    Islands tree(c.nodes), fixed(c.nodes);
+    int count = 0;
+    for (const auto& d : c.devices) if (d.kind == Kind::V) {
+        if (!tree.join(d)) return false;
+        if (d.source.wave == Wave::DC) fixed.join(d);
+        ++count;
+    }
+    if (!count || count != c.nodes) return false;
+    // At a drain reversal dQ/dV can jump inside a segment. Keep the
+    // charge-based tests there. Trap already projects these endpoints
+    // to suppress its alternating algebraic current recurrence.
+    if (c.opt.method != TranMethod::Trap)
+        for (const auto& d : c.devices)
+            if ((d.model.level == 54 || d.model.uses_osdi()) &&
+                fixed.root(d.pin[0]+1) != fixed.root(d.pin[2]+1)) return false;
+    auto& net = capacitive;
+    for (const auto& d : c.devices) if (d.kind == Kind::V) {
+        int j = d.branch;
+        for (auto [k,sign] : {std::pair{d.pin[0],1.}, std::pair{d.pin[1],-1.}}) if (k >= 0) {
+            net.matrix.push_back({j,k,sign});
+            net.matrix.push_back({k,j,sign});
+        }
+        net.outputs.emplace_back(j,j);
+        net.input(d,j,-1);
+    }
+    net.voltage_entries = net.matrix.size();
+    net.rhs.resize(c.size());
+    for (int i=0; i<c.nodes; ++i) net.balance.emplace_back(i,i);
+    return true;
+}
+
 void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_adjoint) {
     bool v = false, i = false, cap = false, ind = false, dependent = false;
     bool junction = false, compact = false, transconductance = false;
@@ -760,7 +809,7 @@ void CapacitorCurrents::sample(const Circuit& c, const Vec& x, double begin, dou
     // F already contains the solved voltage-source currents, so the
     // extra unknowns here are *corrections* to those branch currents.
     for (auto [row,pin] : net.balance) net.rhs[row] = -system.f[pin];
-    net.load_junctions(system);
+    net.load_charge(system);
     net.remove_displacement(system.f);
     for (auto& drive : net.inputs) {
         const auto& s = drive.d->source;
@@ -931,17 +980,21 @@ bool SlopeCorners::Boundary::update(const Circuit& circuit, double t, bool given
         if (b >= 0) rhs[b] -= change;
     }
     if (!moved) return false;
-    if (!junctions.empty()) {
+    if (voltage_entries || !junctions.empty()) {
         System sys;
         stamp(circuit,x,t,sys);
-        load_junctions(sys);
+        load_charge(sys);
     }
     return solve(t,x,stats);
 }
 
-// Read dQ/dVj from the same temperature-adjusted model as the step.
-// The local row has no other storage. Both Jacobian layouts occur here.
-void SlopeCorners::Boundary::load_junctions(const System& sys) {
+// Replace the charge Jacobian at every projected stage or slope jump.
+// For a junction's private row the only storage term is dQ/dVj.
+void SlopeCorners::Boundary::load_charge(const System& sys) {
+    if (voltage_entries) {
+        matrix.resize(voltage_entries);
+        for_each_dq(sys,[&](int i,int j,double v) { matrix.push_back({i,j,v}); });
+    }
     if (junctions.empty()) return;
     capacitance.assign(sys.f.size(),0.);
     if (sys.csc && sys.csc->pattern) {
@@ -997,7 +1050,7 @@ void SlopeCorners::Boundary::solve_slopes(double t, const Vec& x, Stats& stats, 
                         "controlled path requiring a second derivative or coupled algebraic jumps. " +
                         string(e.what()));
         }
-        factored = moving.empty() && junctions.empty() && laws.empty();
+        factored = !voltage_entries && moving.empty() && junctions.empty() && laws.empty();
     }
 }
 
@@ -1075,7 +1128,7 @@ void SlopeCorners::project_voltage_error(double t, const Vec& x, const System& s
 
 void SlopeCorners::project(double t, Vec& x, const System& sys, Stats& stats, const Vec* stage_f) {
     const Vec& f = stage_f ? *stage_f : sys.f;
-    capacitive.load_junctions(sys);
+    capacitive.load_charge(sys);
     capacitive.project(t,x,f,stats);
     inductive.project(t,x,f,stats);
 }

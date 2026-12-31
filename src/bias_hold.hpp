@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bipolar.hpp"
 #include "circuit.hpp"
 #include "junction_diode.hpp"
 #include "stats.hpp"
@@ -11,9 +12,10 @@
 namespace mirch {
 
 // The trap current projection assumes a compact MOS / fixed RC network.
+// A fully prescribed sweep can also include bipolar terminal charge.
 // A hold only needs time-independent elements between drive changes.
 // Their stored charge and flux stay constant at fixed DC bias.
-enum class CompactUse { Projection, Hold };
+enum class CompactUse { Projection, Terminals, Hold };
 inline bool compact_affine_drives(const Circuit& c, CompactUse use = CompactUse::Projection) {
     bool compact = false, level1 = false, controller = false, dc_only = true;
     for (const auto& d : c.devices) {
@@ -40,8 +42,12 @@ inline bool compact_affine_drives(const Circuit& c, CompactUse use = CompactUse:
         case Kind::R: case Kind::C: break;
         case Kind::E: case Kind::G: case Kind::F: case Kind::H:
         case Kind::L: case Kind::K:
-        case Kind::D: case Kind::NPN: case Kind::PNP:
+        case Kind::D:
             if (use != CompactUse::Hold) return false;
+            break;
+        case Kind::NPN: case Kind::PNP:
+            if (use == CompactUse::Projection) return false;
+            compact |= use == CompactUse::Terminals && d.model.bipolar && d.model.bipolar->stores_charge();
             break;
         case Kind::NMOS: case Kind::PMOS:
             // Only the built-in MOS and time-independent compact adapters.

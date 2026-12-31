@@ -347,13 +347,13 @@ current, Newton checks and reported sign.
 
 [The series test](../stage_charge/check.py) drives a 1 pF depletion
 junction through a 100 mV offset and a reversed sensor. On `e989348`
-it exhausted 1,000 steps 145 ps into the 2 ns ramp. With the same
-controls the circuit takes 519 steps. Stage quadrature recovers the
-analytic −188.194302 fC to 1 part in 10¹². The ordinary sampled
-integral differs by 0.0204 fC, and midpoint current differs from the
-analytic value by about 0.012%. The terminal charge allowance controls
-local displacement error. It does not guarantee pointwise current
-accuracy. Check those samples independently under refinement.
+it exhausted 1,000 steps 145 ps into the 2 ns ramp. With all voltages
+[prescribed](../bdf/README.md#measuring-capacitance-on-a-voltage-ramp),
+the ordinary run now takes 44 steps. Its integrated charge differs from
+the analytic −188.194302 fC by 0.00072 fC and its midpoint current by
+5.5 ppm. Stage quadrature retains the raw charge increments and recovers
+that integral to 1 part in 10¹². Its midpoint current differs by about
+0.013%. Check point samples independently under refinement.
 
 ## Static transistor bias
 
@@ -615,7 +615,9 @@ A step of 2.585×10⁻²⁶ s from zero gave −23.35098 µA at `5691704`,
 despite a successful solve. The regression moves the ramp to 125 ps,
 varies the interval by a factor of 4,096 and adds a separate full-scale
 ramp. Both prepared and compiled plans must recover the base current
-within 10 fA. See also [the BSIM4 gate current check](../../models/bsim4/README.md#short-ramps).
+within 10 fA. With every voltage [prescribed by the sources](../bdf/README.md#measuring-capacitance-on-a-voltage-ramp),
+the initial −5 µA crossing now resolves at the exact ramp start.
+See also [the BSIM4 gate current check](../../models/bsim4/README.md#short-ramps).
 
 The [adjacent knot test](check.py) ends one double after a 25 ps pulse
 corner. The collector voltage is unchanged to double precision, yet the

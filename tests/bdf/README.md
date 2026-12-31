@@ -376,6 +376,35 @@ python3 tests/bdf/check.py out/mirch
 python3 tests/bdf_quality/check.py out/mirch --compact  # BSIM4 build
 ```
 
+### Measuring capacitance on a voltage ramp
+
+On a fully driven transistor, the slope of each terminal voltage is
+known between PWL or PULSE corners. Solve KCL for the source currents
+using the full charge Jacobian times those slopes. At a corner use the
+change in slope to obtain the jump. A step average can have first-order
+error in instantaneous current even when charge integration is second
+order. Trap can also alternate indefinitely, and shortening a BDF step
+amplifies roundoff in charge differences.
+
+The [corner solver](../../src/corner.cpp) verifies that independent
+voltage sources form a tree spanning ground and every node. This
+excludes private contact states and feedback through sensed currents.
+The calculation requires DC initialization and time-independent loads.
+For compact channels BDF and SDIRK2 require a fixed drain-source voltage
+because [reversal](#a-measured-source-current-can-jump-at-channel-reversal)
+can change the charge derivative mid-step. Trap retains its earlier
+projection for moving drains. Stage charge keeps the raw stage equations.
+
+Run `python3 tests/bdf_quality/check.py out/mirch-models --compact`.
+On `9cc8025`, a 100 ns bipolar base sweep from 0 to −3 V took 114,473
+trap steps at `rtol=1e-7 atol=1e-12`. With projection the same midpoint
+probe takes 251 steps. The two depletion junctions predict
+`45 mA / 3^0.33 = 31.3157271 mA`. At `rtol=1e-9` SDIRK2 midpoint
+error fell from 82.9 nA to 15.9 pA. On a 0 to 1.8 V BSIM4 gate sweep
+BDF took 255 steps at that tolerance. A centered difference of DC gate
+charge predicts −730.844 nA at 0.9 V. That check shares the device law
+and tests its derivative independently of the transient calculation.
+
 ### A measured source current can jump at channel reversal
 
 In Yocto 41, asking for the peak supply current on a tri-state bus

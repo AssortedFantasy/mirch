@@ -948,7 +948,6 @@ class BDF {
     Vec slopes, next_corner, voltage_rate;
     vector<const Device*> voltage;
     bool project_sine = false, nonlinear_sensor = false;
-    Vec prescribed_rate;
     vector<bool> sensors;
     vector<const Device*> return_controls;
     vector<int> constraints, behavior_constraints;
@@ -2003,26 +2002,10 @@ class BDF {
         }
     }
 
-    // When independent sources fix every voltage there is no free
-    // storage state. Trap's recurrence for the algebraic branch current
-    // can alternate indefinitely, even on a smooth gate ramp. Project
-    // that current by differentiating Q at the accepted voltage. The
-    // V rows of the existing factor give the unique dV/dt. With zero
-    // forcing on those rows a second solve can move only the currents.
-    void project_prescribed(double t) {
-        prescribed_rate=voltage_rate;
-        {
-            TransientTimer timer(profile ? &profile->linear : nullptr);
-            linear.resolve(prescribed_rate,stats);
-            std::fill(rhs.begin(),rhs.end(),0);
-            for (int i=0; i<c.nodes; ++i) rhs[i]=-sys.f[i];
-            for (auto [i,j,v] : sys.dq) rhs[i]-=v*prescribed_rate[j];
-            linear.resolve(rhs,stats);
-        }
-        for (int i : constraints) x[i]+=rhs[i];
-        evaluate(t);
+    // Recheck differentiated KCL at the rounded, projected endpoint.
+    void check_prescribed(double t, const Vec& rate) {
         rhs=sys.f;
-        for (auto [i,j,v] : sys.dq) rhs[i]+=v*prescribed_rate[j];
+        for_each_dq(sys,[&](int i,int j,double v) { rhs[i]+=v*rate[j]; });
         for (int i=0; i<c.nodes; ++i) {
             double limit=.5*(1e-3*c.opt.atol+c.opt.rtol*(currents[i]+std::abs(sys.f[i])));
             if (!std::isfinite(limit) || !(std::abs(rhs[i])<=limit))
@@ -2110,7 +2093,7 @@ class BDF {
 
     void prescribed_current(MosState& value) const {
         value.rate={};
-        for (auto [i,j,v] : value.point.dq) value.rate[i]+=v*get(prescribed_rate,j);
+        for (auto [i,j,v] : value.point.dq) value.rate[i]+=v*get(*corners.prescribed_rate(),j);
     }
 
     // Match the derivative of the projected ammeter or the Newton residual.
@@ -2119,7 +2102,7 @@ class BDF {
     void rates(const Formula& f, vector<MosState>& values) {
         if (values.empty()) return;
         const auto& a=past.front();
-        if (!prescribed_rate.empty()) {
+        if (corners.prescribed_rate()) {
             for (auto& value : values) prescribed_current(value);
         } else for (int j=0; j<(f.trapezoid ? 1 : f.terms); ++j) {
             const auto& v=j ? past[j].x : x;
@@ -2141,7 +2124,7 @@ class BDF {
         // Otherwise estimate it from the first backward Euler secant.
         for (size_t m=0; m<values.size(); ++m) {
             auto& start=past.front().mos[m];
-            if (!prescribed_rate.empty()) prescribed_current(start);
+            if (corners.prescribed_rate()) prescribed_current(start);
             else start.rate=values[m].rate;
             MosPoint::Pins right;
             for (int k=0; k<4; ++k) right[k]=start.current(k);
@@ -2268,15 +2251,6 @@ public:
         if (trap && !winding_only) algebraic_kcl = algebraic_trap_nodes(c);
         if (project_sine && (regular_passive(c) || driven_channels(c))) project_sine=false;
         sine_steps.spectrum(c.queries);
-        // n independent voltage sources forming a tree on n nodes
-        // plus ground. This excludes free and private storage nodes.
-        if (trap && !c.opt.given && !c.prebias && int(voltage.size())==c.nodes &&
-            c.size()-c.nodes==c.nodes && compact_affine_drives(c)) {
-            NodeGroups tree(c.nodes+1);
-            if (std::all_of(voltage.begin(),voltage.end(),[&](const Device* d) {
-                return tree.join(d->pin[0]+1,d->pin[1]+1);
-            })) prescribed_rate.resize(c.size());
-        }
         if (!corners.supported()) check_open_motion(c);
         std::sort(breaks.begin(),breaks.end());
         slopes.resize(drives.size());
@@ -2419,7 +2393,7 @@ public:
         // Switching between a projected endpoint and trap's alternating
         // current recurrence can itself trigger repeated rejections.
         // Use a consistent projection for instantaneous source currents.
-        const bool can_project=trap && !corners.supported() && prescribed_rate.empty() &&
+        const bool can_project=trap && !corners.supported() &&
                                compact_affine_drives(c);
         const bool instantaneous=can_project &&
             std::any_of(c.queries.begin(),c.queries.end(),[](const auto& q) {
@@ -2547,7 +2521,7 @@ public:
                     continue;
                 }
             }
-            if (error<=1 && !holding && !prescribed_rate.empty()) project_prescribed(end);
+            if (error<=1 && !holding && corners.prescribed_rate()) check_prescribed(end,*corners.prescribed_rate());
             auto pins=observations.terminals(x,tail);
             auto readings=observations.values(end,x,sys,pins);
             bool alternating;

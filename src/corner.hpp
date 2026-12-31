@@ -13,7 +13,7 @@ namespace mirch {
 // when C, L or a source derivative varies. Static networks keep their cached factors.
 class SlopeCorners {
 public:
-    enum class Use { Transient, Adjoint, Shooting };
+    enum class Use { Transient, Adjoint, Shooting, StageCharge };
 private:
     friend class CapacitorCurrents;
     struct Drive {
@@ -38,7 +38,8 @@ private:
         struct Junction { int row, branch, plus, minus; };
         vector<Junction> junctions;
         Vec capacitance;
-        void load_junctions(const System& sys);
+        size_t voltage_entries = 0; // fixed tree stamp preceding the bias-dependent charge Jacobian
+        void load_charge(const System& sys);
         void remove_displacement(const Vec& f);
         vector<std::pair<int,int>> balance;
         struct Coil { const Device* d; int a, b; };
@@ -51,7 +52,9 @@ private:
             inputs.push_back({&d,p,n});
             sinusoidal |= d.source.wave == Wave::Sin;
         }
-        bool projects() const { return affine || sinusoidal || !moving.empty() || !junctions.empty() || !laws.empty(); }
+        bool projects() const {
+            return voltage_entries || affine || sinusoidal || !moving.empty() || !junctions.empty() || !laws.empty();
+        }
         bool current_network(const Circuit&, vector<int>* mapping, bool junction, bool external = false);
         void solve_slopes(double t, const Vec& x, Stats&, bool jump = false);
         bool solve(double t, Vec& x, Stats&, const Vec* f = nullptr);
@@ -78,6 +81,7 @@ private:
         bool factored = false;
     };
     std::unique_ptr<AffineAdjoint> adjoint;
+    bool prescribed_terminals(const Circuit&);
     bool affine(const Circuit&, vector<int>* mapping, Use);
     bool controlled(const Circuit&, vector<int>* mapping);
     bool voltage_jumps(const Circuit&);
@@ -92,12 +96,13 @@ public:
     bool supported() const { return complete && check_shift.empty(); }
     bool conditional() const { return complete && !check_shift.empty(); }
     bool projects() const { return capacitive.projects() || inductive.projects(); }
+    const Vec* prescribed_rate() const { return capacitive.voltage_entries ? &capacitive.rhs : nullptr; }
     bool projects_controls() const { return coupled && capacitive.projects(); }
     bool projects_voltage() const { return inductive.projects() || projects_controls(); }
     // In stage-adjoint mode a fixed C,V loop can project only independent
     // source currents. None enter a device law or carry stored charge.
     bool isolated_currents() const {
-        return complete && !coupled && inductive.outputs.empty() &&
+        return complete && !coupled && !prescribed_rate() && inductive.outputs.empty() &&
                !capacitive.outputs.empty() && capacitive.moving.empty() &&
                capacitive.junctions.empty() && capacitive.laws.empty();
     }

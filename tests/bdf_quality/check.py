@@ -857,6 +857,53 @@ R1 out 0 50
               1e-22, "C")
 
 
+def bipolar_cv(binary):
+    # Both reverse-biased junctions have C(V) = C0 / (1 - V/.75)^.33.
+    # Only Cbc contributes to Ic. At the midpoint of a -3 V ramp both
+    # have the same bias, with negligible reverse leakage (< 2 fA).
+    base = .045 / 3**.33
+    charge = 1.5e-9*.75*(3**.67-1)/.67
+    for method in ("bdf", "trap", "sdirk2"):
+        for sign, low, drive in ((1, "0", "b 0"), (-1, "ref", "ref b")):
+            # Reverse the source and translate the device during the
+            # sweep. The two slopes in Cbc*d(Vb-Vc)/dt must cancel.
+            reference = "Vref ref 0 pwl(0 .3 100n .4)" if sign < 0 else ""
+            row = execute(binary, f"""V1 {drive} pwl(0 0 100n {-3*sign})
+Q1 c b {low} qmod
+Vc c {low} 0
+{reference}
+.model qmod npn (is=1e-15 bf=100 cje=1n vje=.75 mje=.33 cjc=.5n vjc=.75 mjc=.33)
+.tran to=100n method={method} rtol=1e-7 atol=1e-12 maxsteps=5000
+.measure base i(V1) at=50n
+.measure collector i(Vc) at=50n
+.measure charge i(V1) integral to=50n
+""")
+            check(row, "base", sign*base, 1e-8, "A")
+            check(row, "collector", -base/3, 4e-9, "A")
+            check(row, "charge", sign*charge, 2e-16, "C")
+
+
+def gate_cv(binary):
+    # A centered difference of static gate charge shares the compact
+    # model, but uses neither its Jacobian nor transient current samples.
+    device = """Mn 0 g 0 0 nmod w=10u l=180n
+.model nmod nmos (level=54 vth0=.45 u0=.05)
+"""
+
+    def gate(v):
+        row = execute(binary, device+f"V1 g 0 {v}\n.op\n", "bias", "--json")
+        return row["devices"]["Mn"]["terminals"]["g"]["q"]
+
+    dv = 1e-5
+    current = -1.8e7*(gate(.9+dv)-gate(.9-dv))/(2*dv)
+    for method in ("bdf", "trap", "sdirk2"):
+        row = execute(binary, device+f"""V1 g 0 pwl(0 0 100n 1.8)
+.tran to=100n method={method} rtol=1e-9 atol=1e-12 maxsteps=40000
+.measure gate i(V1) at=50n
+""")
+        check(row, "gate", current, 2e-14, "A")
+
+
 def trap_reversal(binary):
     # A free RC node rules out the all-prescribed shortcut. The drain
     # and gate are still clamped. Use static current and one-sided
@@ -1067,8 +1114,10 @@ if __name__ == "__main__":
     for method in ("bdf", "trap"):
         superposition(args.binary, method)
     small_charge(args.binary)
+    bipolar_cv(args.binary)
     if args.compact:
         gate_corner(args.binary)
+        gate_cv(args.binary)
         compact(args.binary)
         compact_dispatch(args.binary)
         trap_reversal(args.binary)
