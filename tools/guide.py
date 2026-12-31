@@ -156,6 +156,29 @@ def project_files(root):
                 yield str(path.relative_to(root)), path.read_text(encoding="utf-8")
 
 
+def match_rank(path, match, query):
+    """Prefer likely definitions, diagnostic origins and headings to mentions."""
+    body = match.string
+    start, end = match.span()
+    left = body[body.rfind("\n", 0, start) + 1:start]
+    right = body[end:end + 1]
+    partial = bool(re.search(r"\w$", left) or re.match(r"\w", right))
+    if path.endswith(".md"):
+        if "tools/guide.py where" in left:
+            return None
+        primary = left.startswith("#")
+        preferred = path.startswith("docs/")
+    else:
+        # Recognize common declarations like 'struct Signal', 'def f' and 'bool f('.
+        primary = (re.fullmatch(r"\s*(?:enum class|class|struct|enum|def|async def)\s+", left)
+                   or left.endswith('throw Error("')
+                   or (right == "(" and re.fullmatch(
+                       r"\s*(?!return\b)(?:[\w:<>*&]+\s+)+", left)))
+        preferred = path.endswith(("/check.py", "/check.cpp"))
+    wrong_case = query.isidentifier() and match[0] != query
+    return partial, not primary, wrong_case, not preferred
+
+
 def matches(files, query):
     """Prefer named files to incidental mentions. Treat the user's text literally."""
     if not query:
@@ -174,13 +197,16 @@ def matches(files, query):
         needle = re.compile(r"\b" + words + r"\b", re.I)
     hits = {}
     for path, body in files.items():
-        if match := needle.search(body):
-            line = body.count("\n", 0, match.start()) + 1
-            if not (path.endswith(".md") and "tools/guide.py where" in body.splitlines()[line - 1]):
-                hits[path] = line
+        for match in needle.finditer(body):
+            rank = match_rank(path, match, query)
+            if rank is not None and (path not in hits or rank < hits[path][0]):
+                hits[path] = rank, match.start()
+                if not any(rank[:3]):
+                    break
     if not hits:
         raise ValueError(f"no match for {query!r} in code, tests or experiment notes")
-    return hits
+    return {path: files[path].count("\n", 0, hits[path][1]) + 1
+            for path in sorted(hits, key=lambda p: hits[p][0])}
 
 
 def includers(files, header):
@@ -211,16 +237,20 @@ def check_suggestions(runner, source, cases):
     lines = []
     checks = runner.catalog()
     by_name = runner.selectors(checks)
-    selected = {}
+    first = []
+    remaining = []
     reasons = {}
     drivers = [p for p in cases if p in by_name or not cases[p]]
     for path in drivers[:3] + list(source)[:3]:
         keys, reason = runner.recommendation(path, by_name)
         if reason:
             reasons[path] = reason
-        for key in keys:
-            for check in sorted(by_name[key]):
-                selected[check] = checks[check].source
+        # Give each file a place before a shared header fills the shortlist.
+        checks_for_path = [check for key in keys for check in sorted(by_name[key])]
+        if checks_for_path:
+            first.append(checks_for_path[0])
+            remaining.extend(checks_for_path[1:])
+    selected = dict.fromkeys(first + remaining)
     if selected:
         lines.append("Try       " + shlex.join(["python3", "tools/test.py", *list(selected)[:6]]))
     for path, reason in reasons.items():
@@ -228,7 +258,7 @@ def check_suggestions(runner, source, cases):
     if reasons or len(selected) > 6:
         path = next(iter(reasons or source or cases))
         lines.append("Inspect   " + shlex.join(["python3", "tools/test.py", "--why", path]))
-    return lines, next(iter(selected.values()), None)
+    return lines, checks[first[0]].source if first else None
 
 
 def where(root, query, runner):
@@ -274,6 +304,7 @@ def where(root, query, runner):
     if targets:
         for path, line in backlinks(files, targets):
             notes.setdefault(path, line)
+    related = set()
     if driver:
         for path, line in backlinks(files, {driver}):
             notes.setdefault(path, line)
@@ -283,13 +314,16 @@ def where(root, query, runner):
             if candidate in files:
                 notes.setdefault(candidate, 0)
                 targets.add(candidate)
+                related.add(candidate)
     # Keep historical replays discoverable without displacing the current contract.
     def rank(path):
         if path == "docs/errors.md" and query.upper().startswith("E_"):
             return 0
         if path.startswith(("docs/history/", "docs/research/")):
-            return 3
-        return 1 if path.startswith("docs/") else 2
+            return 5
+        if path in hits:
+            return 1 if path in related or path.startswith("docs/") else 2
+        return 3 if path in related and notes[path] else 4
 
     show("Read", {path: notes[path] for path in sorted(notes, key=rank)})
     questions = []
