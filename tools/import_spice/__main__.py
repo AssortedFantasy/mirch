@@ -1,4 +1,5 @@
-"""Inspect ngspice input without executing commands or running a simulator."""
+"""Inspect titled ngspice input without executing commands. Use --emit JOB to
+write a native Mirch .cir deck, not a checked .mi file."""
 from dataclasses import asdict
 import json
 from pathlib import Path
@@ -36,7 +37,7 @@ def describe(project, follow_includes):
         if project.library:
             print("Use --emit LIB to inspect the native definitions. Supply a separate circuit and analysis.")
         else:
-            print("Use --emit JOB to inspect the standalone native recipe. Check it with out/mirch --check -.")
+            print("Use --emit JOB to write a native .cir deck. Pipe it to mirch check - before solving.")
         print("Numerical methods and interpolation can differ. A recipe does not certify the answer.")
         for job in project.jobs:
             if not job.observations:

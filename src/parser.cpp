@@ -540,6 +540,11 @@ struct Observations {
             q.metric = phasor(type);
             if (q.metric != Metric::Value) type.resize(1);
         }
+        if (c.opt.analysis == Analysis::AC &&
+            (type == "db" || type == "mag" || type == "real" || type == "imag" ||
+             type == "phase" || type == "unwrapped"))
+            fail("put the AC probe first, e.g. .measure gain v(out) " + type +
+                 ". On a sweep try .meas ac g find vdb(out) at=1k", "E_PROBE");
         bind_probe(in,q,type);
         if (c.opt.analysis == Analysis::Op || c.opt.analysis == Analysis::DC || c.opt.analysis == Analysis::TF) return;
         if (c.opt.analysis == Analysis::AC || c.opt.analysis == Analysis::HB) {
@@ -2288,8 +2293,19 @@ struct Binding : CardBinding {
                 if (!nodes.emplace(lower(c.names[i]), i).second)
                     fail("private node conflicts with " + c.names[i], "E_DUPLICATE");
         }
-        if (!overrides.empty())
-            fail("unknown or inapplicable override " + overrides.begin()->first, "E_OVERRIDE");
+        if (!overrides.empty()) {
+            const auto& key = overrides.begin()->first;
+            string message = "unknown or inapplicable override " + key;
+            if (auto it = instances.find(key); it != instances.end()) {
+                const auto& d = c.devices[it->second];
+                message += ". Override a device field";
+                if (d.kind == Kind::R) message += " such as " + d.name + ".r=2k";
+                if (d.kind == Kind::C) message += " such as " + d.name + ".c=1n";
+                if (d.kind == Kind::L) message += " such as " + d.name + ".l=1u";
+                message += ". See mirch inspect DECK " + d.name;
+            }
+            fail(message, "E_OVERRIDE");
+        }
         for (auto& d : c.devices) {
             if ((d.kind == Kind::R || d.kind == Kind::C) && d.model.basic_card)
                 bind_passive_temperature(d, c.opt.temp_c);

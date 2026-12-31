@@ -279,8 +279,17 @@ bool write(const Observation& obs, const Circuit& c, int full_size, int count, i
 } // namespace
 
 int disturb_cli(int argc, char** argv) {
-    constexpr auto usage = "Usage: mirch --disturb LEVEL --watch FILE [--generic|--no-cut] DECK [NAME=VALUE ...]";
-    if (argc == 2 && help::option(argv[1])) { std::cout << usage << '\n'; return 0; }
+    constexpr auto usage = "Usage: mirch disturb LEVEL --watch FILE [--generic|--no-cut] DECK [NAME=VALUE ...]";
+    if (argc == 2 && help::option(argv[1])) {
+        std::cout << usage << R"(
+
+Watch transient voltages against one shared LEVEL. FILE contains unique
+non-ground node names separated by whitespace, e.g. y b a x.
+
+  mirch disturb .9 --watch examples/disturb/sharing.watch examples/disturb/sharing.cir
+)";
+        return 0;
+    }
     const auto start = Clock::now();
     bool solving = false;
     try {

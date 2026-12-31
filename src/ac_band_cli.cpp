@@ -61,8 +61,12 @@ bool report_ac_sweep(const Circuit& c, const AcSeries& series, const Stats& s, d
             if (q.band == Metric::Value) continue;
             const auto& r = series.observations[i];
             out << '\n' << q.name << "  ";
-            if (r.status != "ok") out << r.status;
-            else {
+            if (r.status != "ok") {
+                out << r.status;
+                if (r.status == "outside_sampled_band" && !points.empty())
+                    out << " (sampled " << points.front().value << " to " << points.back().value
+                        << " Hz. Use a grid that includes the requested frequency.)";
+            } else {
                 out << r.value << ' ' << unit(q);
                 if (r.hz && !q.frequency_crossing()) out << " at " << r.hz << " Hz";
                 if (r.lo < r.hi) out << "  [" << r.lo << ", " << r.hi << "] Hz";

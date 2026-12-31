@@ -15,11 +15,22 @@
 
 namespace mirch {
 namespace {
-constexpr auto usage = "usage: mirch --noise --input SOURCE [--band LO_HZ HI_HZ POINTS [--reference HZ]] "
+constexpr auto usage = "usage: mirch noise --input SOURCE [--band LO_HZ HI_HZ POINTS [--reference HZ]] "
     "[--source-resistor RNAME] [--kelvin T] [--mute-noise RNAME] [--inject-current-noise INAME A_PER_SQRT_HZ] "
     "[--contributors] [--cross FIRST SECOND] [--sampled] [--mi|--legacy] [--experiment NAME] "
     "[--junction-shot bidirectional|net] [--ask MEASUREMENT] [--observe NAME] [--record | --record-inputs] AC_DECK [NAME=VALUE ...]\n"
     "       mirch noise AC_DECK --difference FIRST SECOND LAG [--difference ...] [--aperture TIME] [--kelvin T]";
+
+int show_help() {
+    std::cout << usage << R"(
+
+Select an AC magnitude measurement with --observe NAME. Use the drive
+source name for --input. The logarithmic band includes both endpoints.
+
+  mirch noise bench/noise/divider.cir --input V1 --contributors
+)";
+    return 0;
+}
 
 void strings(std::ostream& out, const vector<string>& names) {
     out << '[';
@@ -319,7 +330,7 @@ int run(int argc,char** argv, AnalysisRecord& record, bool& solving) {
         };
         if (std::string_view(argv[i]) == "--json" || input.option(argc,argv,i)) continue;
         string arg=argv[i];
-        if (help::option(arg)) { std::cout << usage << '\n'; return 0; }
+        if (help::option(arg)) return show_help();
         if (record.option(arg)) continue;
         int start = i;
         if (options.option(arg,next)) {
@@ -352,7 +363,7 @@ bool stream_noise(BoundCase& bound, const vector<string>& args, bool& solving, c
 
 int noise_cli(int argc, char** argv, string& module) {
     AnalysisRecord record(module,"--noise");
-    if (argc == 2 && help::option(argv[1])) { std::cout << usage << '\n'; return 0; }
+    if (argc == 2 && help::option(argv[1])) return show_help();
     bool solving=false;
     try {
         return run(argc,argv,record,solving);

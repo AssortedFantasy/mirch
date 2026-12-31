@@ -15,7 +15,7 @@
 namespace mirch {
 namespace {
 using namespace tolerance;
-const char* usage = "usage: mirch --tolerance FRACTION DECK [--min VOLTS] [--max VOLTS] "
+const char* usage = "usage: mirch tolerance FRACTION DECK [--min VOLTS] [--max VOLTS] "
                     "[--vary RNAME=FRACTION]... [--witness FILE] [--refine] [--experiment NAME] "
                     "[--observe NAME] [NAME=VALUE ...]";
 
@@ -168,7 +168,16 @@ int run(int argc, char** argv, bool& solving) {
 } // namespace
 
 int tolerance_cli(int argc, char** argv) {
-    if (argc == 2 && help::option(argv[1])) { std::cout << usage << '\n'; return 0; }
+    if (argc == 2 && help::option(argv[1])) {
+        std::cout << usage << R"(
+
+Bound one .op voltage with independently varying resistors. FRACTION
+is relative, e.g. .01 allows each resistance to vary by 1 percent.
+
+  mirch tolerance .01 bench/fault/divider.cir --min .0009 --max .0011
+)";
+        return 0;
+    }
     bool solving = false;
     try {
         return run(argc,argv,solving);

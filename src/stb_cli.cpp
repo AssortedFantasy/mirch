@@ -211,7 +211,16 @@ int stb_cli(int argc, char** argv, string& module) {
             };
             if (input.option(argc,argv,i)) continue;
             string arg=argv[i];
-            if (help::option(arg)) { std::cout << usage << '\n'; return 0; }
+            if (help::option(arg)) {
+                std::cout << usage << R"(
+
+Insert the probe in series with the feedback path before closing the loop.
+Check the crossings in the chosen band. See docs/feedback.md.
+
+  mirch stb bench/stb/regulator.cir --probe Vloop --band 1 1Meg 91 --text
+)";
+                return 0;
+            }
             if (record.option(arg)) continue;
             int start=i;
             if (options.option(arg,next)) {
