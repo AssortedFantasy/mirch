@@ -240,9 +240,9 @@ bool pwm_rectifier(const Circuit& c) {
         for (int i : {a,b}) if (i>=0) connected[i]=true;
     }
     if (!storage || !load || !diode || !channel || laws.empty()) return false;
-    // A smooth source-referenced driver can charge its own gate.
-    // A knee upstream may still change the displacement current
-    // instantaneously. Keep current probes on the one-sided path.
+    // A continuous knee can change the displacement current instantly
+    // whether it occurs upstream or directly in a Vgs law. Only use
+    // the voltage path if the driver current is neither sensed nor metered.
     if (coupled ? overlap : (!winding || !overlap || !knots)) return false;
     if (overlap) for (const auto& q : c.queries)
         if (q.current || q.power || q.device_current>=0) return false;
@@ -280,8 +280,7 @@ bool pwm_rectifier(const Circuit& c) {
     for (const auto& d : c.devices) if (d.kind==Kind::NMOS || d.kind==Kind::PMOS) {
         const auto* drive=driven[d.pin[1]];
         if (!drive || !pulse[d.pin[1]]) return false;
-        if (overlap && (drive->pin[1]!=d.pin[2] || drive->physics->guarded ||
-                        drive->physics_count)) return false;
+        if (overlap && (drive->pin[1]!=d.pin[2] || drive->physics_count)) return false;
     }
     return !coupled || validate_couplings(c);
 }
@@ -2413,6 +2412,7 @@ public:
         // A growth request of 1.35 times one tick still rounds to one
         // tick, so carrying only that final interval can stall forever.
         double resume=0;
+        double knot=0;
         int order_limit=stats.bdf_order_limit;
         int retries=0;
         bool restart_trap=false;
@@ -2584,9 +2584,11 @@ public:
                     if (profile) ++profile->probe_retries;
                     if (++retries>80 || event<=t)
                         throw Error("E_SWITCH","Cannot locate behavioral knot at "+number(t)+" s.");
+                    knot=event;
                     h=event-t;
                     continue;
                 }
+                if (behavior.reaches_knot()) knot=end;
             }
             auto test = probe_limited ? TransientProfile::Current :
                         error ? TransientProfile::Projected : TransientProfile::Zero;
@@ -2748,7 +2750,11 @@ public:
                 pins=observations.terminals(x,tail);
                 readings=observations.values(t,x,sys,pins);
             }
-            if (subcycled || !arrival.empty()) {
+            // The Vgs slope can change even with continuous charge.
+            // Start a fresh stencil at a located knee so dense output
+            // on the outgoing side cannot use the incoming slope.
+            if (subcycled || !arrival.empty() || t==knot) {
+                if (t==knot) h=std::min(h,(edge-t)*c.opt.rtol);
                 past.clear();
                 start_flow=sys.f;
                 prior=1;

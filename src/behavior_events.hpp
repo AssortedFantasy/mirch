@@ -102,6 +102,15 @@ public:
     // A retry can expand a clipped probe, never past the original span.
     double boundary(const Vec& x, const Vec& first, const Vec& last,
                     bool absolute, double t, double end, bool accepted);
+    // The trial can land exactly on a continuous corner without a
+    // crossing retry. Ignore a control that stays on the threshold.
+    bool reaches_knot() const {
+        for (const auto& m : monitors)
+            for (size_t j=0; j<m.end.size(); ++j)
+                if (m.start[j]!=0 && m.end[j]==0 &&
+                    m.law->boundaries[j].surface==BehaviorLaw::Surface::Knot) return true;
+        return false;
+    }
     bool depart(bool& knot);
 };
 

@@ -1080,12 +1080,24 @@ at 8 µs changed from −2.509 V to −2.265 V.
 ### PWM with gate overlap charge
 
 For uncoupled windings, auto and BDF can also follow a continuous
-controller knee upstream of a smooth, stateless gate driver. Each
+controller knee upstream of or within a stateless gate driver. Each
 driver must prescribe Vgs directly. Level-1 gate overlap capacitance
 can draw current, but extra gate loads, current or power measurements,
 and feeding a floating gate back to the controller exclude this path.
 A change of command slope can change displacement current instantly.
 The interpolation check in this case is for voltage measurements.
+
+On `9cc8025` Yocto V8-01 stopped at the 50 ns start of a gate ramp.
+Allowing a direct LIMIT alone let the incoming BDF history carry a
+slope past the clamp. Vgs at 60.01 ns overshot 10 V by 3.74 mV.
+Restart the stencil after accepting a located knee, including an
+exact hit with no crossing retry. Run `python3 tests/bdf/check.py out/mirch`.
+Two 10 V pulses with 580 ns plateaus and 10 ns ramps give 11.8 µV·s.
+With the channel off and diode moved to the fixed rail, Cgd draws
+20 mA during a rise. The parallel RLC response predicts 9.81353169 V
+at 60 ns and BDF agrees within 0.1 µV. Removing Cgd leaves Cgs
+charging through the driver and the original output at 10 V.
+The voltage checks do not establish one-sided branch currents at a knee.
 
 In Yocto 28 on `9b484b9`, SDIRK2 needed 6,181,662 steps to reach
 200 µs. Projected BDF took 288,735. Its 160–200 µs average was

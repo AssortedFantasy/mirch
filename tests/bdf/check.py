@@ -1381,6 +1381,59 @@ for outside in (floating_pi.replace("Bdriver gate x", "Bdriver gate 0"),
     assert run(outside, "tran.method=bdf", status="failed") == "E_OPTION"
 
 
+# The ideal driver charges Cgs locally. Only Cgd can move the output.
+# Reusing the incoming BDF polynomial can add millivolts to a clamped
+# voltage just after a change of slope.
+clipped_gate = """.model sw nmos level=1 kp=10m vto=1 cgs=50p cgd=20p
+.model catch d is=1p rs=.05 cjo=10p
+Vin rail 0 10
+L1 rail x 10u
+Vtri tri 0 pulse(0 5 0 100n 100n 500n 1u)
+Bdrive gate x v=10*limit((v(tri)-2.5)*2,0,1)
+M1 rail gate x x sw w=100u l=1u
+D1 0 x catch
+C1 x 0 1u
+R1 x 0 10
+.tran to=2u rtol=1e-5 atol=1e-8
+.measure rise v(gate,x) at=50.01n
+.measure high v(gate,x) at=60.01n
+.measure fall v(gate,x) at=640.01n
+.measure low v(gate,x) at=1650.01n
+.measure area v(gate,x) integral
+.measure dip v(x) at=60n
+.measure peak v(x) at=650n
+"""
+row = run(clipped_gate)
+for key, value in (("rise", .01), ("high", 10), ("fall", 9.99), ("low", 0)):
+    check(row, key, value, 1e-8)
+check(row, "area", 2*590e-9*10, 1e-14)
+# Put the clamp at an accepted carrier sample on the original grid.
+# Even if no clipping retry fires, Vgs must rise by 10 mV in 10 ps.
+threshold = .40304239225387839
+aligned = (clipped_gate.replace("v(tri)-2.5", f"v(tri)-{threshold}")
+           .replace("at=50.01n", f"at={threshold*100e-9/5 + 10e-12}"))
+check(run(aligned), "rise", .01, 1e-8)
+nested = clipped_gate.replace("limit((v(tri)-2.5)*2,0,1)", "min(1,max(0,(v(tri)-2.5)*2))")
+fine = run(nested, "tran.method=bdf", "tran.rtol=1e-7", "tran.atol=1e-10")
+local = run(clipped_gate.replace("cgd=20p", "cgd=0"))
+for key in ("dip", "peak"):
+    check(row, key, fine["results"][key]["value"], 1e-8)
+    check(local, key, 10, 1e-10)
+for outside in (clipped_gate + ".measure current i(Bdrive) max\n",
+                clipped_gate.replace("limit((v(tri)-2.5)*2,0,1)", "if(v(tri)>2.5,1,0)")):
+    assert run(outside, "tran.method=bdf", status="failed") == "E_OPTION"
+
+# With the channel off and diode on the fixed rail, the rising ramp
+# draws Cgd*dVgs/dt = 20 mA from a parallel RLC for exactly 10 ns.
+linear_gate = (clipped_gate.replace("vto=1 ", "vto=12 ").replace("D1 0 x", "D1 0 rail")
+               .replace("C1 x 0 1u", "C1 x 0 1n").replace("R1 x 0 10", "R1 x 0 100"))
+cap = 1e-9 + 20e-12
+decay = 1/(2*100*cap)
+omega = math.sqrt(1/(10e-6*cap) - decay**2)
+dip = .02*math.exp(-decay*10e-9)*math.sin(omega*10e-9)/(omega*cap)
+check(run(linear_gate), "dip", 10-dip, 1e-7)
+
+
 # With no trigger the DC solution is constant, even on the unstable
 # middle branch of the comparator. A 1 mV input ramp selects a side.
 relay = """.model sw nmos vto=1.5 kp=50m lambda=.01 cgs=20p cgd=5p

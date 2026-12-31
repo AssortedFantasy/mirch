@@ -398,7 +398,9 @@ a nonlinear control. Refine `maxstep` below the fastest input feature
 to check the result. BDF supports continuous corners such as LIMIT for
 [PWM controllers](../tests/bdf/README.md#continuous-pwm-controllers)
 on coupled MOS converters with unloaded gates and on uncoupled
-converters with smooth gate drivers and voltage measurements.
+converters with [source-referenced gate drivers](../tests/bdf/README.md#pwm-with-gate-overlap-charge)
+and voltage measurements. With MOS1 overlap capacitance, the stateless
+driver can include a continuous clamp directly in its Vgs law.
 Other behavioral event surfaces still require SDIRK2.
 
 Transient sensitivity treats some continuous `IF` and `?:` expressions
