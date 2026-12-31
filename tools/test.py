@@ -396,6 +396,7 @@ INPUTS = expand({
     "bench/verify/audit.py bench/verify/benchmark.py bench/verify/runner.py": "bench/verify",
     "bench/verify/weak_ac.py": "bench/weak-ac bench/verify",
     "bench/verify/sensor_compare.py bench/verify/sharing.py": "bench/verify",
+    "tools/spef.py python/mirch/spef.py python/mirch/_spef_reader.py python/mirch/_spef_stitch.py": "spef",
     "python/mirch/coupled.py": "coupled",
     "python/mirch/_channel_passivity.py python/mirch/_channel_ladder.py "
     "python/mirch/_channel_loewner.py python/mirch/_channel_storage.py "
@@ -433,6 +434,8 @@ def mapping(path, by_name):
         return (path,), ""
     if path == "src/meter.hpp":
         return SOURCE_CHECKS["meter"], "shared measurement interface"
+    if path.startswith("examples/spef/"):
+        return ("spef",), ""
     if path.startswith("python/mirch/"):
         consumers = ("python", "session", "study", "decision", "stream")
         for extra in ("feedback", "comparison", "eye", "mismatch"):

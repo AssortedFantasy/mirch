@@ -13,7 +13,7 @@ checks and callers, or replace the filename with an identifier or diagnostic.
 | Change | Start here | Follow through |
 |---|---|---|
 | Command or output | [main.cpp](../src/main.cpp), `cli_route.hpp`, `cli_help.hpp` | `*_cli.cpp`, `terminal.cpp`, `inspect.cpp`, `record.cpp`, `error_cli.cpp` |
-| Parse a deck | [parser.cpp](../src/parser.cpp), `native_*`, `hierarchy.cpp` | `mi_reader.cpp`, `mi_elaborate.cpp`, `mi_experiment.cpp` for checked input |
+| Parse a deck | [parser.cpp](../src/parser.cpp), `native_*`, `hierarchy.cpp`, `stitch.cpp` | `mi_reader.cpp`, `mi_elaborate.cpp`, `mi_experiment.cpp` for checked input |
 | Bind or reuse | [frontend.cpp](../src/frontend.cpp), `circuit.hpp` | `session*`, `prepared.hpp`, `compiled_plan.cpp` |
 | Device law | [device.cpp](../src/device.cpp), `constitutive.cpp` | `bipolar*`, `junction_diode*`, `behavior*`, `physics_*`, `bsim*`, `osdi*`, `compact_*` |
 | Linear solve | [linear.cpp](../src/linear.cpp), `nodal_linear.cpp` | `system.hpp`, `csc.hpp`, `contact_*`, `stamp.hpp` |

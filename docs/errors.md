@@ -55,6 +55,7 @@ The message identifies the particular cause within a group.
 | `E_BEHAVIOR`, `E_POLY`, `E_STORAGE` | Check expression support, affine terms and positive differential capacitance or inductance. |
 | `E_WAVEFORM`, `E_SWITCH`, `E_THERMAL`, `E_COUPLING` | Check source knots, switching law, thermal connections or mutual inductance matrix. |
 | `E_ASK`, `E_MEASURE`, `E_PROBE`, `E_WINDOW` | Check [probe syntax](measure.md), analysis, device support and saved interval. |
+| `E_STITCH` | Check [SPEF connections](spef.md), instance paths and terminal names against the original net. |
 | `E_STEP_PLAN`, `E_COMPARE`, `E_PDK`, `E_CHANNEL`, `E_SPEF` | Check the [host command](interface.md#host-commands) inputs and file format. |
 
 ### Solves and output
