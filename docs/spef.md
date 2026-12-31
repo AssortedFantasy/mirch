@@ -30,6 +30,75 @@ top/rx:D0, `b` to B and `z` to top/rx:D1. Connect your transistor
 drains and receiver gates in place of those nodes. Remove the original
 ideal connection between each driver and load or it will bypass the wire.
 
+## Insert wiring into a transistor deck
+
+The [two-receiver path](../examples/spef/path.cir) contains ordinary
+inverters. Both receivers still say `mid`. The generated include
+separates those terminals when the hierarchy is expanded.
+
+```sh
+mkdir -p out/path
+cp examples/spef/path.cir out/path/
+out/mirch spef examples/spef/path.spef --corner typ --stitch wires > out/path/path.inc
+out/mirch run out/path/path.cir
+out/mirch run out/path/path.cir Xwires.R33.r=2k
+```
+
+With ideal wiring (omit the include), both outputs rise through 0.5 V at
+150.74 ps. The [extraction](../examples/spef/path.spef) gives these
+crossings. The delay difference comes from the two branches of the tee.
+The transistor models and stimulus stay fixed.
+
+| RC column | Driver falls | Near output rises | Far output rises |
+|---|---:|---:|---:|
+| min | 155.09 ps | 227.45 ps | 270.28 ps |
+| typ | 156.00 ps | 235.28 ps | 308.97 ps |
+| max | 155.44 ps | 237.36 ps | 375.53 ps |
+
+`--stitch NAME` emits the subcircuit **and** its
+[checked connections](hierarchy.md#split-an-ideal-net-at-cell-terminals).
+Do not add a second X call. Pass `--json` for `include`, `bindings` and
+`host_nodes`. Probe `v(Xpath.mid)` at the driver or `v(Xwires.p1)` at
+the far gate. The original measurement names and device edit paths still
+work. The [test](../tests/spef/stitch.py) compares all three columns to
+a manually wired tee and checks that a failed rebind cannot poison reuse.
+
+For a name such as `path/far:A`, the default target is
+`Xpath.Xfar.A`. The declared hierarchy divider separates instances.
+The last delimiter separates the formal pin. A single top-level port
+keeps its testbench node. Otherwise the sole output pin keeps the old net
+name, including for existing voltage measurements. Use `--bindings FILE`
+to override those choices with JSON. Supply only entries you use.
+
+```json
+{
+  "nets": {"path/mid": "Xcore.clock"},
+  "instances": {"path/tx": "Xcore.Xdrv", "path/near": "Xcore.Xtap"},
+  "pins": {"path/far:A": "Xcore.Xload.IN"},
+  "cells": {"inv": "inverter"},
+  "anchors": {"path/mid": "path/tx:Y"}
+}
+```
+
+A `pins` entry supplies the full target, including the formal pin.
+A `cells` entry translates the expected `*D` type. Use `anchors` for
+internal nets without a unique output. Native names are case insensitive.
+Map names containing escapes or punctuation outside the native subset
+explicitly. Unknown, repeated or unused mapping keys are errors.
+
+```python
+from mirch.spef import read_spef
+
+network = read_spef("examples/spef/path.spef", corner="typ").extract()
+link = network.stitch("wires")  # also accepts bindings=... and instance=...
+print(link.nodes["path/far:A"])  # Xwires.p1
+print(link.deck)
+```
+
+Stitching needs explicit X instances, one or more instance pins per
+net and at most one external port. For a cut with independently driven
+external plates use `--emit` and supply the plate voltages explicitly.
+
 ## Find a victim and its neighbors
 
 ```sh

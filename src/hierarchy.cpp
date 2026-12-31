@@ -1,4 +1,5 @@
 #include "hierarchy.hpp"
+#include "stitch.hpp"
 #include "affine_source.hpp"
 #include "conditional.hpp"
 #include "parameter_arithmetic.hpp"
@@ -335,6 +336,7 @@ struct Expansion {
     std::deque<Definition> storage;
     vector<Line> result;
     std::unordered_set<string> roots;
+    Stitch* stitch=nullptr;
 
     // Pass one gathers declarations without instantiating library cells.
     // Each definition belongs to its declaring scope. The deque keeps
@@ -468,11 +470,15 @@ struct Expansion {
             auto name = identifier(in);
             char tag = lower(name)[0];
             if (tag != 'x') {
+                auto terminal=[&](View pin) {
+                    auto node=parent.node(checked_name(pin,depth>0));
+                    return stitch ? stitch->terminal(std::move(node),parent.path) : std::move(node);
+                };
                 if (result.size() >= limit) too_large();
                 statistics::Site distribution(parent.path, name, 'd');
                 if (affine_source(Cursor{line.text})) {
                     lower_affine(Cursor{line.text}, line.scope,
-                        [&](Cursor& pins) { return parent.node(checked_name(pins.name(),depth>0)); },
+                        [&](Cursor& pins) { return terminal(pins.name()); },
                         [&](View token) { return parent.format_number(parent.eval(token, 0)); },
                         [&](string text) {
                             if (result.size() >= limit) too_large();
@@ -484,9 +490,7 @@ struct Expansion {
                 }
                 if (behavioral(tag, in)) {
                     sources.scoped.emplace(result.size(),sources.read(tag,in,
-                        [&](View pin) {
-                            return parent.node(checked_name(pin,depth>0));
-                        },
+                        terminal,
                         [&](View token) { return parent.eval(token); },parent.declared("pi")));
                     result.push_back(line);
                     return;
@@ -510,10 +514,14 @@ struct Expansion {
                     }
                 }
                 for (int i = 0; i < pins; ++i) {
-                    auto pin = tag == 'k' ? in.name() : checked_name(in.name(),depth>0);
+                    auto pin = in.name();
                     // K names local or descendant winding devices. An identically named
                     // port must never redirect a magnetic reference.
-                    if (depth) text += " " + (tag == 'k' ? string(pin) : parent.node(pin));
+                    if (depth) text += " " + (tag == 'k' ? string(pin) : terminal(pin));
+                    else if (tag!='k') {
+                        if (stitch) terminal(pin);
+                        else checked_name(pin);
+                    }
                 }
                 if (depth) {
                     // Keep voltage-source and model names out of parameter substitution.
@@ -542,6 +550,7 @@ struct Expansion {
                         def.enclosing ? &parent : nullptr, parent.legacy};
             child.nets.reserve(args.size());
             for (auto node : args) child.nets.push_back(parent.node(node));
+            if (stitch) stitch->connect(path,def.name,def.ports,child.nets);
 
             // ngspice 47 redirects even an explicitly connected port to the
             // global of the same name. A different actual can silently put
@@ -921,9 +930,11 @@ void index_library(std::span<const Line> definitions, const FunctionScope& globa
 vector<Line> expand(const vector<Line>& raw, std::deque<string>& generated,
                     Map<double>& overrides, const GlobalScope& parameters,
                     vector<Group>& groups, const vector<Line>& queries, Map<ReplicaAlias>& aliases,
-                    vector<Line>& models, BehaviorMap& sources, bool legacy) {
+                    vector<Line>& models, BehaviorMap& sources, bool legacy, const vector<Line>& stitches) {
     Expansion expansion{generated, models, sources, {}, {}, {}, {}};
     expansion.index(raw);
+    Stitch plan(stitches,expansion.roots,parameters.nodes);
+    if (!stitches.empty()) expansion.stitch=&plan;
     Scope root{{}, nullptr, {}, {}, overrides, parameters, nullptr, legacy};
     Banks banks{expansion, root, aliases, {}, {}};
     if (!groups.empty()) banks.selected = requests(overrides, queries);
@@ -939,6 +950,10 @@ vector<Line> expand(const vector<Line>& raw, std::deque<string>& generated,
         if (token == ".subckt") ++nesting;
         else if (token == ".ends") --nesting;
         else if (!nesting) expansion.emit(raw[i], root, 0);
+    }
+    if (expansion.stitch) {
+        for (auto line:plan.instances(generated)) expansion.emit(line,root,0);
+        plan.finish();
     }
     groups = std::move(banks.output);
     if (expansion.result.empty()) error("no devices outside .subckt definitions");

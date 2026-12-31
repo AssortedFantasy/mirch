@@ -96,6 +96,40 @@ always meet at `v(X1.mid)`. Use the prefix on every such connection.
 An unprefixed `mid` still follows the ordinary lookup rules. The private
 name cannot be ground, a formal port or a path into another instance.
 
+## Split an ideal net at cell terminals
+
+The [SPEF generator](spef.md#insert-wiring-into-a-transistor-deck)
+can emit these native cards. For example, suppose `Xtx` and `Xrx` inside
+`Xpath` share the local node `mid` through pins Y and A respectively.
+
+```spice
+.subckt wire near far
+Rtrace near far 120
+Cload far 0 25f
+.ends
+.stitch Xroute wire Xpath.mid near=Xpath.Xtx.Y(inv) far=Xpath.Xrx.A(inv)
+```
+
+This places one `Xroute` of type `wire`. The first assignment keeps
+the logical node `Xpath.mid`. The second moves the receiver terminal
+to `Xroute.far`. Probe either node or edit `Xroute.Rtrace.r`. For a
+top-level input `clk` driven by a voltage source, use e.g.
+`.stitch Xroute wire clk near=port far=Xrx.A(inv)` instead.
+Only a `port` anchor admits direct top-level device connections.
+
+Use one row per logical net. Repeat the instance and definition for
+additional rows of the same coupled subcircuit. Every formal of the
+wire must occur once. A suffix like `(inv)` checks the target cell's
+type. Port order inside either definition is immaterial. Connections
+are checked after conditional instance selection and before simulation.
+A missing or unused pin, changed cell, wrong original net or additional
+unlisted load can invalidate the annotation. Fix the indicated source
+line before trusting its timing.
+
+These declarations are top level in native decks. Ground, global nodes,
+`.parallel` replicas and legacy input are excluded. An included file
+uses the same lookup as the surrounding deck.
+
 ## Select a circuit at elaboration
 
 Use `.if` to choose which elements exist for a given set of parameter

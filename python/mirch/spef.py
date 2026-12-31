@@ -165,7 +165,10 @@ class Component:
 class Network:
     def __init__(self, spef, selected, boundary):
         self.nets = tuple(n for n in spef.nets if n in selected)
-        self.pins = tuple(p for n in self.nets for p in spef.nets[n].pins)
+        self._by_net = {n: tuple(spef.nets[n].pins) for n in self.nets}
+        self._divider = spef.headers.get("*DIVIDER", "/")
+        self._delimiter = spef.headers.get("*DELIMITER", ":")
+        self.pins = tuple(p for pins in self._by_net.values() for p in pins)
         self.internal = {k: v for n in self.nets for k, v in spef.nets[n].internal.items()}
         self.outside = {}
         if boundary == "ports":
@@ -300,6 +303,13 @@ class Network:
             lines.append(f"{c.name} {node(c.a)} {node(c.b)} {c.value!r}")
         lines.append(f".ends {name}")
         return "\n".join(lines) + "\n"
+
+    def stitch(self, name="wires", *, instance=None, bindings=None):
+        """Build an include that checks and separates existing X terminals at elaboration."""
+        from ._spef_stitch import stitch
+        _identifier(name)
+        return stitch(self, name, "X"+name if instance is None else instance,
+                      {} if bindings is None else bindings)
 
     def instance(self, bindings, *, name="wires", instance="Xwire"):
         """Connect pins by exact SPEF spelling. Require all bindings, including open ends."""

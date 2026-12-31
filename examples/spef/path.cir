@@ -1,0 +1,26 @@
+* One driver, two receivers, one logical net. Generate path.inc with
+* mirch spef path.spef --corner typ --stitch wires > path.inc
+.include "path.inc"
+.model n nmos (level=1 vto=.35 kp=180u lambda=.02)
+.model p pmos (level=1 vto=-.35 kp=90u lambda=.02)
+.subckt inv A Y supply
+Mn Y A 0 0 n w=2u l=180n
+Mp Y A supply supply p w=4u l=180n
+Cgate A 0 3f
+Cdrain Y 0 1f
+.ends inv
+.subckt pipeline A N F vdd
+Xtx A mid vdd inv
+Xnear mid N vdd inv
+Xfar mid F vdd inv
+.ends pipeline
+Xpath source near far vp pipeline
+Vdd vp 0 1
+Vin source 0 pulse(0 1 100p 20p 20p 2n 5n)
+Cnear near 0 15f
+Cfar far 0 15f
+.tran to=1n rtol=1e-6 atol=1e-9
+.measure launch v(Xpath.mid) fall=1 level=.5
+.measure near v(near) rise=1 level=.5
+.measure far v(far) rise=1 level=.5
+.end

@@ -24,6 +24,23 @@ def describe(data, name):
                 resistors=len(net.resistors), internal={k: asdict(v) for k, v in net.internal.items()})
 
 
+def bindings(path):
+    def object_map(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise SpefError(f"repeated key {key!r} in {path}")
+            result[key] = value
+        return result
+
+    if path is None:
+        return {}
+    data = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=object_map)
+    if not isinstance(data, dict):
+        raise SpefError(f"{path}: expected an object of binding maps")
+    return data
+
+
 def main():
     cli = Parser(prog="mirch spef", description=__doc__, allow_abbrev=False,
                  epilog="Inspect a net first. Include its aggressors with more --net options "
@@ -35,6 +52,10 @@ def main():
     mode.add_argument("--list", action="store_true", help="list net names in file order")
     mode.add_argument("--emit", metavar="NAME", action=Once,
                       help="write an include-ready definition with pin comments")
+    mode.add_argument("--stitch", metavar="NAME", action=Once,
+                      help="write a checked include connecting existing X terminals")
+    cli.add_argument("--bindings", metavar="FILE", action=Once,
+                     help="JSON maps for nets, instances, pins, cells or anchors with --stitch")
     cli.add_argument("--net", action="append", metavar="NET",
                      help="select exact expanded SPEF name (repeatable)")
     cli.add_argument("--hops", type=int, action=Once, help="grow extraction by coupling hops")
@@ -44,19 +65,28 @@ def main():
     args = cli.parse_args()
     if args.list and args.net:
         cli.error("use --list or --net")
-    if args.emit is None and (args.boundary is not None or args.hops is not None):
-        cli.error("--boundary and --hops require --emit NAME")
+    if args.emit is None and args.stitch is None and (args.boundary is not None or args.hops is not None):
+        cli.error("--boundary and --hops require --emit NAME or --stitch NAME")
+    if args.bindings is not None and args.stitch is None:
+        cli.error("--bindings requires --stitch NAME")
     try:
         data = read_spef(sys.stdin if args.path == "-" else args.path, corner=args.corner)
         result = dict(status="ok", design=data.headers.get("*DESIGN"), corner=data.corner,
                       design_flow=data.headers.get("*DESIGN_FLOW"), units=data.units,
                       net_count=len(data.nets), mirrored_copies=data.mirrors)
-        if args.emit is not None:
+        if args.emit is not None or args.stitch is not None:
             network = data.extract(*(args.net or ()), hops=args.hops or 0,
                                    boundary=args.boundary or "error")
-            deck = network.subckt(args.emit)
+            if args.stitch is not None:
+                link = network.stitch(args.stitch, bindings=bindings(args.bindings))
+                deck = link.deck
+                result.update(instance=link.instance, bindings=link.bindings, host_nodes=link.nodes,
+                              include=deck)
+            else:
+                deck = network.subckt(args.emit)
+                result["subckt"] = deck
             if args.json:
-                result.update(network.manifest(), subckt=deck)
+                result.update(network.manifest())
             else:
                 print(deck, end="")
                 return 0

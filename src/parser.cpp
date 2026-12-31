@@ -99,7 +99,7 @@ struct Deck : Elements {
     std::deque<File> files;
     std::deque<string> continued;
     vector<Line> analyses, queries, cascades, temperatures, prebias, nodesets;
-    vector<Line> options, initial_conditions;
+    vector<Line> options, initial_conditions, stitches;
     Map<Param> params;
     StepPlan steps;
     Functions functions;
@@ -297,6 +297,10 @@ struct Deck : Elements {
                     if (keyword == ".parallel") {
                         groups.push_back({line, devices.size(), 0});
                         parallel = true;
+                    } else if (keyword == ".stitch") {
+                        if (legacy) fail(".stitch uses native terminal names", "E_STITCH");
+                        stitches.push_back(line);
+                        in.text={};
                     } else if (keyword == ".global") {
                         declare_global(in);
                         return;
@@ -2234,6 +2238,8 @@ struct Binding : CardBinding {
         // init=given, converting it to a capacitor would impose zero volts
         // even when another device supplies a nonzero initial condition.
         behaviors.branch_charge = !c.opt.given;
+        if (!deck.stitches.empty() && (!elements.hierarchy || !elements.groups.empty()))
+            fail(".stitch requires explicit X instances without .parallel","E_STITCH");
         if (elements.hierarchy) {
             std::deque<string> generated;
             auto groups = elements.groups;
@@ -2242,7 +2248,7 @@ struct Binding : CardBinding {
                                {[&](View token) { return value(token); },
                                 [&](const string& name) { return params.contains(name); },
                                 function_scope(), elements.global_nodes},
-                               groups, queries, aliases, models, behaviors, deck.legacy);
+                               groups, queries, aliases, models, behaviors, deck.legacy, deck.stitches);
             for (const auto& line : models)
                 line.parse([&](Cursor& in) { model(in, line, nullptr, &scoped); });
             place(flat, groups);

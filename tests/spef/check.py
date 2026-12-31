@@ -10,6 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
+import stitch
 from mirch.spef import read_spef, SpefError
 
 exe = Path(sys.argv[1]).resolve()
@@ -260,3 +261,5 @@ assert parse(source.replace("*PORTS", "*PORTS\nunused O")).extract().nodes == w.
 triplets = source.replace("*3:D0 *3:D1 50", "*3:D0 *3:D1 30:50:70").replace(
     "*3:D1 *3:D0 50", "*3:D1 *3:D0 30:50:90")
 rejects("conflicting", lambda: parse(triplets, corner="typ"))
+
+stitch.check(exe, example, pair, invoke, solve, rejects)

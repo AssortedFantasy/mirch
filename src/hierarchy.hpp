@@ -38,6 +38,6 @@ void index_library(std::span<const Line> definitions, const FunctionScope& globa
 vector<Line> expand(const vector<Line>& raw, std::deque<string>& generated,
                     Map<double>& overrides, const GlobalScope& parameters,
                     vector<Group>& groups, const vector<Line>& queries, Map<ReplicaAlias>& aliases,
-                    vector<Line>& models, BehaviorMap& sources, bool legacy);
+                    vector<Line>& models, BehaviorMap& sources, bool legacy, const vector<Line>& stitches);
 
 } // namespace mirch::input
