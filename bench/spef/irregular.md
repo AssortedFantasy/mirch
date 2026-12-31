@@ -139,3 +139,24 @@ Absolute discrepancies stayed below 0.17 pV and 9 × 10⁻²⁵ V·s. This
 tests the lumped RC equations. A physical interconnect at these edge
 rates can need inductance, propagation delay and frequency-dependent
 losses.
+
+## Replace a long wire by a wide load
+
+```sh
+python3 bench/spef/refine.py 5 --fanout 65535
+python3 bench/spef/refine.py 10 --fanout 29127
+```
+
+Replicate the ladder, sharing its first tap. The first resistance
+divides by the branch count and its capacitance multiplies by the
+same count. KCL gives exactly the original response on every arm.
+The test still uses the first and last tap predictions above.
+
+A serial binary64 dot product and a long sum of children at the hub
+lost enough precision to reject the fast path on the larger examples.
+Correcting only one of those sums left the 65,535-arm case unresolved.
+Use a balanced dot product with short independent sums and compensate
+the transpose tree sweep. In one Linux x86-64 run the two examples
+used 5 and 10 modes for 262,141 and 262,144 retained nodes, respectively.
+The larger absolute voltage difference was 0.34 fV. These arms have
+identical parameters. Changing a single wire can excite extra modes.

@@ -2,6 +2,7 @@
 #include "extraction/rc_mesh.hpp"
 #include "node_groups.hpp"
 #include "wide_float.hpp"
+#include <type_traits>
 
 // Coordinates shared by the RC tree and mesh solvers. In y=B^-1 v,
 // the resistive energy is ||y||^2 and storage is M=B^T C B.
@@ -20,11 +21,12 @@ struct Metric {
     // The tree sweeps are prefix sums and subtree sums. For the
     // lifted modes, carry the error of every addition as a separate
     // tail until the last use. Binary64 residuals already keep two
-    // words. The candidate basis only needs ordinary arithmetic.
+    // words. In a candidate basis the transpose can also collect
+    // every branch of a wide fan-out into a single binary64 row.
     bool long_tree() const { return !mesh && !narrow && n>=512; }
 
-    static Real remainder(Real a,Real b,Real sum) {
-        Real part=sum-a;
+    template<class T> static T remainder(T a,T b,T sum) {
+        T part=sum-a;
         return (a-(sum-part))+(b-part);
     }
 
@@ -118,15 +120,15 @@ struct Metric {
 
     template<class T> void transpose(vector<T>& z) const {
         if (mesh) return mesh->transpose(mesh->base,z);
-        if constexpr (std::is_same_v<T,Real>) if (long_tree()) {
-            Row tail(n);
+        if constexpr (std::is_floating_point_v<T>) if (n>=512) {
+            vector<T> tail(n);
             for (int i=n-1; i>=0; --i) {
                 if (int p=parent[i]; p>=0) {
-                    Real sum=z[p]+z[i];
+                    T sum=z[p]+z[i];
                     tail[p]+=tail[i]+remainder(z[p],z[i],sum);
                     z[p]=sum;
                 }
-                z[i]=(z[i]+tail[i])*root_r[i];
+                z[i]=(z[i]+tail[i])*T(root_r[i]);
             }
             return;
         }

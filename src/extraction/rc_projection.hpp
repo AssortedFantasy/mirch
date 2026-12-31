@@ -6,8 +6,25 @@
 // subspace is only a proposal. Check it in the original equations before
 // using any of its poles or reporting a measurement.
 namespace mirch::extraction::rc {
+// Many identical branches can have a large common component. A
+// serial dot product can lose small differences during the two
+// orthogonalization passes. Split large sums into balanced blocks.
+// Within a block keep independent lanes for vectorization.
+inline double block_dot(const double* a,const double* b,int n) {
+    if (n>128) {
+        const int k=n/2;
+        return block_dot(a,b,k)+block_dot(a+k,b+k,n-k);
+    }
+    double sum[8]{};
+    int i=0;
+    for (;i+8<=n;i+=8)
+        for (int j=0;j<8;++j) sum[j]+=a[i+j]*b[i+j];
+    for (;i<n;++i) sum[0]+=a[i]*b[i];
+    return ((sum[0]+sum[1])+(sum[2]+sum[3]))+((sum[4]+sum[5])+(sum[6]+sum[7]));
+}
 inline double dot(const Vec& a,const Vec& b) {
-    return std::inner_product(a.begin(),a.end(),b.begin(),0.);
+    return a.size()<512 ? std::inner_product(a.begin(),a.end(),b.begin(),0.) :
+                          block_dot(a.data(),b.data(),int(a.size()));
 }
 
 // For (I + M/s) replace C by its diagonal D only in the preconditioner.
