@@ -74,6 +74,9 @@ def check(work):
         half = 120e-9 + 1e-6 * math.log(-2 * math.expm1(-0.02) / 0.02)
         assert math.isclose(answer["results"]["half"]["value"], half, rel_tol=1e-5), answer
 
+    for binary in (cli, kit / "bin/mirch"):
+        run(sys.executable, "-I", ROOT / "bench/qualification/check.py", binary)
+
     probe = work / "check_api.py"
     shutil.copyfile(ROOT / "packaging/check_api.py", probe)
     run(python, "-I", probe, kit, VERSION, digest, "wheel", PATH=str(work))
