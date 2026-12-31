@@ -1,6 +1,7 @@
 #include "event_charge.hpp"
 #include "bipolar.hpp"
 #include "compiled_plan.hpp"
+#include "device_plan.hpp"
 #include "junction_diode.hpp"
 #include "storage.hpp"
 
@@ -119,7 +120,28 @@ void EventCharge::verify(const Circuit& c, const Vec& x) const {
         // input. Bound its effect in coulombs with the terminal tangent.
         for (auto [i,j,g] : snapshot.s.dq)
             if (i == row) scale += std::abs(g*x[j]);
-        if (!std::isfinite(scale) || !(std::abs(right-q) <= 256*eps*scale))
+        double allowance = 256*eps*scale;
+#ifdef MIRCH_BSIM4
+        // BSIM4 swaps source and drain at Vds=0. On reversal a different
+        // terminal gets its charge by conservation. Include the rounding
+        // of those sums even when the resulting charge nearly cancels.
+        if (d->bsim && std::abs(right-q) > allowance) {
+            auto pins = bsim_intrinsic_pins(*d);
+            auto reversed = [&](const Vec& state) {
+                double vds = get(state,pins[0]) - get(state,pins[2]);
+                return d->kind == Kind::PMOS ? vds > 0 : vds < 0;
+            };
+            if ((row == pins[0] || row == pins[2]) && reversed(left) != reversed(x)) {
+                double total = 0, norm = 0;
+                for (int i : snapshot.rows) {
+                    total += snapshot.s.q[i];
+                    norm += std::abs(snapshot.s.q[i]);
+                }
+                allowance += 8*eps*(norm + std::abs(total)); // include omitted ground
+            }
+        }
+#endif
+        if (!std::isfinite(allowance) || !(std::abs(right-q) <= allowance))
             throw Error("E_SWITCH",d->name + " cannot preserve stored charge at " + c.names[row] +
                         ". Check ideal jumps and storage constraints.");
     }
