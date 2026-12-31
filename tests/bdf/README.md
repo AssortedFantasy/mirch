@@ -1770,3 +1770,10 @@ Only the winding check has an independent physical prediction.
 Explicit SDIRK2 still stops at turn-on. Setting CJO to zero leaves
 this new charged-junction path and can fail there too. Tightening
 only atol to 1e−10 can still stall BDF on a later switching edge.
+
+The winding restart requires an ideal saturation plateau. With finite
+channel-length modulation the current still depends on winding voltage.
+Applying the restart there caused a time-resolution failure at 4.837 µs
+in the [three-winding LLC](../consolidated/cases/llc_winding.cir).
+Check both tolerances with
+`python3 tests/consolidated/replay.py out/mirch --case 5`.

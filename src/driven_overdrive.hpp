@@ -54,7 +54,12 @@ public:
                 if (v->pin[1]==g) controls.push_back({&d,v,-1});
             }
         }
-        charged=!controls.empty() && std::any_of(c.devices.begin(),c.devices.end(),
+        // Only an ideal saturation plateau can prescribe the winding
+        // current independently of Vds. With channel-length modulation,
+        // the winding voltage remains part of the current equation.
+        charged=std::any_of(controls.begin(),controls.end(),[](const Control& x) {
+            return !x.mos->model.lambda;
+        }) && std::any_of(c.devices.begin(),c.devices.end(),
             [](const Device& d){ return junction_diode(d) && junction_storage(d); });
     }
     bool charged_winding() const { return charged; }
