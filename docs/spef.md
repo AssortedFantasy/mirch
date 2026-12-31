@@ -319,6 +319,13 @@ directly. Zero timesteps means Mirch evaluated a continuous response.
 In JSON, `stats.active_states` counts the free wire nodes retained.
 Check `stats.method` to see which calculation ran.
 
+The reference pin of a voltage source can itself be driven. Follow
+the chain back to ground through independent DC, PWL or PULSE sources.
+For example, `Vbias ref 0 1.2` and `Vin in ref pwl(0 0 10p 1)` move
+`in` from 1.2 to 2.2 V. Mirch keeps the offsets separate from the
+ramp slopes. A floating source with neither end prescribed, or a loop
+of ideal voltage sources, still needs the general solver.
+
 A floating RC branch attached at just one junction can be skipped for
 voltage measurements outside it. Any imposed current still flows through
 the junction. A ground capacitor counts as a second connection, as does
@@ -390,9 +397,10 @@ replay the skew witness with `snapshot.py --charge-net`. Add `--wires-csv`
 for signed currents and resistive losses keyed by SPEF line.
 
 On irregular RC trees and meshes you can measure a resistor or a
-ground-referenced voltage source driving only resistors. A source
-measurement collects **all** its branches, including shunts and other
-pads. A meter follows its signed share of a parallel bundle and does
+voltage source in a prescribed supply tree. The source current includes
+all resistors crossing the cut made by removing that source. A resistor
+between two child rails cancels at their common parent. A capacitor or
+current source crossing the cut requires the general solver. A meter follows its signed share of a parallel bundle and does
 not prevent unloaded series wires from collapsing. In an initially
 relaxed branch with just one connection and no injections, every node
 follows that junction. A meter inside reads exactly zero, even with

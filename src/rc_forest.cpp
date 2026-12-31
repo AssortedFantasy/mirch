@@ -13,6 +13,7 @@
 #include "node_groups.hpp"
 
 #include <numeric>
+#include <set>
 
 namespace mirch::extraction {
 namespace {
@@ -30,6 +31,7 @@ struct Resistance {
     int local = -1;
     Real g = 0;
     const Device* drive = nullptr;
+    int upstream = -1; // other end of the oriented voltage source
 
     Real voltage(int node, double t) const {
         if (!drive) return 0;
@@ -121,13 +123,13 @@ struct Forest {
         auto node = [&](int p) { return p<0 ? ground : p; };
         tree.resize(ground+1);
         vector<int> order{ground};
+        vector<const Device*> floating;
         bool currents=false;
         tree[ground].parent=tree[ground].rail=ground;
         for (const auto& d : c.devices) {
             if (d.pin[0]==d.pin[1] || d.physics) return false;
             if (d.kind==Kind::V || d.kind==Kind::I) {
-                if ((d.kind==Kind::V && std::min(d.pin[0],d.pin[1])>=0) ||
-                    (d.source.wave!=Wave::Pulse && d.source.wave!=Wave::PWL && d.source.wave!=Wave::DC))
+                if (d.source.wave!=Wave::Pulse && d.source.wave!=Wave::PWL && d.source.wave!=Wave::DC)
                     return false;
                 // Even an unobserved rail must have representable
                 // corners. Keep long schedules on their existing path.
@@ -139,12 +141,31 @@ struct Forest {
                     }
                 }
                 if (d.kind==Kind::I) { currents=true; continue; }
+                if (std::min(d.pin[0],d.pin[1])>=0) { floating.push_back(&d); continue; }
                 int i=std::max(d.pin[0],d.pin[1]);
                 if (tree[i].drive) return false;
                 tree[i]={i,i,-1,0,&d};
                 order.push_back(i);
             } else if ((d.kind!=Kind::R && d.kind!=Kind::C) || d.source.wave!=Wave::DC ||
                        !(d.value>0) || !std::isfinite(d.value) || d.ic!=0) return false;
+        }
+        // Orient ideal sources outwards from ground, before visiting
+        // any resistor. A source between two free nodes, or an ideal
+        // constraint loop, belongs to the general solver.
+        if (!floating.empty()) {
+            vector<vector<const Device*>> next(ground);
+            for (auto d:floating) for (int j=0;j<2;++j) next[d->pin[j]].push_back(d);
+            size_t expected=order.size()+floating.size();
+            for (size_t k=1;k<order.size();++k) {
+                int parent=order[k];
+                for (auto d:next[parent]) if (tree[parent].drive!=d) {
+                    int i=d->pin[0]==parent ? d->pin[1] : d->pin[0];
+                    if (tree[i].drive) return false;
+                    tree[i]={i,i,-1,0,d,parent};
+                    order.push_back(i);
+                }
+            }
+            if (order.size()!=expected) return false;
         }
         if (order.size()<2 && !currents) return false;
         free=int(tree.size()-order.size());
@@ -198,7 +219,7 @@ struct Forest {
         if (order.size()!=tree.size()) return false;
         edges.clear();
         rc::Probes probes;
-        if (!rc::probes(c,probes)) return false;
+        if (!rc::probes(c,probes,tree,order)) return false;
         auto links=[&](auto connect) {
             for (const auto& d:c.devices) if (d.kind==Kind::C || d.kind==Kind::R) {
                 int a=node(d.pin[0]), b=node(d.pin[1]);
@@ -305,6 +326,9 @@ struct Modes : rc::Metric {
     const Region& group;
     const vector<Resistance>& tree;
     vector<int> rail, sources;
+    // Parent-before-child indices in the local vector of drives.
+    vector<std::pair<size_t,size_t>> ancestry;
+    std::map<double,Row> levels;
     Row tau, path, defect;
     std::unique_ptr<rc::Workspace> workspace;
     size_t proposals_left=0;
@@ -355,6 +379,24 @@ struct Modes : rc::Metric {
         return norm(z)+tau*norm(u);
     }
 
+    size_t slot(int s) const {
+        return std::lower_bound(sources.begin(),sources.end(),s)-sources.begin();
+    }
+
+    // Sum the oriented drops, including the low part of each addition.
+    // Do this separately for DC values and normalized ramp directions.
+    // Differencing large absolute supply voltages can erase an edge.
+    void accumulate(Row& v,size_t stride) const {
+        if (ancestry.empty()) return;
+        v.resize(2*stride);
+        for (auto [i,p]:ancestry) {
+            Real sum=v[i]+v[p];
+            Real tail=v[stride+i]+v[stride+p]+remainder(v[i],v[p],sum);
+            v[i]=sum+tail;
+            v[stride+i]=remainder(sum,tail,v[i]);
+        }
+    }
+
     bool decompose() {
         if (group.meshed) {
             mesh=std::make_unique<rc::Mesh>();
@@ -374,6 +416,21 @@ struct Modes : rc::Metric {
             probe.pins([&](int pin){if (tree[pin].drive) sources.push_back(pin);});
         std::sort(sources.begin(),sources.end());
         sources.erase(std::unique(sources.begin(),sources.end()),sources.end());
+        if (std::any_of(sources.begin(),sources.end(),[&](int i){return tree[i].upstream>=0;})) {
+            // Only include ancestors of this observation region. Shared
+            // ancestors contribute one breakpoint and one sum apiece.
+            std::set<int> visited;
+            vector<int> chain;
+            for (int pad:sources) {
+                for (int i=pad;i>=0 && visited.insert(i).second;i=tree[i].upstream)
+                    if (tree[i].upstream>=0) chain.push_back(i);
+                for (auto it=chain.rbegin();it!=chain.rend();++it)
+                    ancestry.emplace_back(*it,tree[*it].upstream);
+                chain.clear();
+            }
+            sources.assign(visited.begin(),visited.end());
+            for (auto& [i,p]:ancestry) { i=slot(i); p=slot(p); }
+        }
         if (!n || caps.empty() || n>direct_limit) return true;
         Real trace=0;
         q.assign(n,Row(n));
@@ -527,13 +584,15 @@ struct Modes : rc::Metric {
         const Modes& m;
         const Row* key=nullptr;
         double time=-1;
+        const Row* dc=nullptr;
 
         rc::Probe::Potential voltage(int s) const {
             if (s<0 || !m.tree[s].drive) return {};
-            if (!key) return {time<0 ? Real(0) : m.tree[s].voltage(s,time)};
-            size_t i=std::lower_bound(m.sources.begin(),m.sources.end(),s)-m.sources.begin();
+            if (!key && !dc) return {time<0 ? Real(0) : m.tree[s].voltage(s,time)};
+            size_t i=m.slot(s);
+            if (dc) return {(*dc)[i],(*dc)[i+m.sources.size()]};
             size_t tail=i+m.sources.size()+m.group.loads.size();
-            return {(*key)[i],m.group.sensing && tail<key->size() ? (*key)[tail] : Real(0)};
+            return {(*key)[i],m.precise() && tail<key->size() ? (*key)[tail] : Real(0)};
         }
 
         Real operator()(int s) const {return voltage(s).high;}
@@ -544,10 +603,12 @@ struct Modes : rc::Metric {
                 return {d.source.at(time,d.value),0};
             }
             size_t i=m.sources.size()+j;
-            size_t tail=i+m.group.loads.size()+(m.group.sensing ? m.sources.size() : 0);
+            size_t tail=i+m.group.loads.size()+(m.precise() ? m.sources.size() : 0);
             return {(*key)[i],tail<key->size() ? (*key)[tail] : Real(0)};
         }
     };
+
+    bool precise() const { return group.sensing || !ancestry.empty(); }
 
     struct Correction { Row low; Real error=0; };
 
@@ -559,7 +620,7 @@ struct Modes : rc::Metric {
     // any resistor or into any pad (discrete maximum principle).
     Correction refine(Excitation at,const Row& step) const {
         Correction result;
-        if (!group.sensing) return result;
+        if (!precise()) return result;
         result.low.resize(n);
         for (int pass=0; pass<2; ++pass) {
             Row residual(n);
@@ -599,7 +660,7 @@ struct Modes : rc::Metric {
     Correction bias(Excitation at,Row& step,Row& drive) const {
         if (!mesh && group.loads.empty()) {
             Correction exact;
-            if (group.sensing && at.key) exact.low.resize(n);
+            if (precise() && (at.key || at.dc)) exact.low.resize(n);
             for (int i=0; i<n; ++i) {
                 auto v=parent[i]>=0 ? rc::Probe::Potential{step[parent[i]],
                          exact.low.empty() ? Real(0) : exact.low[parent[i]]} : at.voltage(rail[i]);
@@ -640,8 +701,16 @@ struct Modes : rc::Metric {
     std::map<double,Row> plateaus;
     Real dc(Pins pair,size_t probe,double t,Spectrum& state) {
         Excitation at{*this,nullptr,t};
+        if (!ancestry.empty()) {
+            auto [it,fresh]=levels.try_emplace(t);
+            if (fresh) {
+                for (int i:sources) it->second.push_back(tree[i].voltage(i,t));
+                accumulate(it->second,sources.size());
+            }
+            at.dc=&it->second;
+        }
         if (!mesh && group.loads.empty())
-            return pair.read([&](int i){return rc::Probe::Potential{at(tree[i].rail)};});
+            return pair.read([&](int i){return at.voltage(tree[i].rail);});
         auto [it,fresh]=plateaus.try_emplace(t);
         if (fresh) {
             Row step(n),drive(n);
@@ -1029,7 +1098,8 @@ struct Modes : rc::Metric {
         if (n>direct_limit && outputs>=8 && !caps.empty())
             max_segments=std::clamp<size_t>(8000000/(1+sources.size()+group.loads.size()),256,4096);
         for (double start=0; start<stop;) {
-            if (segments.size()>=max_segments) return false;
+            if (segments.size()>=max_segments ||
+                (!ancestry.empty() && (1+segments.size())*sources.size()>8000000)) return false;
             double end=stop;
             for (int s:sources) end=std::min(end,tree[s].drive->source.next(start));
             for (const auto& load:group.loads) end=std::min(end,load.source->source.next(start));
@@ -1045,8 +1115,9 @@ struct Modes : rc::Metric {
             if (!std::isfinite(pattern.scale)) return false;
             int id=-1;
             if (pattern.scale) {
-                Row key=group.sensing ? pattern.current_direction(0) :
+                Row key=precise() ? pattern.current_direction(0) :
                         group.loads.empty() ? pattern.direction() : pattern.current_direction(sources.size());
+                accumulate(key,sources.size()+group.loads.size());
                 if (!std::isfinite(pattern.scale) || !pattern.scale ||
                     !std::all_of(key.begin(),key.end(),[](Real x){return std::isfinite(x);}))
                     return false;

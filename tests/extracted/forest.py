@@ -59,6 +59,46 @@ def forest(binary, check):
     err = solve(tied+"Vforce x0 0 1\n", success=False)["error"]
     assert err["code"] == "E_CONFLICT", err
 
+    # The source tree is deliberately backwards. The reference moves
+    # at 2 V/ns, a at 3 V/ns and b at 1.5 V/ns. The cross resistor
+    # draws from one child and delivers to the other, so its current
+    # cancels at their parent. Observe all three signed source cuts.
+    supplies = """Vdown ref b pwl(0 0 1n .5)
+Vup a ref pwl(0 0 1n 1)
+Vref 0 ref pwl(0 0 1n -2)
+Rout a o 1k
+Co o 0 1p
+Rb b 0 2k
+Rcross a b 10k
+Rref ref 0 1k
+.tran to=2n
+.measure out v(o) at=500p
+.measure drive i(Vup) at=500p
+.measure back i(Vdown) at=500p
+.measure all i(Vref) at=500p
+.measure late i(Vref) at=2n
+"""
+    r = solve(supplies, "--extract")
+    assert r["stats"]["method"] == "rc-forest", r["stats"]
+    current = -3e-3*math.expm1(-.5)
+    check(r["results"], "out", "V", 1.5-1e3*current, 1e-13)
+    check(r["results"], "drive", "A", -current-75e-6, 1e-15)
+    check(r["results"], "back", "A", 375e-6-75e-6, 1e-15)
+    check(r["results"], "all", "A", 1.375e-3+current, 1e-15)
+    check(r["results"], "late", "A", 2.75e-3-3e-3*math.expm1(-1)*math.exp(-1), 1e-15)
+
+    # Capacitor current cancels inside a cut, but cannot be dropped
+    # when a child meter separates its plates.
+    cap = supplies+"Cplate a b 1p\n"
+    row = solve(cap, "--extract")
+    assert not row["stats"]["method"].startswith("rc-"), row["stats"]
+    check(row["results"], "drive", "A", -current-75e-6-1.5e-3, 5e-8)
+    outer = "\n".join(line for line in cap.splitlines() if
+                      not line.startswith((".measure drive", ".measure back")))+"\n"
+    row = solve(outer, "--extract")
+    assert row["stats"]["method"] == "rc-forest", row["stats"]
+    check(row["results"], "all", "A", 1.375e-3+current, 1e-15)
+
     def crossing(a, b):
         def high(t):
             return voltage(t, 1)-voltage(t, -1) >= .25
@@ -909,6 +949,29 @@ Cm y z 50f
             check(result["results"], f"tap{i}", "V", .3+math.expm1(-.3), 1e-12)
         current = width*math.expm1(-sample/1000)/1000
         check(result["results"], "supply", "A", current, 1e-14)
+
+    # A high DC pedestal and an alternating differential drive.
+    # Cross links give even/odd time constants of 1 and 1.6 ns.
+    # Same-colour bypasses draw zero current by symmetry.
+    pair = ["Vp p ref pwl(0 0 10p 0 20p 1)", "Vn ref n pwl(0 0 10p 0 20p .5)",
+            "Vref ref 0 4096", ".tran to=2n"]
+    for i in range(512):
+        rail = "n" if i%2 else "p"
+        pair += [f"R{i} {rail} x{i} 1k", f"C{i} x{i} ref 1p",
+                 f"Cm{i} x{i} x{(i+1)%512} 150f",
+                 f".measure tap{i} v(x{i},ref) at=811p", f".measure arm{i} i(R{i}) at=811p"]
+        if i%4<2:
+            pair.append(f"Rb{i} x{i} x{i+2} 500")
+    data = solve("\n".join(pair)+"\n", "--extract", "tran.rtol=1e-8", "tran.atol=1e-11")
+    assert data["stats"]["method"] == "rc-snapshot", data["stats"]
+
+    def mode(tau):
+        return 1 + tau/10*math.expm1(-10/tau)*math.exp(-791/tau)
+
+    for i in range(512):
+        tap = .25*mode(1000) + (-.75 if i%2 else .75)*mode(1600)
+        check(data["results"], f"tap{i}", "V", tap, 2e-12)
+        check(data["results"], f"arm{i}", "A", ((-.5 if i%2 else 1)-tap)/1000, 2e-15)
 
     # KCL fixes the difference on the last arm at R*i, even with a
     # moving hub. A purely algebraic differential observation must

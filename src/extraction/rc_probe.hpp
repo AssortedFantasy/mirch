@@ -25,7 +25,7 @@ struct Probe {
             auto [u,h]=at(a);
             auto [v,k]=at(b);
             Real d=u-v;
-            if (!current) return d;
+            if (!current) return d+(h-k);
             // Form the quotient from the card, without rounding a
             // reciprocal first. Two pad currents can cancel to many
             // more digits than are available in either arm alone.
@@ -43,7 +43,7 @@ using Probes=vector<std::pair<Probe,vector<size_t>>>;
 
 // Group requests before visiting driver fanout. Repeating an edge
 // or an integral should never repeat the construction of a terminal.
-inline bool probes(const Circuit& c,Probes& out) {
+inline bool probes(const Circuit& c,Probes& out,const auto& tree,const vector<int>& order) {
     auto node=[&](int i){return i<0 ? c.nodes:i;};
     std::map<std::array<int,4>,vector<size_t>> requests;
     std::map<int,size_t> rails;
@@ -75,23 +75,37 @@ inline bool probes(const Circuit& c,Probes& out) {
         } else rails.emplace(a,out.size()-1);
     }
     if (rails.empty()) return true;
-    // KCL at a prescribed pad. Every branch matters, including a
-    // resistor to another pad or directly to ground. Direct storage
-    // would add displacement current and needs a different readout.
-    struct Pad { size_t probe; int sign; };
-    std::map<int,Pad> pads;
-    for (auto& d:c.devices) if (d.kind==Kind::V) {
-        auto it=rails.find(d.branch);
-        if (it!=rails.end())
-            pads.emplace(std::max(d.pin[0],d.pin[1]),Pad{it->second,d.pin[0]<0 ? -1 : 1});
+    // Cutting a measured supply edge leaves a subtree of prescribed
+    // nodes. Sum KCL over the cut. Links inside it cancel, including
+    // capacitors between two pads. Number only measured cuts, with
+    // parents first, so each walk costs one visit per emitted term.
+    struct Cut { size_t probe; int sign, parent; };
+    vector<Cut> cuts(1);
+    vector<int> cut(c.nodes+1);
+    for (int i:order) if (auto d=tree[i].drive) {
+        int root=tree[i].upstream;
+        int parent=root<0 ? 0 : cut[root];
+        auto it=rails.find(d->branch);
+        if (it==rails.end()) cut[i]=parent;
+        else {
+            cut[i]=int(cuts.size());
+            cuts.push_back({it->second,d->pin[0]==i ? 1 : -1,parent});
+        }
     }
-    if (pads.size()!=rails.size()) return false;
-    for (auto& d:c.devices) if (d.kind!=Kind::V) for (int j=0;j<2;++j) {
-        auto it=pads.find(d.pin[j]);
-        if (it==pads.end()) continue;
-        if (d.kind!=Kind::R) return false;
-        auto [k,sign]=it->second;
-        out[k].first.terms.push_back({node(d.pin[1-j]),d.pin[j],sign*d.value});
+    if (cuts.size()!=rails.size()+1) return false;
+    size_t terms=0;
+    for (const auto& d:c.devices) if (d.kind!=Kind::V) {
+        int pins[]={node(d.pin[0]),node(d.pin[1])};
+        int at[]={cut[pins[0]],cut[pins[1]]};
+        while (at[0]!=at[1]) {
+            // An injection or displacement current through this cut
+            // needs a more general readout than resistor drops.
+            if (d.kind!=Kind::R || ++terms>3000000) return false;
+            int j=at[0]<at[1];
+            auto [k,sign,parent]=cuts[at[j]];
+            out[k].first.terms.push_back({pins[1-j],pins[j],sign*d.value});
+            at[j]=parent;
+        }
     }
     return true;
 }
