@@ -23,7 +23,7 @@ using Clock = std::chrono::steady_clock;
 struct Probe {
     string name;
     int index;
-    double initial = 0, previous = 0, direction = 0;
+    double initial = 0, previous = 0, direction = 0, threshold = 0, extremum = 0;
     double time = infinity, back = infinity, peak = 0, peak_time = 0;
     double possible = infinity, certain = infinity, earliest = 0, latest = 0;
     double possible_back = infinity, certain_back = infinity;
@@ -31,7 +31,8 @@ struct Probe {
         if (!std::isfinite(v)) throw Error("E_SAMPLE", "Nonfinite voltage at " + name);
         if (direction == 0) { // Only the first sample sets the reference, even on a jump at zero.
             if (v == level) throw Error("E_THRESHOLD", name + " starts exactly on threshold.");
-            initial = previous = v;
+            threshold = level;
+            initial = previous = extremum = v;
             direction = v < level ? 1 : -1;
             return;
         }
@@ -57,6 +58,7 @@ struct Probe {
             }
         }
         if (excursion > peak) {
+            extremum = v;
             peak_time = t;
             peak = excursion;
         }
@@ -168,6 +170,10 @@ bool agrees(const Probe& a, const Probe& b, double dt, double dv) {
 Observation detect(Circuit& c, vector<Probe>& probes, double threshold, Stats& stats,
                    const Projection& projection, bool fast, double bound = 0) {
     Probe first = probes.front();
+    // A removed constant can still win a zero-excursion tie. Keep
+    // its actual level even on the path with no retained solves.
+    if (std::isfinite(projection.fixed[first.index]))
+        first.update(projection.fixed[first.index],threshold,0,0,0);
     std::erase_if(probes,[&](const Probe& p) {
         if (projection.fixed[p.index] == threshold)
             throw Error("E_THRESHOLD", p.name + " starts exactly on threshold.");
@@ -205,7 +211,7 @@ Observation detect(Circuit& c, vector<Probe>& probes, double threshold, Stats& s
         if (now.margin > guard + bound && pass > 1 && agrees(now.winner, previous.winner, dt, dv)) {
             if (!now.separated) throw Error("E_TAIL","Overlapping event or peak bounds.");
             // A tie at zero includes fixed watches, in the user's order.
-            if (now.winner.peak == 0) now.winner = first;
+            if (now.winner.peak == 0 && first.direction) now.winner = first;
             return now;
         }
         previous = std::move(now);
@@ -239,7 +245,9 @@ bool write(const Observation& obs, const Circuit& c, int full_size, int count, i
         << R"({"case":"default","solve":"ok","disturb":{"status":)"
         << (p.time == infinity ? "\"clear\"" : "\"crossing\"")
         << ",\"node\":" << json(p.name) << ",\"peak\":" << p.peak
-        << ",\"peak_time\":" << p.peak_time;
+        << ",\"peak_time\":" << p.peak_time
+        << ",\"threshold_v\":" << p.threshold << ",\"initial_v\":" << p.initial
+        << ",\"extremum_v\":" << p.extremum;
     if (p.time != infinity) out << ",\"time\":" << p.time;
     if (p.back != infinity) out << ",\"return_time\":" << p.back;
     out << ",\"checked_nodes\":" << count << ",\"solved_nodes\":" << c.nodes
@@ -283,8 +291,11 @@ int disturb_cli(int argc, char** argv) {
     if (argc == 2 && help::option(argv[1])) {
         std::cout << usage << R"(
 
-Watch transient voltages against one shared LEVEL. FILE contains unique
-non-ground node names separated by whitespace, e.g. y b a x.
+Watch transient voltages against one absolute threshold LEVEL in volts.
+FILE contains unique non-ground node names separated by whitespace.
+For a 1 V node with 110 mV of allowed droop, use LEVEL 0.89. The reported
+peak is the largest excursion toward LEVEL from initial_v. extremum_v is
+the voltage at that peak.
 
   mirch disturb .9 --watch examples/disturb/sharing.watch examples/disturb/sharing.cir
 )";

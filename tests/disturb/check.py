@@ -51,11 +51,26 @@ Cfeed drive q 6f
         close("return", d["return_time"], back, 1e-13)
         close("peak", d["peak"], peak, 1e-4)
         close("peak_time", d["peak_time"], 85e-12, 1e-15)
+        assert d["threshold_v"] == .6
+        close("reference", d["initial_v"], 1.2, 1e-12)
+        close("low", d["extremum_v"], 1.2-peak, 1e-4)
         close("current", data["results"]["peak_current"]["value"], -peak/10000, 1e-8)
         assert data["results"]["recovered"]["value"] > 1.19
     overshoot = victim.replace("0 1.2 80p 1.2 85p 0", "0 0 80p 0 85p 1.2")
     d = run(binary, overshoot, "Q")["disturb"]
     assert d["status"] == "clear" and "time" not in d and d["peak"] < 1e-9
+
+    drop = "V1 y 0 pwl(0 1 1 .88 2 1)\n.tran to=2\n"
+    for level, status in [(".11", "clear"), (".89", "crossing")]:
+        d = run(binary, drop, "y", level=level)["disturb"]
+        assert d["threshold_v"] == float(level) and d["status"] == status
+        assert d["initial_v"] == 1 and d["extremum_v"] == .88
+        close("drop", d["peak"], .12, 1e-12)
+    fixed = "Vfixed rail 0 1.8\n"
+    for deck, nodes, v in [(fixed+".tran to=2\n", "rail", 1.8),
+                           (fixed+drop, "rail y", 1.8), (fixed+drop, "y rail", 1.)]:
+        d = run(binary, deck, nodes, level="2")["disturb"]
+        assert d["peak"] == 0 and d["initial_v"] == d["extremum_v"] == v, d
 
     # A 10 fs pole exhausts the explicit budget. Halfway up/down the
     # ramps, the capacitor lags by tau to within tau * exp(-50).

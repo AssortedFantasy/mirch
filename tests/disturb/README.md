@@ -10,6 +10,9 @@ Provide an absolute voltage threshold and a whitespace-separated list of
 node names expected to stay on their initial side. Put `--disturb` first.
 The example watches all 2,048 outputs of 1,024 unequal, coupled CMOS pairs.
 A sample at the end of either run would miss the recovered pulse.
+For a node falling from 1 V to 0.88 V, `initial_v` is 1, `extremum_v`
+is 0.88 and `peak` is 0.12. Use 0.89 as `threshold_v` to detect a drop
+of 110 mV. A threshold of 0.11 would register as `clear`.
 For [checked experiments](../frontend/README.md#two-launches-one-observation),
 specify a level with voltage units. Watch names preserve case. A terminal
 alias and its underlying net count as one physical node. Use primitive
