@@ -296,7 +296,10 @@ startup-file configuration or dialect detection.
   use global or local model cards. A nested definition sees its enclosing
   declarations. Separate calls can have distinct local parameters. A model
   in an unrelated caller that would override this lookup blocks translation.
-  D accepts `IS N EG XTI TNOM`. J also accepts
+  D accepts `IS N EG XTI TNOM`. The importer checks the diode saturation
+  current and thermal scale at 27 °C using declared parameter defaults.
+  Run `mirch check` on the emitted deck to verify actual instance parameters
+  and temperature overrides. J also accepts
   `LEVEL VTO BETA LAMBDA CGS CGD PB FC TCV BEX` and a positive positional
   area on the device. Other fields need review including series resistance.
 - A standard XSPICE `gain` model with voltage ports (bare nodes, `%v node`,

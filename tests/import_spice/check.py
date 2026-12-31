@@ -184,6 +184,34 @@ Rload outi neg 1k
         refused(plan(source.replace(before, after)))
 
 
+def diode_temperature(binary):
+    source = """Nominal temperature and room-temperature diode bias
+Vtest in 0 .1
+D1 in 0 clamp
+.model clamp D (is=1e-14 tnom={reference})
+.param reference=-273.14
+.op
+.end
+"""
+    # Check declared parameters, including a forward reference, both sides
+    # of the IS(T) range and loss of a representable inverse thermal scale.
+    for value, extra in (("-273.14", ""), ("-257", ""), ("150", "xti=10000"), ("27", "n=1e-307")):
+        project = plan(source.replace("-273.14", value).replace("is=", extra + " is="))
+        refused(project)
+        model = next(r for r in project.statements if r.kind == "model")
+        assert model.status == "blocked" and "27 °C" in model.detail, model
+    # At -256 °C exp(shift) overflows but IS * exp(shift) remains finite.
+    for temp in ("-250", "-256"):
+        recipe = plan(source.replace("-273.14", temp)).native()
+        subprocess.run([binary, "check", "-", "--json"], input=recipe, text=True,
+                       capture_output=True, timeout=5, check=True)
+    # No temperature dependence of IS. Even the coldest nominal temperature
+    # above is legal, and the measured supply current obeys Shockley's law.
+    flat = plan(source.replace("is=", "eg=0 xti=0 is="))
+    thermal = 300.15 * 1.380649e-23 / 1.602176634e-19
+    assert math.isclose(run(binary, flat)["branch_Vtest"], -1e-14 * math.expm1(.1 / thermal))
+
+
 def macromodel(binary):
     source = """Private package and differential inputs
 V1 a+ 0 2
@@ -1223,6 +1251,7 @@ if __name__ == "__main__":
     standalone(sys.argv[1])
     controlled(sys.argv[1])
     macromodel(sys.argv[1])
+    diode_temperature(sys.argv[1])
     libraries(sys.argv[1])
     scopes(sys.argv[1])
     global_nodes(sys.argv[1])
