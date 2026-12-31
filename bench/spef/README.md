@@ -265,3 +265,20 @@ voltage errors were 0.682 µV with automatic selection and 4.63 µV with
 explicit SDIRK2. Step counts totaled 96,417 and 591,873 respectively.
 For independent parser checks see the [analytical pair, mesh, pin and
 mirrored-capacitor tests](../../tests/spef/check.py).
+
+## Query a large die
+
+```sh
+python3 bench/spef/scale.py generate out/bus.spef --banks 10000 --segments 12
+/usr/bin/time -v python3 bench/spef/scale.py check out/bus.spef --queries 1000
+/usr/bin/time -v out/mirch spef out/bus.spef --index out/bus.spefi
+/usr/bin/time -v python3 bench/spef/scale.py check out/bus.spefi --queries 1000
+```
+
+[Each bank](scale.py) has four parallel lines with periodic transverse
+coupling. Half of the mutual capacitors have mirrors. Query from either
+side, follow two hops and drive alternate lines in opposite directions.
+By symmetry the transverse mode gives each tap a capacitance of
+`Cg + 4 Cc`. The independent check sums the longitudinal sine modes of
+a ladder with one driven and one open end, convolved with a 10 ps ramp.
+Each transient checks all four endpoints. The default checks ten solves.

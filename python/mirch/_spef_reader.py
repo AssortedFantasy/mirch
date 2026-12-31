@@ -17,6 +17,7 @@ class Pin:
     load_f: float | None
     line: int
     xy: tuple[float, float] | None = None
+    load_triplet: tuple[float, float, float] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +45,7 @@ class Net:
     resistors: list[Element] = field(default_factory=list)
     internal: dict[str, Junction] = field(default_factory=dict)
     capacitors: list[Element] = field(default_factory=list)
+    declared_triplet: tuple[float, float, float] | None = None
 
 
 _UNITS = {"*C_UNIT": {"F": 1., "NF": 1e-9, "PF": 1e-12, "FF": 1e-15},
@@ -101,7 +103,10 @@ def records(stream):
 
 
 class Reader:
-    def __init__(self, corner):
+    def __init__(self, corner, *, sink=None):
+        self.sink = sink
+        self.net_count = 0
+        self.first_triplet = None
         if corner is not None and corner not in _CORNERS:
             raise SpefError("corner must be min, typ or max")
         self.corner = corner
@@ -138,15 +143,14 @@ class Reader:
             return values[0], None
         if self.corner is None:
             raise SpefError("triplet requires --corner min, typ or max")
+        if self.first_triplet is None:
+            self.first_triplet = self.line
         return values[_CORNERS.index(self.corner)], tuple(values)
-
-    def value(self, text):
-        return self.quantity(text, "*C_UNIT")[0]
 
     def pin(self, words, kind):
         if len(words) < 2 or words[1] not in ("I", "O", "B"):
             raise SpefError("expected connection name and direction I, O or B")
-        cell = load = xy = None
+        cell = load = xy = triplet = None
         seen = set()
         i = 2
         while i < len(words):
@@ -162,15 +166,15 @@ class Reader:
                 cell = self.name(words[i])
                 i += 1
             elif tag == "*L" and i < len(words):
-                load = self.value(words[i])
+                load, triplet = self.quantity(words[i], "*C_UNIT")
                 i += 1
             else:
                 raise SpefError(f"unsupported or incomplete pin attribute {tag!r}")
-        return Pin(self.name(words[0]), kind, words[1], cell, load, self.line, xy)
+        return Pin(self.name(words[0]), kind, words[1], cell, load, self.line, xy, triplet)
 
     def header(self, words):
         key, *args = words
-        if self.nets:
+        if self.net_count:
             raise SpefError(f"expected *D_NET, got {key!r}")
         if key == "*SPEF" and self.headers:
             raise SpefError("unexpected second SPEF header")
@@ -221,10 +225,16 @@ class Reader:
             name = self.name(words[1])
             if name in self.nets:
                 raise SpefError(f"duplicate *D_NET {name!r}")
-            self.net = self.nets[name] = Net(name, self.value(words[2]), self.line)
+            cap, triplet = self.quantity(words[2], "*C_UNIT")
+            self.net = Net(name, cap, self.line, declared_triplet=triplet)
+            self.net_count += 1
             self.sections = set()
             self.section = None
         elif key == "*END" and len(words) == 1:
+            if self.sink is None:
+                self.nets[self.net.name] = self.net
+            else:
+                self.sink(self.net, self.ports)
             self.net = None
         elif key in ("*CONN", "*CAP", "*RES") and len(words) == 1:
             if key in self.sections:
@@ -241,9 +251,10 @@ class Reader:
                 if pin.xy is None and port.xy is not None:
                     pin = replace(pin, xy=port.xy)
                 if port.load_f is not None:
-                    if pin.load_f is not None and pin.load_f != port.load_f:
+                    if pin.load_f is not None and (pin.load_triplet or (pin.load_f,)*3) != (
+                            port.load_triplet or (port.load_f,)*3):
                         raise SpefError(f"load differs from *PORTS for {pin.name!r}")
-                    pin = replace(pin, load_f=port.load_f)
+                    pin = replace(pin, load_f=port.load_f, load_triplet=port.load_triplet)
             self.net.pins.append(pin)
         elif self.section == "*CONN" and key == "*N" and len(words) == 5 and words[2] == "*C":
             name = self.name(words[1])
@@ -271,7 +282,65 @@ class Reader:
                 self.record(row)
             if self.net:
                 raise SpefError(f"missing *END for {self.net.name!r}")
-            if not self.nets:
+            if not self.net_count:
                 raise SpefError("no distributed *D_NET networks")
         except ValueError as exc:
             raise SpefError(f"line {self.line}: {exc}") from exc
+
+
+def partition(net, ports):
+    """Separate local ownership evidence from unresolved pairs on one net."""
+    claims = {}
+    for pin in net.pins:
+        if pin.name in claims:
+            raise SpefError(f"line {pin.line}: repeated pin {pin.name!r}")
+        claims[pin.name] = pin.line
+    for name, junction in net.internal.items():
+        if name in claims:
+            raise SpefError(f"line {junction.line}: *N {name!r} is already a pin")
+        claims[name] = junction.line
+    for e in net.resistors:
+        claims.setdefault(e.a, e.line)
+        claims.setdefault(e.b, e.line)
+    pairs = {}
+    for e in net.capacitors:
+        if e.b is None:
+            claims.setdefault(e.a, e.line)
+        else:
+            key = (e.a, e.b) if e.a <= e.b else (e.b, e.a)
+            pairs.setdefault(key, []).append(e)
+    # Unused ports are allowed in partial extractions. A used one
+    # must be a terminal, never an internal junction.
+    if ports:
+        terminals = {p.name for p in net.pins if p.kind == "P"}
+        for node in claims:
+            if node in ports and node not in terminals:
+                missing_port(ports[node])
+    return claims, pairs
+
+
+def missing_port(pin):
+    raise SpefError(f"line {pin.line}: *PORTS entry {pin.name!r} is used "
+                    "without a matching *P in *CONN")
+
+
+def resolve(a, b, left, right, copies, ports):
+    """Resolve a pair once, using declaration order across and within nets."""
+    if left is None and a in ports:
+        missing_port(ports[a])
+    if right is None and b in ports:
+        missing_port(ports[b])
+    first = next(iter(copies.values()))
+    if not copies.keys() <= {left, right}:
+        raise SpefError(f"line {first[0].line}: coupling {a!r} to {b!r} needs an "
+                        "endpoint on its declaring net (check *CONN and *RES)")
+
+    def signatures(elements):
+        return sorted(e.triplet or (e.value,)*3 for e in elements)
+
+    if len(copies) == 2:
+        second = list(copies.values())[1]
+        if signatures(first) != signatures(second):
+            raise SpefError(f"lines {first[0].line}, {second[0].line}: conflicting "
+                            f"coupling copies between {a!r} and {b!r}")
+    return first, len(first) if len(copies) == 2 else 0

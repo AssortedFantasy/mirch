@@ -145,6 +145,39 @@ wire to a supply. The manifest and probes use `n1` and `v(Xbus.n1)`.
   This selects a column in file order, independently of transistor corners.
   Scalar entries apply to every column. Use `-` for plain text on stdin.
 
+## Reuse a large extraction
+
+```sh
+out/mirch spef chip.spef.gz --index out/chip.spefi
+out/mirch spef out/chip.spefi --corner typ --net clk
+out/mirch spef out/chip.spefi --corner max --net clk --hops 1 --boundary ports --emit wires
+```
+
+Build once for repeated queries or when the RC records will not fit in
+memory. Each `.spefi` is a standalone snapshot. It includes all columns
+and both directions of coupling, including one-sided declarations.
+Queries never consult the original file. Use a new destination after
+editing the layout. The JSON field `text_sha256` identifies the decoded
+SPEF text (UTF-8, BOM removed and line endings normalized for files).
+
+```python
+from mirch.spef import index_spef, read_spef
+
+index_spef("examples/spef/pair.spef", "out/bus.spefi")
+with read_spef("out/bus.spefi") as bus:
+    cut = bus.extract("lane[1]", boundary="ports")
+print(cut.outside)  # {'top/rx:D0': 'lane[0]'}
+```
+
+The builder reads all records once and uses temporary disk space for
+ownership and coupling joins. It keeps the name map, port header and a
+net at a time in memory. Queries decode the header and selected nets.
+An extraction without a net list still loads the whole design. Direct
+reading can be faster for a single pass. See the
+[scale check](../bench/spef/README.md#query-a-large-die) for both costs.
+Treat the index as a local build product and retain the original SPEF.
+Rebuild if the format changes.
+
 ## Bind by pin name in Python
 
 ```python
@@ -239,5 +272,5 @@ The reader rejects unsupported sections such as reduced `*R_NET` models
 and inductance, unresolved map entries, duplicate ownership and malformed
 elements. It does not stitch hierarchy across files, infer missing cell
 connections, import a logic netlist or compare geometry with a layout.
-The whole file is parsed and indexed in memory. Only the selected RC
-network is emitted. Run `python3 tools/test.py spef` for the small checks.
+Both readers validate ownership and coupling across the whole design.
+Only selected nets undergo connectivity checks and emission. Run `python3 tools/test.py spef` for the small checks.

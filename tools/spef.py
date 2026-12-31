@@ -10,7 +10,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 from tools.cli_errors import Once, Parser, invalid
-from mirch.spef import SpefError, read_spef
+from mirch.spef import SpefError, index_spef, read_spef
 
 
 def describe(data, name):
@@ -18,7 +18,7 @@ def describe(data, name):
     if net is None:
         raise SpefError(f"unknown net {name!r} (names are case sensitive, use --list)")
     ground = math.fsum(e.value for e in net.capacitors if e.b is None)
-    coupled = math.fsum(e.value for e in data.links.get(name, ()) if e.a != e.b)
+    coupled = math.fsum(e.value for e in data.couplings(name) if e.a != e.b)
     return dict(name=name, pins=[asdict(p) for p in net.pins], declared_f=net.declared_f,
                 ground_f=ground, coupling_f=coupled, neighbors_f=data.neighbors(name),
                 resistors=len(net.resistors), internal={k: asdict(v) for k, v in net.internal.items()})
@@ -45,10 +45,12 @@ def main():
     cli = Parser(prog="mirch spef", description=__doc__, allow_abbrev=False,
                  epilog="Inspect a net first. Include its aggressors with more --net options "
                  "or --hops 1. Use --emit wires to write a .subckt to stdout.")
-    cli.add_argument("path", help="text SPEF, .spef.gz or - for stdin")
+    cli.add_argument("path", help="text SPEF, .spef.gz, .spefi index or - for stdin")
     cli.add_argument("--corner", choices=("min", "typ", "max"), action=Once,
                      help="select one value from each triplet")
     mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--index", metavar="FILE.spefi", action=Once,
+                      help="build a standalone all-corner index for repeated queries")
     mode.add_argument("--list", action="store_true", help="list net names in file order")
     mode.add_argument("--emit", metavar="NAME", action=Once,
                       help="write an include-ready definition with pin comments")
@@ -63,6 +65,8 @@ def main():
                      help="keep cut nodes as ports, ground them or refuse the cut (default)")
     cli.add_argument("--json", action="store_true", help="include mappings and text when emitting")
     args = cli.parse_args()
+    if args.index is not None and (args.corner or args.net):
+        cli.error("--index stores all nets and columns. Use --corner and --net when reading it")
     if args.list and args.net:
         cli.error("use --list or --net")
     if args.emit is None and args.stitch is None and (args.boundary is not None or args.hops is not None):
@@ -70,53 +74,17 @@ def main():
     if args.bindings is not None and args.stitch is None:
         cli.error("--bindings requires --stitch NAME")
     try:
-        data = read_spef(sys.stdin if args.path == "-" else args.path, corner=args.corner)
-        result = dict(status="ok", design=data.headers.get("*DESIGN"), corner=data.corner,
-                      design_flow=data.headers.get("*DESIGN_FLOW"), units=data.units,
-                      net_count=len(data.nets), mirrored_copies=data.mirrors)
-        if args.emit is not None or args.stitch is not None:
-            network = data.extract(*(args.net or ()), hops=args.hops or 0,
-                                   boundary=args.boundary or "error")
-            if args.stitch is not None:
-                link = network.stitch(args.stitch, bindings=bindings(args.bindings))
-                deck = link.deck
-                result.update(instance=link.instance, bindings=link.bindings, host_nodes=link.nodes,
-                              include=deck)
-            else:
-                deck = network.subckt(args.emit)
-                result["subckt"] = deck
+        source = sys.stdin if args.path == "-" else args.path
+        if args.index is not None:
+            info = index_spef(source, args.index)
             if args.json:
-                result.update(network.manifest())
+                print(json.dumps(dict(status="ok", index=args.index, **info)))
             else:
-                print(deck, end="")
-                return 0
-        elif args.list:
-            result["nets"] = list(data.nets)
-            if not args.json:
-                for name in data.nets:
-                    print(name)
-                return 0
-        elif args.net:
-            result["nets"] = [describe(data, name) for name in args.net]
-            if not args.json:
-                for net in result["nets"]:
-                    print(f"{net['name']}  {net['resistors']} resistors, "
-                          f"{net['ground_f']*1e15:.7g} fF ground, "
-                          f"{net['coupling_f']*1e15:.7g} fF coupling")
-                    for pin in net["pins"]:
-                        print(f"  {pin['kind']} {pin['direction']}  {pin['name']}")
-                    for other, c in net["neighbors_f"].items():
-                        print(f"  {c*1e15:.7g} fF to {other}")
-                return 0
-        else:
-            if not args.json:
-                print(f"{result['design'] or 'SPEF'}  {len(data.nets)} distributed nets, "
-                      f"{data.mirrors} mirrored coupling records")
-                print("Use --list for names, --net NET for pins and neighbors, "
-                      "--emit NAME for a subcircuit.")
-                return 0
-        print(json.dumps(result, allow_nan=False))
-        return 0
+                print(f"{args.index}  {info['net_count']} distributed nets, "
+                      f"{info['mirrored_copies']} mirrored coupling records")
+            return 0
+        with read_spef(source, corner=args.corner) as data:
+            return render(args, data)
     except (OSError, ValueError, EOFError, OverflowError, zlib.error) as exc:
         message = f"{args.path}: {exc}"
         if args.json:
@@ -124,6 +92,57 @@ def main():
         else:
             print(f"E_SPEF: {message}", file=sys.stderr)
         return 1
+
+
+def render(args, data):
+    result = dict(status="ok", design=data.headers.get("*DESIGN"), corner=data.corner,
+                  design_flow=data.headers.get("*DESIGN_FLOW"), units=data.units,
+                  net_count=len(data.nets), mirrored_copies=data.mirrors)
+    if hasattr(data, "text_sha256"):
+        result["text_sha256"] = data.text_sha256
+    if args.emit is not None or args.stitch is not None:
+        network = data.extract(*(args.net or ()), hops=args.hops or 0,
+                               boundary=args.boundary or "error")
+        if args.stitch is not None:
+            link = network.stitch(args.stitch, bindings=bindings(args.bindings))
+            deck = link.deck
+            result.update(instance=link.instance, bindings=link.bindings, host_nodes=link.nodes,
+                          include=deck)
+        else:
+            deck = network.subckt(args.emit)
+            result["subckt"] = deck
+        if args.json:
+            result.update(network.manifest())
+        else:
+            print(deck, end="")
+            return 0
+    elif args.list:
+        if not args.json:
+            for name in data.nets:
+                print(name)
+            return 0
+        result["nets"] = list(data.nets)
+    elif args.net:
+        result["nets"] = [describe(data, name) for name in args.net]
+        if not args.json:
+            for net in result["nets"]:
+                print(f"{net['name']}  {net['resistors']} resistors, "
+                      f"{net['ground_f']*1e15:.7g} fF ground, "
+                      f"{net['coupling_f']*1e15:.7g} fF coupling")
+                for pin in net["pins"]:
+                    print(f"  {pin['kind']} {pin['direction']}  {pin['name']}")
+                for other, c in net["neighbors_f"].items():
+                    print(f"  {c*1e15:.7g} fF to {other}")
+            return 0
+    else:
+        if not args.json:
+            print(f"{result['design'] or 'SPEF'}  {len(data.nets)} distributed nets, "
+                  f"{data.mirrors} mirrored coupling records")
+            print("Use --list for names, --net NET for pins and neighbors, "
+                  "--emit NAME for a subcircuit.")
+            return 0
+    print(json.dumps(result, allow_nan=False))
+    return 0
 
 
 if __name__ == "__main__":
