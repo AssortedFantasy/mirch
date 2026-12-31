@@ -680,3 +680,24 @@ export OPENBLAS_NUM_THREADS=1
 python3 bench/spef/irregular.py --first 9 --seeds 28 --sizes 52 135 260 401 --jobs 8
 python3 bench/spef/irregular.py --first 71 --seeds 16 --sizes 49 109 257 384 513 --jobs 8
 ```
+
+On targets where `long double` has only 53 significant bits,
+[check the residual](../../src/extraction/rc_metric.hpp) with two
+binary64 words. Retain the low part through the subtraction of
+`tau u` and through the plate correction. The residual still tests
+the lifted modes against the original capacitors. A differential
+sensor across a bare resistor can have **no** dynamic response. Try
+the static solution in that direction and charge all the missing
+forcing to its error allowance. The [regression](../../tests/extracted/forest.py)
+checks 184.5 mV across a 123 Ω current sensor while its supply moves.
+
+In a Linux x86-64 build with the RC module compiled using binary64
+in place of extended precision, 82 of the initial 108 cases used
+time integration on `888e624`. With the second word, direct reciprocity
+and the static sensor check, all 840 cases in the following sweep
+used continuous responses. The largest difference was 1.90 pV.
+The substitution leaves the host ABI unchanged.
+
+```sh
+OPENBLAS_NUM_THREADS=1 python3 bench/spef/irregular.py --sizes 52 53 135 211 271 --seeds 42 --jobs 8
+```

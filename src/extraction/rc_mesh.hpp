@@ -113,7 +113,7 @@ struct Mesh : stars::Plan {
             int i=spokes[first];
             for (size_t j=first+1; j<first+count; ++j)
                 z[neighbor[j]]+=T(f.weight[j])*z[i];
-            z[i]*=T(f.root[i]);
+            z[i]=z[i]*T(f.root[i]);
         }
     }
 

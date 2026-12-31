@@ -1,6 +1,7 @@
 #pragma once
 #include "extraction/rc_mesh.hpp"
 #include "node_groups.hpp"
+#include "wide_float.hpp"
 
 // Coordinates shared by the RC tree and mesh solvers. In y=B^-1 v,
 // the resistive energy is ||y||^2 and storage is M=B^T C B.
@@ -65,11 +66,39 @@ struct Metric {
         transpose(z);
     }
 
+    // The residual may be orders of magnitude smaller than either
+    // term. On binary64-only targets keep a second word until after
+    // the subtraction. The proposal and the voltages remain unchanged.
+    static constexpr bool narrow=std::numeric_limits<Real>::digits==53;
+    static constexpr Real eps=std::numeric_limits<Real>::epsilon();
+    // TwoSum and the FMA product remainder leave second-order
+    // rounding in the two-word operations. Include slack per operation
+    // and account for the final single-word cast on the residual.
+    static constexpr Real residual_eps=narrow ? 32*eps*eps : eps;
+
+    Row residual(const Row& u,const Row& physical,Real tau,
+                 const Row& plates={},const Row& tail={}) const {
+        Row r(n);
+        if constexpr (narrow) {
+            using Wide=detail::DoubleDouble;
+            vector<Wide> y(u.begin(),u.end()), x(n), z(n);
+            vector<Wide> known(plates.begin(),plates.end());
+            if (!tail.empty()) for (int i=0; i<n; ++i) y[i]+=tail[i];
+            voltage(y,x);
+            mass(x,z,known.empty() ? nullptr : known.data());
+            for (int i=0; i<n; ++i) r[i]=double(z[i]-Wide(tau)*y[i]);
+        } else {
+            mass(physical,r,plates.empty() ? nullptr : plates.data());
+            for (int i=0; i<n; ++i) r[i]-=tau*u[i];
+        }
+        return r;
+    }
+
     template<class T> void transpose(vector<T>& z) const {
         if (mesh) return mesh->transpose(mesh->base,z);
         for (int i=n-1; i>=0; --i) {
             if (parent[i]>=0) z[parent[i]]+=z[i];
-            z[i]*=T(root_r[i]);
+            z[i]=z[i]*T(root_r[i]);
         }
     }
 };

@@ -542,14 +542,37 @@ Cm y z 50f
     row = solve("\n".join(star)+"\n")
     assert row["stats"]["method"] == "rc-mesh-krylov" and "reciprocity" in row["stats"]["dispatch"]
 
+    def charged(t, start, width):
+        length = max(0, min(width, t-start))
+        return (length+100*math.expm1(-length/100)*math.exp(-(t-start-length)/100))/width
+
+    def ideal(t):
+        return .2*charged(t, 9, 4)+sum((1 if i%3 else -1)*charged(t, i+1, 6) for i in range(10))/10
+
     for t in samples:
-        def charged(start, width):
-            length = max(0, min(width, t-start))
-            return (length+100*math.expm1(-length/100)*math.exp(-(t-start-length)/100))/width
-        hub = .2*charged(9, 4)+sum((1 if i%3 else -1)*charged(i+1, 6) for i in range(10))/10
+        hub = ideal(t)
         rail = -min(1, (t-1)/6)
         for tag, target in (("rail", hub), ("diff", hub-rail), ("neg", rail-hub), ("same", 0.)):
             check(row["results"], f"{tag}{t}", "V", target, 1e-11)
+
+    # KCL fixes the difference on the last arm at R*i, even with a
+    # moving hub. A purely algebraic differential observation must
+    # not force the dynamic observations back to time stepping.
+    for steps in (2, 8):
+        closed = [s for s in star if not s.startswith("Rs") and not s.startswith(".measure")]
+        for i in range(10):
+            prev = f"s{i}"
+            for j in range(steps):
+                node = "h" if j == steps-1 else f"e{i}_{j}"
+                closed.append(f"Rs{i}_{j} {prev} {node} {1000/steps}")
+                prev = node
+        closed += ["Rmeter tap h 123", "Isense 0 tap pwl(0 0 25p 2m 75p 1m)",
+                   ".measure drop v(tap,h) at=50p", ".measure hub v(h) at=50p"]
+        row = solve("\n".join(closed)+"\n", "--extract")
+        assert row["stats"]["method"] == ("rc-mesh" if steps==2 else "rc-mesh-krylov"), row
+        check(row["results"], "drop", "V", 123*.0015, 1e-12)
+        expected = ideal(50)+.2*charged(50, 0, 25)-.1*charged(50, 25, 50)
+        check(row["results"], "hub", "V", expected, 1e-11)
 
     # Move each drive from its resistive arm to one 50 fF plate. The
     # hub still sees 1 pF and 100 ohm. xf,yf form a floating capacitive

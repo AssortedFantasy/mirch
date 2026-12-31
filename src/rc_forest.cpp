@@ -14,7 +14,6 @@
 namespace mirch::extraction {
 namespace {
 using Matrix = vector<Row>;
-constexpr Real eps = std::numeric_limits<Real>::epsilon();
 
 Real dot(const Row& a, const Row& b) {
     return std::inner_product(a.begin(),a.end(),b.begin(),Real(0));
@@ -259,7 +258,7 @@ struct Modes : rc::Metric {
             for (int i=0; i<n; ++i)
                 additions[i]+=4+(parent[i]<0 ? 0 : additions[parent[i]]);
         }
-        return eps*(12+*std::max_element(additions.begin(),additions.end()));
+        return residual_eps*(12+*std::max_element(additions.begin(),additions.end()));
     }
 
     // Bound the rounding in M u - tau u by applying the absolute
@@ -304,7 +303,7 @@ struct Modes : rc::Metric {
             m[i]=mass(voltage(unit));
             trace+=m[i][i];
         }
-        if (!(trace>0) || !std::isfinite(trace) || !diagonalize(m,q,eps*trace)) return false;
+        if (!(trace>0) || !std::isfinite(trace) || !diagonalize(m,q,eps*trace/n)) return false;
         Real rounding=roundoff();
         // Check against the original tree and capacitors, including
         // algebraic nodes. A negative numerical zero is charged to the
@@ -312,9 +311,8 @@ struct Modes : rc::Metric {
         for (int i=0; i<n; ++i) {
             tau[i]=std::max(Real(0),m[i][i]);
             modes[i]=voltage(q[i]);
-            Row r=mass(modes[i]);
-            for (int j=0; j<n; ++j) r[j]-=tau[i]*q[i][j];
-            defect[i]=norm(r)+rounding*magnitude(q[i],tau[i]);
+            Row r=Metric::residual(q[i],modes[i],tau[i]);
+            defect[i]=(1+4*eps)*norm(r)+rounding*magnitude(q[i],tau[i]);
         }
         return true;
     }
@@ -335,6 +333,30 @@ struct Modes : rc::Metric {
         }
     };
 
+    // Keep the unrepresented forcing in the precision used to
+    // check the modes. A rounded dot product can otherwise hide it.
+    struct Missing {
+        Row value, tail;
+        explicit Missing(const Row& drive) : value(drive),tail(narrow ? drive.size() : 0) {}
+
+        void remove(Real a,const Row& u) {
+            for (size_t j=0; j<value.size(); ++j) {
+                if constexpr (narrow) {
+                    using Wide=detail::DoubleDouble;
+                    Wide left=Wide(value[j],tail[j])-Wide(a)*Wide(u[j]);
+                    value[j]=left.hi;
+                    tail[j]=left.lo;
+                } else value[j]-=a*u[j];
+            }
+        }
+    };
+
+    Real omitted(const Missing& missing,const Input& input) const {
+        Row v;
+        if constexpr (!narrow) v=voltage(missing.value);
+        return (1+4*eps)*norm(Metric::residual(missing.value,v,0,input.plates,missing.tail));
+    }
+
     // Evaluate a reduced trajectory in the full equations. For a unit
     // unbounded ramp the residual is
     //   M (drive - sum a_k u_k) - h + sum a_k (M u_k-tau_k u_k) (1-exp(-t/tau_k)).
@@ -350,9 +372,9 @@ struct Modes : rc::Metric {
         proposal.lift();
         tau=std::move(proposal.tau);
         const int m=int(tau.size());
-        Row amplitude=proposal.coordinates(input.seed());
+        Row amplitude=rc::Projection::coordinates(proposal.basis,input.seed());
         Matrix residual(m);
-        Row missing=input.drive;
+        Missing missing(input.drive);
         // The slowest physical RC time is at most tr(B^T C B).
         // A capacitor contributes c ||B^T(e_a-e_b)||^2. Use the
         // terminal path bounds, with slack for scalar arithmetic.
@@ -379,19 +401,19 @@ struct Modes : rc::Metric {
             Row physical=voltage(u);
             record(k,amplitude[k],physical);
             auto& r=residual[k];
-            r=mass(physical);
-            for (int i=0; i<n; ++i) {
-                missing[i]-=amplitude[k]*u[i];
-                r[i]-=tau[k]*u[i];
-            }
+            r=Metric::residual(u,physical,tau[k]);
+            missing.remove(amplitude[k],u);
             Real round=rounding*std::abs(amplitude[k])*magnitude(std::move(u),tau[k]);
+            Real length=norm(r);
+            if constexpr (narrow) round+=4*eps*length*std::abs(amplitude[k]);
             error.add(round,round);
-            if (Real length=norm(r); length>largest) {
+            if (length>largest) {
                 largest=length;
                 axis=k;
             }
         }
-        error.add(norm(mass(voltage(missing),input.plates)));
+        error.add(omitted(missing,input));
+        if (!m) error.add(rounding*magnitude(missing.value,0));
         if (largest>0) {
             Row direction=residual[axis], beta(m);
             for (Real& x:direction) x/=largest;
@@ -472,6 +494,23 @@ struct Modes : rc::Metric {
     };
     struct Segment { double start,end; int block; Real scale; };
 
+    // Each direct mode's residual interpolates monotonically between
+    // zero and its final value. Count its full variation plus any
+    // missing initial forcing, including algebraic feedthrough.
+    template<class Record>
+    void direct(const Input& input,rc::Bound& error,Record record) const {
+        Missing missing(input.drive);
+        Row coefficients=rc::Projection::coordinates(q,input.seed());
+        for (int k=0; k<n; ++k) {
+            Real amplitude=input.gain(coefficients[k],tau[k]);
+            record(k,amplitude,modes[k]);
+            missing.remove(amplitude,q[k]);
+            error.value+=std::abs(amplitude)*defect[k];
+        }
+        error.value+=omitted(missing,input);
+        error.variation=error.value;
+    }
+
     bool response(const Row& direction,Block& block) {
         auto change=[&](int s) -> Real {
             if (!tree[s].drive) return 0;
@@ -525,17 +564,9 @@ struct Modes : rc::Metric {
         if (n>direct_limit) {
             rc::Projection proposal;
             if (!project(input,proposal,block.error,rc::max_order,record)) return false;
+            if (tau.empty()) return affine();
         } else {
-            // Direct modes. Bound each scalar response by its unit DC
-            // gain, including instantaneous algebraic feedthrough.
-            Row missing=input.drive;
-            for (int k=0; k<n; ++k) {
-                Real amplitude=input.gain(dot(input.seed(),q[k]),tau[k]);
-                record(k,amplitude,modes[k]);
-                for (int j=0; j<n; ++j) missing[j]-=amplitude*q[k][j];
-                block.error.value+=std::abs(amplitude)*defect[k];
-            }
-            block.error.value+=norm(mass(voltage(missing),input.plates));
+            direct(input,block.error,record);
         }
         block.poles=tau;
         size_t p=0;
@@ -569,7 +600,9 @@ struct Modes : rc::Metric {
         rc::Projection proposal;
         Row amplitude;
         auto record=[&](int,Real a,const Row&) { amplitude.push_back(a); };
-        if (!project(input,proposal,block.error,rc::receiver_order,record)) return false;
+        if (n>direct_limit) {
+            if (!project(input,proposal,block.error,rc::receiver_order,record)) return false;
+        } else direct(input,block.error,record);
         block.poles=tau;
         block.weights.resize(patterns.size());
         for (const auto& [direction,id]:patterns) {
@@ -589,7 +622,7 @@ struct Modes : rc::Metric {
             if (!std::isfinite(inputs.defect[id]+inputs.gains[id])) return false;
             for (int i=0; i<n; ++i) if (drive[i])
                 for (size_t k=0; k<tau.size(); ++k)
-                    w[k]+=proposal.basis[k][i]*drive[i];
+                    w[k]+=(n>direct_limit ? Real(proposal.basis[k][i]) : q[k][i])*drive[i];
             for (size_t k=0; k<tau.size(); ++k) w[k]*=-amplitude[k];
         }
         return true;
@@ -652,17 +685,18 @@ struct Modes : rc::Metric {
 
         if ((mesh || !group.loads.empty()) && group.probes.size()*(1+segments.size())>4000000)
             return false;
-        const bool dual=n>direct_limit && patterns.size()>4;
+        const bool dual=n && patterns.size()>4 && group.probes.size()<=4;
+        if (n>direct_limit && patterns.size()>4 && !dual) return false;
         proposals_left=dual ? group.probes.size() : patterns.size();
         Launches inputs;
         if (dual) {
-            if (group.probes.size()>4 || !inputs.plates.build(*this,group.plates)) return false;
+            if (!inputs.plates.build(*this,group.plates)) return false;
             inputs.gains.resize(patterns.size());
             inputs.defect.resize(patterns.size());
             for (const auto& [pins,_]:group.probes) {
                 --proposals_left;
                 if (!reciprocal(pins,patterns,blocks.emplace_back(),inputs)) return false;
-                order=std::max(order,int(blocks.back().poles.size()));
+                if (n>direct_limit) order=std::max(order,int(blocks.back().poles.size()));
             }
             // In an orthogonal eigenbasis of M each channel filters
             // the reciprocal residual by a kernel of unit L1 norm.
@@ -769,6 +803,7 @@ bool forest(const Circuit& c, Results& results, Stats& stats, bool requested) {
                    std::to_string(top.active)+" of "+std::to_string(top.free)+" free nodes.";
     if (order) stats.dispatch+=" Checked up to "+std::to_string(order)+
         (reversed ? " projected modes using reciprocity at receiver probes." : " projected modes per input.");
+    else if (reversed) stats.dispatch+=" Used reciprocity at receiver probes.";
     return true;
 }
 } // namespace mirch::extraction

@@ -52,14 +52,15 @@ struct PlateLift {
         // is a rectangular pulse through a unit-L1 filter in every
         // eigenmode. Charge the value and scaled-derivative errors at
         // both corners in addition to the reciprocal projection bound.
+        Row tail(Metric::narrow ? system.n : 0), scale(system.n);
         for (int i=0; i<system.n; ++i) {
             Real old=drive[i];
             drive[i]-=u[i];
             u[i]=old-drive[i];
+            if constexpr (Metric::narrow) tail[i]=detail::add_tail(old,-drive[i],u[i]);
         }
-        Row residual(system.n), scale(system.n);
-        system.voltage(u,x);
-        system.mass(x,residual,known.data());
+        if constexpr (!Metric::narrow) system.voltage(u,x);
+        Row residual=system.residual(u,x,0,known,tail);
         for (auto& v:u) v=std::abs(v);
         for (auto& v:known) v=std::abs(v);
         system.voltage(u,x);
@@ -67,9 +68,9 @@ struct PlateLift {
         auto norm=[](const Row& v) {
             return std::sqrt(std::inner_product(v.begin(),v.end(),v.begin(),Real(0)));
         };
-        Real round=std::numeric_limits<Real>::epsilon()*
+        Real round=Metric::residual_eps*
             (8*system.n+4*system.caps.size()+(system.mesh ? 4*system.mesh->spokes.size() : 0));
-        return 2*(norm(residual)+round*norm(scale));
+        return 2*((1+4*Metric::eps)*norm(residual)+round*norm(scale));
     }
 };
 } // namespace mirch::extraction::rc

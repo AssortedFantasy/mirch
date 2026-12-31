@@ -158,7 +158,14 @@ struct Projection {
             basis.push_back(std::move(v));
             return true;
         };
-        if (!insert(Vec(drive.begin(),drive.end()))) return false;
+        Vec seed(drive.begin(),drive.end());
+        if (!insert(seed)) {
+            // A sensor across an uncharged resistor can lie entirely
+            // in the static space. Propose the affine response alone.
+            // Its missing dynamic forcing is checked by the caller.
+            double initial=dot(seed,seed);
+            return work.space.dimension()<n && initial>0 && std::isfinite(initial);
+        }
         // Estimate the slow end of B^T |C| B. Using the absolute
         // stencil keeps an in-phase drive from hiding a coupling mode.
         Vec x(n,1.),z(n);
@@ -199,7 +206,7 @@ struct Projection {
     // suppress the O(||I-U^T U||) spurious component in the missing
     // forcing. This especially matters for long, high-impedance paths.
     // The residual check still includes everything left out.
-    Row coordinates(const Row& seed) const {
+    template<class Basis> static Row coordinates(const Basis& basis,const Row& seed) {
         Row left=seed, weight(basis.size());
         for (int pass=0; pass<2; ++pass) {
             for (size_t k=0; k<basis.size(); ++k) {
@@ -216,6 +223,7 @@ struct Projection {
     // time. All rows must read the old tile before writing any of
     // the lifted modes. Preserve accumulation order within each row.
     void lift() {
+        if (basis.empty()) return;
         constexpr size_t tile=128;
         const size_t n=basis.front().size(), m=basis.size();
         vector<Vec> tmp(m,Vec(tile));
