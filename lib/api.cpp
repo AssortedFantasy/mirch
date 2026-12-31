@@ -407,9 +407,9 @@ struct mirch_wave {
     string method;
 };
 
-mirch_wave* mirch_trace(mirch_session* s, size_t n, const double* x,
-                        size_t count, const char* const* probes,
-                        const double* window, size_t max_rows) {
+static mirch_wave* waveform(mirch_session* s, size_t n, const double* x,
+                            size_t count, const char* const* probes,
+                            const double* window, size_t max_rows, bool grid) {
     mirch_wave* wave = nullptr;
     protect([&] {
         expect(s && n==s->parameters.size() && (x || !n),"Invalid waveform parameters.");
@@ -424,6 +424,11 @@ mirch_wave* mirch_trace(mirch_session* s, size_t n, const double* x,
         auto result = std::make_unique<mirch_wave>();
         Request request;
         request.trace_from = c.opt.tstart;
+        if (grid) {
+            expect(max_rows>=2 && max_rows<=std::numeric_limits<unsigned>::max(),
+                   "Supply at least two grid points within the unsigned range.");
+            request.trace_points=static_cast<unsigned>(max_rows);
+        }
         if (window) {
             request.trace_from = window[0];
             request.trace_to = window[1];
@@ -453,6 +458,18 @@ mirch_wave* mirch_trace(mirch_session* s, size_t n, const double* x,
         wave = result.release();
     });
     return wave;
+}
+
+mirch_wave* mirch_trace(mirch_session* s, size_t n, const double* x,
+                        size_t count, const char* const* probes,
+                        const double* window, size_t max_rows) {
+    return waveform(s,n,x,count,probes,window,max_rows,false);
+}
+
+mirch_wave* mirch_trace_grid(mirch_session* s, size_t n, const double* x,
+                             size_t count, const char* const* probes,
+                             const double* window, size_t points) {
+    return waveform(s,n,x,count,probes,window,points,true);
 }
 
 size_t mirch_wave_rows(const mirch_wave* wave) {

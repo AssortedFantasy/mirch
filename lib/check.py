@@ -115,6 +115,17 @@ def waveform():
         fails(lambda: f.trace(p, max_rows=1), "E_TRACE")
         fails(lambda: f.trace(p, window=(2e-6, 1e-6)), "E_WINDOW")
         fails(lambda: f.trace(p, probes=["rise"]), "E_PROBE")
+        uniform = f.trace(p, points=41, window=(1e-6, 3e-6))
+        assert uniform.samples.shape == (41, 3)
+        for k, t in enumerate(uniform.column("time")):
+            assert abs(t-(1+.05*k)*1e-6) < 2e-21
+            assert abs(uniform.samples[k, 1]+math.exp(-t/1e-6)-1) < 1e-12
+        for points in (0, 1, 18.5, True, 1_000_001):
+            try:
+                f.trace(p, points=points)
+            except ValueError:
+                continue
+            raise AssertionError("accepted invalid grid point count")
         absent = f.trace([1e5, 1e-9])
         assert absent.statuses == ("ok", "no_crossing_in_window", "ok")
         wave = f.trace(p, window=(1e-6, 4e-6))
@@ -152,6 +163,7 @@ def waveform():
     with NativeSession(ROOT / "tests/power/driver.cir", [], ["heat", "work"]) as f:
         values, jac = f.evaluate([])
         assert len(values)==2 and len(jac)==0
+        fails(lambda: f.trace([], points=33), "E_TRACE")
         wave = f.trace([])
         assert wave.units == ("s", "W", "W")
         close(wave.column("heat"), [.001]*wave.samples.shape[0])

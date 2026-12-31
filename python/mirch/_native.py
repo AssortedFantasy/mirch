@@ -57,6 +57,8 @@ def _library(path):
     bind("derivative_scope", char, ptr)
     if hasattr(lib, "mirch_trace"):
         bind("trace", ptr, ptr, count, doubles, count, names, doubles, count)
+        if hasattr(lib, "mirch_trace_grid"):
+            bind("trace_grid", ptr, ptr, count, doubles, count, names, doubles, count)
         bind("wave_rows", count, ptr)
         bind("wave_data", ptr, ptr)
         bind("wave_unit", char, ptr, count)
@@ -218,8 +220,12 @@ class NativeSession:
                         raise NativeError("E_UNIT", f"{name} has unit {actual}, expected {expected}.")
         return values, matrix
 
-    def trace(self, x, *, probes=None, window=None, max_rows=1_000_000):
-        """Record accepted samples in an optional inclusive time window in seconds."""
+    def trace(self, x, *, probes=None, window=None, max_rows=1_000_000, points=None):
+        """Record accepted samples in an optional inclusive window in seconds.
+
+        For passive RC extractions, points=N instead evaluates N equally
+        spaced points on the continuous solution, including both endpoints.
+        """
         self._check_pid()
         if not hasattr(self._lib, "mirch_trace"):
             raise NativeError("E_LIBRARY", "Rebuild with 'make shared' for waveform support.")
@@ -230,6 +236,11 @@ class NativeSession:
             raise ValueError("The time column is reserved. Rename the measurement.")
         if type(max_rows) is not int or not 0 < max_rows <= ct.c_size_t(-1).value:
             raise ValueError("max_rows must be a positive size_t.")
+        if points is not None:
+            if type(points) is not int or not 2 <= points <= max_rows:
+                raise ValueError("points must be an integer from 2 through max_rows.")
+            if not hasattr(self._lib, "mirch_trace_grid"):
+                raise NativeError("E_LIBRARY", "Rebuild with 'make shared' for extracted RC grids.")
         bounds = None
         if window is not None:
             start, stop = window
@@ -239,8 +250,9 @@ class NativeSession:
             if not self._handle:
                 raise NativeError("E_SESSION", "Native session is closed.")
             lib = self._lib
-            wave = lib.mirch_trace(self._handle, len(inputs), inputs, len(probes),
-                                   _names(probes), bounds, max_rows)
+            trace = lib.mirch_trace if points is None else lib.mirch_trace_grid
+            wave = trace(self._handle, len(inputs), inputs, len(probes),
+                         _names(probes), bounds, max_rows if points is None else points)
             if not wave:
                 raise _error(lib)
             return NativeWaveform(lib, wave, probes)

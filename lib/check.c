@@ -23,6 +23,14 @@ int main(void) {
 
     mirch_wave *wave = mirch_trace(s, 2, x, 2, probes, NULL, 10000);
     assert(wave && mirch_wave_rows(wave) > 1);
+    assert(!mirch_trace_grid(s, 2, x, 2, probes, NULL, 1));
+    mirch_wave *grid = mirch_trace_grid(s, 2, x, 2, probes, NULL, 11);
+    assert(grid && mirch_wave_rows(grid) == 11);
+    assert(strcmp(mirch_wave_status(grid, 1), "no_crossing_in_window") == 0);
+    const double *mid = mirch_wave_data(grid) + 3*5;
+    assert(mid[0] == 2.5e-6 && fabs(mid[1] + exp(-.025) - 1) < 1e-13);
+    assert(fabs(mid[2] + exp(-.025)*1e-5) < 1e-17);
+    mirch_wave_free(grid);
     x[1] = 1e3;
     assert(!mirch_eval(s, 2, x, 2, y, 4, jac));
     assert(strcmp(mirch_output_unit(s, 0), "s") == 0);

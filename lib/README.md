@@ -75,11 +75,11 @@ time, voltage, current = np.asarray(wave.samples).T
 print(time[-1], voltage[-1])  # 5 µs, about 48.77 mV
 ```
 
-The columns contain accepted sample times, then the **signals** of
+By default the columns contain accepted sample times, then the **signals** of
 selected primitive observations. Here the signal of a crossing is a
 voltage and the signal of a charge integral is a current. `statuses`
 describes the original scalar measurements over the full experiment.
-A time window filters output samples only. No resampling occurs. The
+By default a time window filters output samples only. The
 trace follows the [ordinary transient trace](../docs/trace.md)
 dispatch, which can use a different time grid from a sensitivity solve.
 
@@ -89,6 +89,21 @@ Overflow or a failed solve raises `NativeError` and discards all samples.
 A C caller owns a `mirch_wave` until `mirch_wave_free`. Python retains
 the C++ allocation until the last view expires. NumPy is optional.
 Use `wave.column("high")` for a zero-copy standard-library memoryview.
+
+For a passive [extracted RC network](../docs/spef.md#find-the-glitch),
+`points=N` gives an evenly spaced time axis including both window
+endpoints. The solver samples the continuous solution directly.
+Unsupported cases raise `NativeError`. Omit `points` to keep the
+ordinary accepted steps. In C use `mirch_trace_grid` with the desired
+row count as the final argument.
+
+```python
+with NativeSession("examples/spef/quiet.cir", [], ["bump", "neighbor"]) as f:
+    wave = f.trace([], window=(10e-12, 310e-12), points=3001)
+
+t, quiet, neighbor = np.asarray(wave.samples).T
+print(t[quiet.argmax()] * 1e12, quiet.max() * 1e3)  # 149.1 ps, about 125 mV
+```
 
 ## C
 

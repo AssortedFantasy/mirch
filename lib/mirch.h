@@ -43,6 +43,11 @@ MIRCH_API const char *mirch_derivative_scope(const mirch_session *session);
 typedef struct mirch_wave mirch_wave;
 MIRCH_API mirch_wave *mirch_trace(mirch_session *session, size_t n, const double *x,
     size_t count, const char *const *probes, const double *window, size_t max_rows);
+/* Sample a continuous extracted RC trajectory at exactly points >= 2
+ * evenly spaced times including the window endpoints. Same ownership
+ * as mirch_trace. An unsupported circuit or measurement returns NULL. */
+MIRCH_API mirch_wave *mirch_trace_grid(mirch_session *session, size_t n, const double *x,
+    size_t count, const char *const *probes, const double *window, size_t points);
 MIRCH_API size_t mirch_wave_rows(const mirch_wave *wave);
 MIRCH_API const double *mirch_wave_data(const mirch_wave *wave);
 MIRCH_API const char *mirch_wave_unit(const mirch_wave *wave, size_t i);
