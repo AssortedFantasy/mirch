@@ -507,7 +507,8 @@ R2 a 0 quiet 4k
         for body in (f"V1 a 0 {drive}\n", f".subckt leg p\nI1 p 0 {drive}\n.ends\nX1 a leg\n"):
             run(binary, deck, body + "R1 a 0 1k\n.op\n", error="E_WAVEFORM",
                 detail="unsupported SPICE waveform " + drive.partition("(")[0].strip())
-    run(binary, deck, "V1 a 0 exp(1000)\n.op\n", error="E_PARAM", detail="non-finite")
+    for arg in ("1000", "1 + 999"):
+        run(binary, deck, f"V1 a 0 exp({arg})\n.op\n", error="E_PARAM", detail="non-finite")
     values = run(binary, deck, ".func am(a,b) {a+b}\nV1 a 0 exp(1 - 1)+1\nV2 b 0 am(1,2)\n.op\n")
     assert [v["value"] for v in values] == [2, 3]
     modeled = resistor.replace("box p", "box p quiet=1 factor=3").replace("quiet 3k", "quiet 'factor * 1k'")

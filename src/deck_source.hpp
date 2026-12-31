@@ -134,16 +134,21 @@ struct Cursor {
     // when a failed source value resembles a multi-argument drive.
     auto dc_value(auto read) {
         Cursor probe = *this;
+        View value = field_value();
         try {
-            return read(field_value());
-        } catch (const Error&) {
-            if (probe.empty() || View("eEaAsS").find(probe.text.front()) == View::npos) throw;
-            auto name = probe.word();
+            return read(value);
+        } catch (const Error& e) {
+            auto name = value.substr(0, value.find('('));
             auto key = lower(name);
-            if ((key != "exp" && key != "am" && key != "sffm") || !probe.eat('(') ||
-                probe.empty() || probe.text.starts_with(')')) throw;
+            if (key != "exp" && key != "am" && key != "sffm") throw;
+            probe.word();
+            if (!probe.eat('(') || probe.empty() || probe.text.starts_with(')')) throw;
             probe.field_value();
             if (probe.empty() || probe.text.starts_with(')')) throw;
+            // exp(x + y) can fail during evaluation. Keep that diagnosis.
+            // A signed second waveform field instead fails scalar syntax.
+            if (e.code != "E_SYNTAX" && View("+-*/%^!<>=&|?").find(probe.text.front()) != View::npos)
+                throw;
             fail("unsupported SPICE waveform " + string(name) +
                  ". Use PULSE, PWL or SIN for a transient drive.", "E_WAVEFORM");
         }
