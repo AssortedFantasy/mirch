@@ -283,6 +283,18 @@ several arrivals share a tick, the earliest supplies the remainder.
 An explicit source corner takes precedence. Switched fronts still use
 their two-sided event calendar.
 
+A knot on one line also samples unrelated lines at the accepted
+binary64 time. Carrying its remainder can shift those samples by a
+tick. Use the accepted time plus TD if that shift would change the
+arriving straight segment by more than 1% of `atol` or occupy the next
+source corner's time. If the shifted samples collide, first try the
+two distinct times available from the accepted launches. Moving an
+earlier knot requires a segment entirely in the future, with all
+previous interpolation limits still satisfied. The [16-tick ramp
+test](check.py) isolates this case with two unrelated delayed drives.
+At `62f2e01` one choice of delays produced 0.6875 V at the receiver
+where a matched termination requires 0.625 V.
+
 A later flight can map two distinct samples of a continuous ramp to one
 receiving time. With no pending front, Mirch keeps the first value for
 launches within 4ε of the launch time if the difference is within both
@@ -302,6 +314,17 @@ first stopped at a spurious collision and the second used a million
 generic steps by 98.9 ns. With the remainder, the generic solve
 reached 300 ns in 246,479 steps. Incommensurate delays can still
 produce many distinct knots.
+
+Adding 1 fF across the 150 Ω load changes the peak. Write
+τ = (50 Ω ∥ 150 Ω) C. When a pulse period equals one round trip, the
+steady forward wave has transfer function
+`(4/7)(1+sτ)/(1+4sτ/7)`. This follows by summing the load reflection
+`(1/2−sτ)/(1+sτ)` multiplied by −1/3 at the source. Forward and
+return pulses reach the tap separately. The forward peak at the end
+of the 100 ps rise is 0.571520408163 V. At `62f2e01` the solve stopped
+on a collision at 290.2 ns. The corrected run took 330,235 steps and
+gave 0.571520408165 V. The full-history check with `--generic`
+needed 1,159,909 steps, above the default million-step budget.
 
 ### A dispersive line with storage
 

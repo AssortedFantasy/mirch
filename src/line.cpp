@@ -219,6 +219,18 @@ Launch matched_launch(const Circuit& c, const Bias& dc, bool full) {
 struct SlopeWindow {
     double lo = -infinity, hi = infinity;
 
+    // An inherited time residual may have pushed the pending endpoint
+    // into the next arrival's slot. Move it back only if the new chord
+    // preserves every removed knot and all previously sampled values.
+    bool retime(Vec& wave, double t, double earlier) const {
+        const auto n = wave.size();
+        if (n < 4 || wave[n-4] <= t || earlier <= wave[n-4]) return false;
+        double slope = (wave.back()-wave[n-3]) / (earlier-wave[n-4]);
+        if (!(lo < slope && slope < hi)) return false;
+        wave[n-2] = earlier;
+        return true;
+    }
+
     bool extend(Vec& wave, double arrival, double value, double tolerance, double z) {
         const auto n = wave.size();
         double a = wave[n-4], b = wave[n-2], p = wave[n-3], q = wave.back();
@@ -356,36 +368,55 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
                 if (matched.receiver >= 0) continue;
                 auto& history = network.devices[start+(j^1)].source.args;
                 if (history[history.size()-2] >= network.opt.stop) continue;
-                auto due = instant+p.delay;
-                double arrival = due.hi;
-                if (!(arrival > t && std::isfinite(arrival))) resolution();
                 double input = network.devices[start+j].source.at(t,0);
                 double out = 2*(voltage[j]/p.z) - input;
                 if (!std::isfinite(out)) throw Error("E_LINE", "Nonfinite delayed line current.");
-                if (arrival == history[history.size()-2]) {
-                    // The history holds the incoming limit until a
-                    // front arrives. The next continuous launch must
-                    // agree with its *departing* limit.
-                    const double* right = pending(arrival,j^1);
+                const double prior = history[history.size()-2];
+                auto can_share = [&](const double* right) {
+                    // Keep the first value, including across incidental
+                    // samples next to a corner. Preserve both source
+                    // edges and compare a pending front on its right.
                     double latest = right ? *right : history.back();
-                    if (!same_voltage(latest*p.z,out*p.z)) {
-                        // An incidental sample one tick from the end of a
-                        // ramp can share its arrival. Preserve that corner.
-                        // Never combine two source corners or a pending front,
-                        // and cap the uncertainty even at loose tolerances.
-                        constexpr double eps = std::numeric_limits<double>::epsilon();
-                        double scale = std::max({1.,std::abs(latest*p.z),std::abs(out*p.z)});
-                        if (right || (source_corner[j] && source) ||
-                            (switches && (source_corner[j] || source)) || t-previous > 4*eps*t ||
-                            std::abs(latest-out)*p.z > std::min(.01*network.opt.atol,4096*eps*scale))
-                            resolution();
-                    }
-                    // Keep the first value. Changing it can rewrite a
-                    // segment already read by the integrator. Pin the
-                    // arrival through any further coincident launches.
-                    if (source) source_corner[j] = true;
-                    continue;
+                    if (same_voltage(latest*p.z,out*p.z)) return true;
+                    constexpr double eps = std::numeric_limits<double>::epsilon();
+                    double scale = std::max({1.,std::abs(latest*p.z),std::abs(out*p.z)});
+                    return !right && !(source_corner[j] && source) &&
+                        !(switches && (source_corner[j] || source)) && t-previous <= 4*eps*t &&
+                        std::abs(latest-out)*p.z <= std::min(.01*network.opt.atol,4096*eps*scale);
+                };
+                auto due = instant+p.delay;
+                if (instant.lo && due.hi != t+p.delay) {
+                    // x was solved at t. A residual from an unrelated line
+                    // can shift this launch one tick. Bound the voltage
+                    // change on the arriving chord and leave the upcoming
+                    // source corner its own slot when possible.
+                    auto direct = detail::DoubleDouble::sum(t,p.delay);
+                    bool reserve = due.hi > direct.hi && due.hi == next_source+p.delay;
+                    if (direct.hi > prior) {
+                        double shift = std::abs(due.hi-direct.hi)/(direct.hi-prior);
+                        if (reserve || std::abs(out-history.back())*p.z*shift > .01*network.opt.atol)
+                            due = direct;
+                    } else if (reserve && direct.hi == prior && can_share(nullptr)) due = direct;
                 }
+                if (!(due.hi > t && std::isfinite(due.hi))) resolution();
+                if (due.hi == prior) {
+                    if (can_share(pending(prior,j^1))) {
+                        if (source) source_corner[j] = true;
+                        continue;
+                    }
+                    // Two samples can still be distinguishable on the
+                    // accepted time grid. Restore the unshifted slot of
+                    // the launch that moved. Never move an explicit edge.
+                    auto first = detail::DoubleDouble::sum(previous,p.delay);
+                    auto last = detail::DoubleDouble::sum(t,p.delay);
+                    if (switches || first.hi >= last.hi) resolution();
+                    if (last.hi > prior) due = last;
+                    else {
+                        if (source_corner[j] || !windows[j].retime(history,t,first.hi)) resolution();
+                        flights[j].back() = first;
+                    }
+                }
+                double arrival = due.hi;
                 bool pin_last = source_corner[j];
                 source_corner[j] = source;
                 // Never rewrite any interval already seen by the

@@ -142,6 +142,33 @@ R3 e 0 50
     assert run(narrow, options=("--generic",), status="failed")["error"]["code"] == "E_TIME_RESOLUTION"
 
 
+def inherited_rounding():
+    # T2 and T3 force solves one tick apart during V1's 16-tick ramp.
+    # Both receiver times are representable. Adding the unrelated
+    # quarter-tick remainder can instead move one sample onto the other,
+    # or move them both. A matched load must see the ramp fractions.
+    u = math.ulp(1.)
+    for base, amplitude in ((.15625, 1e-11), (.125, 1)):
+        for k, sign in ((1, 1), (2, -1)):
+            td = base + sign*u/4
+            drive = .25 + sign*u/4
+            deck = f"""V1 a 0 pwl(0 0 {1.5-8*u} 0 {1.5+8*u} {amplitude})
+T1 a 0 b 0 td={td} z0=50
+R1 b 0 50
+V2 c 0 pwl(0 0 {drive} 1)
+T2 c 0 d 0 td={1.25+k*u} z0=50
+T3 c 0 e 0 td={1.25+(k+1)*u} z0=50
+R2 d 0 50
+R3 e 0 50
+.tran to=1.7
+.measure first v(b) at={1.5+base+k*u}
+.measure second v(b) at={1.5+base+(k+1)*u}
+"""
+            data = run(deck, options=("--generic",))
+            check(data, "first", amplitude*(8+k)/16, amplitude*1e-12)
+            check(data, "second", amplitude*(9+k)/16, amplitude*1e-12)
+
+
 def repeated_flights():
     # At first arrival the series source launches 2/3 V. The load
     # multiplies it by 1.5, with a 375 fs time constant. The first
@@ -175,6 +202,19 @@ Rl b 0 150
     assert data["stats"]["method"] == "line-sdirk2"
     check(data, "peak", 4/7)
     check(data, "returning", 2/7)
+
+    # Add a capacitor to the same cable. One round trip is one
+    # period, so the steady forward wave has transfer function
+    # (4/7)(1+s*tau)/(1+4*s*tau/7), tau = (Z0 || Rl) * C. The
+    # maximum is at ramp end, above the 4/7 V resistive plateau.
+    loaded = split.replace("Rl b 0 150", "Rl b 0 150\nC1 b 0 1f")
+    for cap, first, second in ((1, 300, 700), (10, 500, 500)):
+        data = run(loaded, f"C1.c={cap}f", f"T1.td={first}p", f"T2.td={second}p")
+        tau = 37.5*cap*1e-15
+        ramp = 100e-12
+        peak = 4/7*(1-3*tau/(7*ramp)*math.expm1(-7*ramp/(4*tau)))
+        check(data, "peak", peak, 1e-6)
+        check(data, "returning", 2/7, 1e-6)
 
     # Two identical series R||L sections in matched lines. Before
     # the first cavity echo the ramp sees (1-beta*s*tau/(1+s*tau))².
@@ -1190,6 +1230,7 @@ if __name__ == "__main__":
         reflections()
         sensitivity()
         coincident_samples()
+        inherited_rounding()
         repeated_flights()
         simultaneous_arrivals(50, 75, 410e-12, 350e-12)
         simultaneous_arrivals(109.54451150103322, 85.28028654224417,
