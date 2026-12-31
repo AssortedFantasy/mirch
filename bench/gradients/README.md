@@ -248,6 +248,17 @@ adds y(b) db − y(a) da. Moving a crossing window contributes zero while
 the event stays the same. Initial state derivatives use the actual
 independent voltage or current constraints from startup.
 
+For a moving sample, the slope estimates the continuous trajectory at the
+requested instant. A chord gives the slope near the interval midpoint and
+can spoil cancellation with the fixed-time derivative. Mirch fits a cubic
+through the bracket endpoints and their immediate neighbors. It omits
+neighbors across source corners, unresolved jumps and extreme step ratios,
+falling back to a quadratic or the chord. The reported sample value and
+fixed-time adjoint still use linear interpolation. In the
+[RC check](../../tests/gradients/check.py), sampling at one time constant
+makes voltage independent of resistance. Refine the grid when such a
+cancellation determines a design choice.
+
 Mirch declines a linked temperature, step setting, stop time, ordinal or
 integer exponent. Moving a sample onto an interpolation knot, moving a
 window against a simulation endpoint, or varying an imposed voltage in

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <optional>
 
 namespace mirch::detail {
 
@@ -25,7 +26,38 @@ class ExperimentGradient {
     vector<Term> initial;
     vector<Term> frequency;
     vector<vector<Term>> probes;
+    vector<const Source*> waveforms;
     vector<vector<std::pair<size_t,long double>>> increments;
+
+    // A secant estimates the time slope at the bracket midpoint, an
+    // O(h) displacement from a moving sample. Use accepted endpoints
+    // so this also works for algebraic voltages and branch currents.
+    double sample_slope(const auto& points, auto b, const Query& q, double secant) const {
+        const auto a = b-1;
+        const double h = b->t-a->t, u = (q.at-a->t)/h;
+        auto curvature = [&](auto end) -> std::optional<double> {
+            const auto start = end-1;
+            const double width = end->t-start->t;
+            // Avoid ill-conditioned fits, unresolved jumps and source
+            // corners at the shared endpoint of the two intervals.
+            if (width<h/8 || width>8*h || (!end->jumps.empty() && read(end->jumps,q)!=0)) return {};
+            const auto join = end<b ? a : b;
+            for (auto source : waveforms)
+                if (source->next((join-1)->t)==join->t) return {};
+            double adjacent = (read(end->x,q)-read(start->x,q))/width;
+            return (end<b ? secant-adjacent : adjacent-secant)*(h/(h+width));
+        };
+        std::optional<double> left, right;
+        if (a!=points.begin()) left = curvature(a);
+        if (b+1!=points.end()) right = curvature(b+1);
+        // Differentiate the chord plus h*u*(u-1)*curvature.
+        // One extra point gives a quadratic, two give a cubic.
+        if (!left || !right) return secant + (2*u-1)*left.value_or(right.value_or(0));
+        const double span = (b+1)->t-(a-1)->t;
+        const double k = std::lerp(*left,*right,(q.at-(a-1)->t)/span);
+        return secant + (2*u-1)*k + u*(u-1)*(h/span)*(*right-*left);
+    }
+
 public:
     void bind(const Circuit& c, const ExperimentLinks* links, Sensitivity& out, bool directed,
               InitialTangent& tangent) {
@@ -49,6 +81,7 @@ public:
                     throw Error("E_SENSITIVITY",out.edit.name+" changes "+d.name+". Retry without --feed.");
                 if (d.kind == Kind::V && c.opt.given) tangent.moving.emplace(&d,d.branch);
             }
+            if (d.source.wave != Wave::DC) waveforms.push_back(&d.source);
             if (d.kind == Kind::C || d.kind == Kind::L) storage.emplace(d.name,&d);
             if (d.kind == Kind::R || d.kind == Kind::C || d.kind == Kind::L) {
                 auto suffix = d.kind == Kind::R ? ".r" : d.kind == Kind::C ? ".c" : ".l";
@@ -160,6 +193,7 @@ public:
             if (!slope) return std::lerp(y,z,(t-a.t)/h);
             double tol = 64*std::numeric_limits<double>::epsilon()*b->t;
             if (t-a.t <= tol || b->t-t <= tol) ambiguous("moves across an interpolation knot");
+            if (q.metric == Metric::Value) return sample_slope(points,b,q,(z-y)/h);
             return (z-y)/h;
         };
         for (const auto& term : probes[i]) {

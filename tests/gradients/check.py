@@ -341,6 +341,47 @@ span = elapsed(a,b)
             direction, name, slope, 1e3 * scale)
 
 
+# At one time constant the voltage is independent of R. Its fixed-time
+# derivative must cancel sample motion even though the latter uses a
+# time slope and the former uses a state derivative. Source current
+# retains its explicit 1/R factor.
+moving_rc = """net src, out
+drive = V(src, 0, 1V)
+feed = R(src, out, 1kOhm)
+store = C(out, 0, 1nF)
+step = tran(stop=5us, start=state(store.v=0.2*drive.value), rtol=1e-3)
+tracked = at(step.v(src,out), feed.value*store.value)
+frozen = at(step.v(src,out), 1us)
+current = at(step.i(drive), feed.value*store.value)
+"""
+for tol in (1e-3, 1e-5):
+    samples = typed(moving_rc.replace("1e-3", str(tol)), "--wrt", "feed.value")["results"]
+    tracked = samples["tracked"]
+    fixed = samples["frozen"]["derivatives"]["feed.value"]
+    assert fixed == tracked["fixed_experiment_derivatives"]["feed.value"]
+    exact = .8/math.e/1000
+    assert math.isclose(fixed, exact, rel_tol=tol)
+    dv = tracked["derivatives"]["feed.value"]
+    assert abs(dv) < tol*exact
+    # Differentiate I = -V/R. The voltage and time derivative each
+    # contribute a discretization error to this current derivative.
+    di = samples["current"]["derivatives"]["feed.value"]
+    assert math.isclose(di, tracked["value"]/1e6 - dv/1000, rel_tol=1e-10)
+    assert math.isclose(di, exact/1000, rel_tol=2*tol)
+
+# A polynomial through a source corner would mix the two ramp slopes.
+ramps = """net src
+drive = V(src, 0, pwl(0s, 0V, 1us, 1V, 1.5us, 0V, 2us, 0V))
+feed = R(src, 0, 1kOhm)
+step = tran(stop=2us, start=dc, maxstep=100ns)
+before = at(step.v(src), feed.value*0.992nF)
+after = at(step.v(src), feed.value*1.001nF)
+"""
+values = typed(ramps)["results"]
+for name, slope in (("before", .000992), ("after", -.002002)):
+    assert math.isclose(values[name]["derivatives"]["feed.value"], slope, rel_tol=1e-12)
+
+
 def verify(source, expected):
     row = typed(source)
     assert row["derivative_scope"]["parameter"] == "checked_device_field"
