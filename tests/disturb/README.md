@@ -179,6 +179,14 @@ the prior maximum and 1/256 of the run. Near-threshold ambiguity, changed
 winners or moving peaks prompt further refinement. A persistent disagreement
 returns `E_UNRESOLVED`. Unsupported or unsuccessful explicit solves use SDIRK2.
 
+A failed spatial cut or explicit solve gives the next attempt a fresh
+`maxsteps` budget. Refinement grids within one attempt share that budget.
+The reported work includes discarded attempts. In the Zepto Z2-06
+[regression](check.py) a 10 fs pole delays both half-height crossings
+by 10 fs on 1 ps ramps. At `d643c49` the explicit solver spent all 2,000
+steps and SDIRK2 failed at time zero. The retry recovers 2.51 ps and
+6.51 ps, while a 16-step limit still stops the implicit solve.
+
 [Seven input lines](reversal.cir) exposed a false all-clear on two grids.
 A transistor started conducting during the final 83 fs of a ramp as its
 drain-source voltage vanished. All embedded stages saw zero current. The

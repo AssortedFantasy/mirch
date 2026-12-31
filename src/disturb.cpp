@@ -231,6 +231,18 @@ string quote(const string& s) {
     return out.str();
 }
 
+// Report every attempt, but never feed a previous attempt's step count
+// or local node indices to the next solver.
+void add_work(Stats& total, const Stats& attempt) {
+    total.steps += attempt.steps;
+    total.rejected += attempt.rejected;
+    total.newton += attempt.newton;
+    total.solves += attempt.solves;
+    total.factors += attempt.factors;
+    total.underflow_rows += attempt.underflow_rows;
+    total.worst_backward_error = std::max(total.worst_backward_error,attempt.worst_backward_error);
+}
+
 bool write(const Observation& obs, const Circuit& c, int full_size, int count, int active,
            const Stats& s, double elapsed) {
     auto& p = obs.winner;
@@ -323,7 +335,11 @@ int disturb_cli(int argc, char** argv) {
         data.prepare_models();
         solving = true;
         auto projection = localize(c,generic);
-        Stats stats;
+        Stats stats, discarded;
+        auto retry = [&] {
+            add_work(discarded,stats);
+            stats = {};
+        };
         Tail tail;
         if (!generic && !uncut && cut_tail(c,projection,threshold,tail)) {
             try {
@@ -341,6 +357,7 @@ int disturb_cli(int argc, char** argv) {
             } catch (const Error&) {
                 // A failed cut is only a failed optimization. Solve the
                 // uncut network and charge all discarded work to this run.
+                retry();
             }
         }
         Observation observation;
@@ -351,10 +368,12 @@ int disturb_cli(int argc, char** argv) {
         } catch (const Error& e) {
             if (e.code != "E_FLOW" && (e.code != "E_UNRESOLVED" || stats.method != "disturb-bs32"))
                 throw;
+            retry();
             c.opt = opt;
             probes = std::move(original);
             observation = detect(c,probes,threshold,stats,projection,false);
         }
+        add_work(stats,discarded);
         return write(observation,c,full_size,count,static_cast<int>(probes.size()),stats,
                      std::chrono::duration<double>(Clock::now()-start).count()) ? 0 : 1;
     } catch (const Error& e) {

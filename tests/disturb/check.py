@@ -57,6 +57,22 @@ Cfeed drive q 6f
     d = run(binary, overshoot, "Q")["disturb"]
     assert d["status"] == "clear" and "time" not in d and d["peak"] < 1e-9
 
+    # A 10 fs pole exhausts the explicit budget. Halfway up/down the
+    # ramps, the capacitor lags by tau to within tau * exp(-50).
+    stiff = """Vin in 0 pulse(0 1 2p 1p 1p 3p 1n)
+R1 in out 10
+C1 out 0 1f
+.tran to=100p maxstep=5p maxsteps=2000 rtol=1e-3
+"""
+    direct = run(binary, stiff, "out", "--generic", level=".5")
+    auto = run(binary, stiff, "out", level=".5")
+    assert auto["disturb"] == direct["disturb"], auto
+    assert auto["stats"]["steps"] == 2000 + direct["stats"]["steps"], auto
+    close("stiff first", auto["disturb"]["time"], 2.51e-12, 1e-18)
+    close("stiff return", auto["disturb"]["return_time"], 6.51e-12, 1e-18)
+    short = run(binary, stiff.replace("=2000", "=16"), "out", ok=False, level=".5")
+    assert short["error"]["code"] == "E_STEPS", short
+
     # A 1 V/ns ramp charges 1 pF. Its 1 mA vanishes when the ramp
     # stops, so the mirror also drops from 2 mA to zero at 1 ns.
     mirror = """V1 a 0 pwl(0 0 1n 1 2n 1)
