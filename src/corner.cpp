@@ -635,7 +635,7 @@ bool SlopeCorners::controlled(const Circuit& c, vector<int>* mapping) {
 // lifted resistors or feedback through source currents are admissible.
 bool SlopeCorners::prescribed_terminals(const Circuit& c) {
     if (c.opt.given || c.prebias.release_at_zero || c.prebias || c.size()-c.nodes != c.nodes ||
-        !compact_affine_drives(c,CompactUse::Terminals)) return false;
+        !compact_drives(c,CompactUse::Terminals)) return false;
     Islands tree(c.nodes), fixed(c.nodes);
     int count = 0;
     for (const auto& d : c.devices) if (d.kind == Kind::V) {

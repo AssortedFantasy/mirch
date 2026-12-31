@@ -401,6 +401,15 @@ The jump is located to the width of that short step, under the same
 limit as alternating-current recovery above. This does not handle a
 simultaneous MOS terminal current request or direct CSC stamps.
 
+The [transmission-gate check](../../tests/transient/compact_feedback.py)
+drives the other terminal through 99 Ω from a sinusoidal source.
+Here both BDF and trap can reach a single tick with a large current
+defect. The source is smooth but the channel still reverses. Recover
+the arriving current with the instantaneous sine slope after checking
+that the split charge integral resolved the reversal. With 49 fF on
+the load, BDF, trap and SDIRK2 agree within 15 nA on currents of
+201.446 and 216.189 µA sampled 30 fs apart on opposite sides.
+
 In the 480–620 ps window, trap reports +160.952636 and −157.892230 µA
 in 2,209 steps. With a 20 fs step ceiling, BDF gives +160.951608 and
 −157.894076 µA. Both use the same model. An independent

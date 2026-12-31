@@ -11,12 +11,12 @@
 
 namespace mirch {
 
-// The trap current projection assumes a compact MOS / fixed RC network.
+// The instantaneous current projection assumes a compact MOS / fixed RC network.
 // A fully prescribed sweep can also include bipolar terminal charge.
 // A hold only needs time-independent elements between drive changes.
 // Their stored charge and flux stay constant at fixed DC bias.
 enum class CompactUse { Projection, Terminals, Hold };
-inline bool compact_affine_drives(const Circuit& c, CompactUse use = CompactUse::Projection) {
+inline bool compact_drives(const Circuit& c, CompactUse use = CompactUse::Projection) {
     bool compact = false, level1 = false, controller = false, dc_only = true;
     for (const auto& d : c.devices) {
         if (d.physics) {
@@ -36,8 +36,11 @@ inline bool compact_affine_drives(const Circuit& c, CompactUse use = CompactUse:
         switch (d.kind) {
         case Kind::V: case Kind::I:
             if (d.source.wave == Wave::DC) continue;
-            if (d.source.wave != Wave::PWL && d.source.wave != Wave::Pulse) return false;
             dc_only = false;
+            // Only the instantaneous current projection knows the
+            // arriving SIN slope. A hold still requires affine pieces.
+            if (use == CompactUse::Projection && d.source.wave == Wave::Sin) continue;
+            if (d.source.wave != Wave::PWL && d.source.wave != Wave::Pulse) return false;
             continue;
         case Kind::R: case Kind::C: break;
         case Kind::E: case Kind::G: case Kind::F: case Kind::H:
@@ -73,7 +76,7 @@ inline bool bias_hold(const Circuit& c, const Stats& stats, const System& sys,
                       const Vec& currents, double* scaled = nullptr, double t = 0) {
     if (c.opt.given || c.prebias || !stats.dc_floating.empty()) return false;
     // A zero instantaneous derivative of a sine is insufficient.
-    if (!compact_affine_drives(c, CompactUse::Hold)) return false;
+    if (!compact_drives(c, CompactUse::Hold)) return false;
     for (const auto& d : c.devices)
         if (d.source.wave!=Wave::DC && d.source.right_slope(t)!=0) return false;
     // Recheck the transient stamp of the rounded DC state without any

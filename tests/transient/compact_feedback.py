@@ -598,6 +598,39 @@ def floating_package(coupling):
         assert abs(a["power"]-a["ground"]-a["driven"]) < 1e-12, a
 
 
+def driven_reversal():
+    # The falling edge drives both channels through Vds=0 against a
+    # smooth sinusoid. Current has two one-sided limits at the reversal.
+    deck = """.model nch nmos level=54 version=4.8.2 toxe=2n vth0=.4
+.model pch pmos level=54 version=4.8.2 toxe=2n vth0=-.4
+Vdd vdd 0 1.2
+Vin a 0 pulse(0 1.2 0 100p 100p 5n 10n)
+Vsel sel 0 1.2
+Vselb selb 0 0
+Mn a sel b 0 nch w=2u l=100n
+Mp a selb b vdd pch w=4u l=100n
+Cl b 0 49f
+Rl b 0 1k
+Vb b2 0 sin(.6 .6 200Meg)
+Rb b b2 99
+.tran to=15n maxsteps=90000
+.measure before i(Vin) at=5.14579n
+.measure after i(Vin) at=5.14582n
+.measure left v(a,b) at=5.14579n
+.measure right v(a,b) at=5.14582n
+.measure bias i(Vb) at=2.5n
+.measure load v(b,b2) at=2.5n
+"""
+    for method in ("trap", "bdf", "sdirk2"):
+        for rtol, atol in (("1e-5", "1e-9"), ("1e-6", "1e-10")):
+            row = run(deck, edits=("tran.method="+method, "tran.rtol="+rtol, "tran.atol="+atol))
+            r = {k: v["value"] for k, v in row["results"].items()}
+            assert r["left"] > 0 > r["right"], r
+            assert abs(r["before"] - 201.446e-6) < 15e-9, r
+            assert abs(r["after"] - 216.189e-6) < 15e-9, r
+            assert abs(99*r["bias"] - r["load"]) < 1e-10, r
+
+
 def reversal():
     # A grounded H sensor must read R*i(Vd) without changing charge
     # delivered by the drive. Drain reversal is a kink in dQ/dV.
@@ -644,4 +677,5 @@ floating_package(.4)
 floating_package(0)
 switched_contact()
 contact_samples()
+driven_reversal()
 reversal()

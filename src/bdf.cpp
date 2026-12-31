@@ -2283,6 +2283,17 @@ class BDF {
         return valid;
     }
 
+    bool resolved_reversal() const {
+        if (!mos.empty() || !have_origin || sys.csc || origin.csc || differential.empty())
+            return false;
+        bool reversal=false;
+        for (int i=0; i<c.nodes; ++i) {
+            if (!differential(i)) return false;
+            reversal |= differential.reversal(i);
+        }
+        return reversal;
+    }
+
     // At an intrinsic BSIM4 reversal Q stays continuous while its
     // tangent can jump. On a resolved short interval use the arriving
     // tangent with the endpoint conduction stamp to recover the other
@@ -2291,14 +2302,6 @@ class BDF {
     // prediction on the arriving side. MOS terminal rates use a separate
     // recurrence which has no two-sided projection here.
     Vec reversal_limit(double end, double span, const Formula& f, double& error) {
-        if (!mos.empty() || !have_origin || sys.csc || origin.csc || differential.empty())
-            return {};
-        bool reversal=false;
-        for (int i=0; i<c.nodes; ++i) {
-            if (!differential(i)) return {};
-            reversal |= differential.reversal(i);
-        }
-        if (!reversal) return {};
         System incoming=sys;
         incoming.dq=origin.dq;
         Vec departing=x, arriving;
@@ -2661,9 +2664,8 @@ public:
         // Switching between a projected endpoint and trap's alternating
         // current recurrence can itself trigger repeated rejections.
         // Use a consistent projection for instantaneous source currents.
-        const bool can_project=trap && !corners.supported() &&
-                               compact_affine_drives(c);
-        const bool instantaneous=can_project &&
+        const bool can_project=compact && !corners.supported() && compact_drives(c);
+        const bool instantaneous=trap && can_project &&
             std::any_of(c.queries.begin(),c.queries.end(),[](const auto& q) {
                 return q.current && !q.area() && q.index>=0;
             });
@@ -2827,12 +2829,17 @@ public:
                 }
             }
             double projection_span=std::min(step_limit,c.opt.stop);
-            if (can_project && (instantaneous || probe_error>1) && error<=1 && f.trapezoid &&
+            // A channel reversal can defeat either method's smooth
+            // current predictor. SIN endpoints already went through
+            // mixed_limit, so only recheck them at a resolved reversal.
+            bool reversal = short_step && can_project && error<=1 && resolved_reversal();
+            bool probe = !project_sine && f.trapezoid && (instantaneous || probe_error>1);
+            if (can_project && error<=1 && (probe || (reversal && probe_error>1)) &&
                 project_probe(end,projection_span)) {
                 pins=observations.terminals(x,tail);
                 readings=observations.values(end,x,tail,sys,pins);
                 probe_error=observations.defect(f,past,readings,alternating);
-                if (probe_error>1 && short_step)
+                if (probe_error>1 && reversal)
                     arrival=reversal_limit(end,projection_span,f,probe_error);
             }
 #ifdef MIRCH_BSIM4
