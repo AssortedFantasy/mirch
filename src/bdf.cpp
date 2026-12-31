@@ -2653,6 +2653,18 @@ public:
                 report(probe_limited ? "current" : "projected",error);
                 ++stats.rejected;
                 ++retries;
+                // On a prescribed square-law ramp, trap recovers winding
+                // voltage from the current increment minus the previous
+                // voltage. Its alternating error survives step cuts. At
+                // very short steps retry with BDF2, which differentiates
+                // a quadratic current exactly even on an uneven grid.
+                // Keep the full predictor and all acceptance tests.
+                if (f.trapezoid && f.k==2 && !probe_limited && short_step &&
+                    gate_bias.charged_winding() && retries<32) {
+                    restart_trap=true;
+                    h=f.h;
+                    continue;
+                }
                 if (ringing_probe && retries<32) {
                     past.resize(2);
                     restart_trap=true;
@@ -2733,7 +2745,13 @@ public:
             if (replay) ++grid->matched;
             if (!trial_rate.empty()) trial_rate.swap(accepted_rate);
             ++stats.steps;
-            if (std::exchange(restart_trap,false)) ++stats.trap_restarts;
+            if (std::exchange(restart_trap,false)) {
+                ++stats.trap_restarts;
+                if (f.k==2) {
+                    constexpr auto note=" Used BDF2 to restart trapezoidal winding integration.";
+                    if (stats.dispatch.find(note)==string::npos) stats.dispatch+=note;
+                }
+            }
             retries=0;
             t=end;
             if (t==edge && t<c.opt.stop) {

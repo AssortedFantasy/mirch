@@ -1779,6 +1779,17 @@ to keep using the ideal drive beyond that rounding bound. KVL is still
 checked separately. The regression also tightens only atol to 1e−10,
 which exposed the same failure on x86-64.
 
+At k = 0.9 and 0.95, trap could still alternate between the two sides
+of the winding voltage until the timestep reached a single clock tick.
+For a prescribed quadratic current, the trapezoidal voltage recurrence
+retains the previous voltage error with its sign flipped. When a short
+step fails the projected defect test and three history points are
+available, retry with BDF2. Its derivative is exact on quadratics. The
+retry keeps the full predictor and must pass the same balance and error
+tests. Accepted recoveries increment `stats.trap_restarts` and identify
+BDF2 in `stats.dispatch`. Both weaker couplings reach 3 µs within 4 µV
+of BDF and pass the 509 ns channel and winding checks above.
+
 The winding restart requires an ideal saturation plateau. With finite
 channel-length modulation the current still depends on winding voltage.
 Applying the restart there caused a time-resolution failure at 4.837 µs

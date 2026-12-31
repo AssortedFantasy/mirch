@@ -89,8 +89,10 @@ assert .54 < reference[0] < .56 and 1.54 < reference[1] < 1.56, reference
 for trial in (charged_bridge(), charged_bridge(reverse=True), charged_bridge("trap"),
               charged_bridge(atol=1e-10)):
     assert max(abs(a-b) for a,b in zip(trial, reference)) < 3e-5, (trial, reference)
-charged_bridge(coupling=.95)
-charged_bridge(coupling=.9)
+for coupling in (.95, .9):
+    auto = charged_bridge(coupling=coupling)
+    trap = charged_bridge("trap", coupling=coupling)
+    assert max(abs(a-b) for a,b in zip(auto, trap)) < 1e-5, (coupling, auto, trap)
 charged_bridge(snubber=True)
 
 
