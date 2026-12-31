@@ -44,6 +44,23 @@ def check_local(exe, root, pdk):
         pdk(*init, error=detail)
         assert not project.exists()
 
+    # An unmodified statistical library must refuse accidental native
+    # sampling after the generated starter leaves its profile directory.
+    statistical = root/"statistical"
+    profile.write_text(json.dumps(dict(json.loads(text), sampling="ngspice47")))
+    saved = path.read_text()
+    path.write_text(saved.replace("threshold=.4", "threshold=aunif(.4,.01)"))
+    pdk("init", "local", statistical, "--profile", profile, "--all-corners")
+    pdk("verify", statistical, "--profile", profile)
+    assert json.loads((statistical/"process.json").read_text())["sampling"] == "ngspice47"
+    result = subprocess.run([exe, statistical/"inverter.mi", "--seed", "3"],
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode and "--sampling ngspice47" in result.stdout, result
+    with study(statistical/"inverter.mi", mirch=exe, seed=3, sampling="ngspice47", record=True) as base:
+        sample = base.ask()
+        ProcessCorners.bind(statistical, sample)
+    path.write_text(saved)
+
     # An explicit mirror width also works with fixed-length wrappers and
     # a single corner, without requiring a 2x width inside a model bin.
     custom = json.loads(text)

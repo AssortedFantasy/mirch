@@ -50,7 +50,9 @@ def quantity(value, dimension):
 
 def read_profile(raw):
     profile = json.loads(raw, object_pairs_hook=unique)
-    fields(profile, "engine corners supply nmos pmos", "length units scale mirror_width")
+    fields(profile, "engine corners supply nmos pmos", "length units scale mirror_width sampling")
+    require(profile.get("sampling", "native") in ("native", "ngspice47"),
+            "expected sampling native or ngspice47")
     require(profile["engine"] in ("MOS1", "BSIM4"), "expected engine MOS1 or BSIM4")
     quantity(profile["supply"], "V")
     if "mirror_width" in profile:
@@ -173,6 +175,8 @@ def library(profile, digest, selection, corner, root, sections):
         entry = profile["corners"][alias]
         if sections:
             lines.append(f".lib {alias}")
+        if "sampling" in profile:
+            lines.append(".require_sampling " + profile["sampling"])
         path = root / entry["file"]
         if "section" in entry:
             lines.append(f'.lib "{path}" {entry["section"]}')
@@ -235,6 +239,8 @@ def inspect(exe, stage, root, selection, sections, profile):
     for corner in selection:
         selected = set()
         command = [exe, "--inspect", "--record-inputs", stage/"inverter.mi"]
+        if "sampling" in profile:
+            command.extend(["--sampling", profile["sampling"], "--seed", "0"])
         if sections:
             command.append(f"process.section={corner}")
         result = subprocess.run(command, capture_output=True, text=True)
@@ -297,6 +303,8 @@ def prepare(args, inverter, lock=None):
         require(copied == (inputs, active), "relocated library resolved different dependencies")
         expected = dict(schema="mirch.pdk.v1", kit="local", corner=corner, engine=engine,
                         profile_sha256=digest, inputs_sha256=inputs, library_sha256=sha256(cards).hexdigest())
+        if "sampling" in profile:
+            expected["sampling"] = profile["sampling"]
         if sections:
             expected.update(sections=selection, section_inputs=active)
         dst = args.directory

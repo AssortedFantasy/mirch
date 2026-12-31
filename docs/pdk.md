@@ -328,6 +328,17 @@ two synthetic level 1 wrappers. The checked example uses a 1.8 V supply
 and a 5 fF load. The two subcircuits list their terminals in different
 orders and take dimensions in micrometres.
 
+For a statistical wrapper, add `"sampling": "ngspice47"` to the top level
+of the local profile. Initialization and verification inspect each selected
+corner at seed 0 and record the policy in `process.json`. The generated
+library contains `.require_sampling ngspice47`. A run with the wrong
+policy stops with `E_STOCHASTIC` even after relocation. Use
+`out/mirch run PROJECT/inverter.mi --sampling ngspice47 --seed 17`
+or pass `sampling="ngspice47", seed=17` to a Python study.
+Use `"sampling": "native"` to require native sampling. Omit the field
+to leave the choice to callers. [Sampling scope](native.md#choosing-the-sampling-scope),
+geometry bin selection and model version mapping are independent choices.
+
 ```sh
 m=out/mirch
 profile=examples/mi/local/profile.json

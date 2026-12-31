@@ -29,7 +29,7 @@ def check(args, folder):
     def stream(cases, *options):
         rows = "".join(f's{i} "{deck if not i else "-"}" --seed {seed} {edit}\n'
                        for i, (seed, edit) in enumerate(cases))
-        p = subprocess.run([args.mirch, "--stream", "--reuse", *options], input=rows,
+        p = subprocess.run([args.mirch, "--stream", "--reuse", "--sampling", args.sampling, *options], input=rows,
                            capture_output=True, text=True, timeout=90)
         require(p.returncode == 0, p.stderr[:2048])
         result = list(map(json.loads, p.stdout.splitlines()))
@@ -70,7 +70,7 @@ def check(args, folder):
     observed = stdev(a-b for a, b in offsets)
     rho = correlation(*zip(*offsets))
     require(abs(observed/predicted-1) < .2 and abs(rho) < .25, "unexpected mismatch spread")
-    report = dict(pairs_A=pairs, seeds=len(offsets), predicted_sd_V=predicted,
+    report = dict(sampling=args.sampling, pairs_A=pairs, seeds=len(offsets), predicted_sd_V=predicted,
                   observed_sd_V=observed, correlation=rho)
 
     if args.ngspice:
@@ -100,5 +100,6 @@ if __name__ == "__main__":
     parser.add_argument("cache", type=Path)
     parser.add_argument("--mirch", type=Path, required=True)
     parser.add_argument("--ngspice", type=Path)
+    parser.add_argument("--sampling", choices=("native", "ngspice47"), default="native")
     with TemporaryDirectory() as tmp:
         print(json.dumps(check(parser.parse_args(), Path(tmp)), indent=2))

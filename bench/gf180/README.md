@@ -54,7 +54,8 @@ same pinned inputs used above. [The pair test](statistical.py) enables
 It also compares against ngspice 47 with both variation switches off.
 
 ```sh
-python3 bench/gf180/statistical.py "$cache" --mirch out/mirch --ngspice "$NGSPICE"
+python3 bench/gf180/statistical.py "$cache" --mirch out/mirch-bsim4 --ngspice "$NGSPICE"
+python3 bench/gf180/statistical.py "$cache" --mirch out/mirch-bsim4 --ngspice "$NGSPICE" --sampling ngspice47
 ```
 
 The independent prediction comes from the wrapper. For two 1.2 × 0.35 µm
@@ -63,7 +64,13 @@ standard deviation √2 × 0.7071 × 7.148 mV / √((1.2 + 0.1)(0.35 − 0.15)),
 or 14.018 mV. Increasing width to 5.1 µm quadruples effective area and
 must halve each shift at the same seed.
 
-Measured against the implementation based on `47fcc29`, seeds 1 through
+With [per-use sampling](../../docs/native.md#choosing-the-sampling-scope),
+seeds 1 through 256 gave 15.250 mV and sibling correlation −0.0663.
+All signed shifts halved within 1 fV. The
+[synthetic BSIM4 test](../../tests/statistical/compact.py) also checks
+that increasing multiplicity or finger count keeps a single device draw.
+
+With native sampling, seeds 1 through
 256 gave 14.318 mV standard deviation and −0.0103 sample correlation
 between siblings. All 512 signed shifts halved within 1 fV.
 At 1.15 V on the gate and 1 V on each drain, seed 1 gave −55.895 µA

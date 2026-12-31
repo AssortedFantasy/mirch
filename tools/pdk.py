@@ -388,6 +388,8 @@ def main():
             if args.kit == "local":
                 solver = str(args.mirch)
             words = [solver or "mirch"]
+            if "sampling" in lock:
+                words.extend(["--sampling", lock["sampling"], "--seed", "0"])
             if args.build_module or args.module:
                 words.extend(["--osdi", str(args.directory/"process.osdi")])
             elif osdi:

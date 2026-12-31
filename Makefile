@@ -254,6 +254,7 @@ check-bsim4: out/mirch-bsim4 out/bsim-plan-test
 	@python3 tests/bdf_quality/check.py $< --compact
 	@python3 tests/bdf/edges.py $< bulk stack
 	@python3 tests/parser/bins.py $< --ngspice "$(NGSPICE)"
+	@python3 tests/statistical/compact.py $< "$(NGSPICE)"
 	@$< tests/transient/bsim.cir >/dev/null
 
 -include $(wildcard $(DEVOBJ:.o=.d) $(OBJ:.o=.d) $(B4OBJ:.o=.d) $(OSDIOBJ:.o=.d) $(MODELOBJ:.o=.d))
