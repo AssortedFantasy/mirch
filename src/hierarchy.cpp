@@ -101,6 +101,16 @@ struct Scope {
                         caller ? &caller->functions : &global.functions}
         : global.functions;
 
+    std::span<const Line> active_models{};
+    bool model_named(const string& name) const {
+        for (const auto& line : active_models) {
+            Cursor card{line.text};
+            card.word();
+            if (lower(card.name())==name) return true;
+        }
+        return caller ? caller->model_named(name) : global.model_named(name);
+    }
+
     string node(View name) const {
         if (!def || name == "0") return string(name);
         // A generator cannot know which .global names the caller will
@@ -264,8 +274,14 @@ struct Scope {
             break;
         }
         case 'v': case 'i': rewrite_source(in, out); break;
-        case 'n': case 't': case 'd': case 'm': case 'q': rewrite_fields(in, out); break;
-        case 'f': case 'h': case 'e': case 'g': case 'j': case 'k':
+        case 'q': case 'j':
+            if (positional_area(in)) {
+                out += " area=" + resolve_value(in.field_value());
+                break;
+            }
+            [[fallthrough]];
+        case 'n': case 't': case 'd': case 'm': rewrite_fields(in, out); break;
+        case 'f': case 'h': case 'e': case 'g': case 'k':
             if (!in.empty()) out += " " + resolve_value(in.field_value());
             break;
         case 'y':
@@ -522,15 +538,11 @@ struct Expansion {
                 if (tag == 'j') pins = 3;
                 if (tag == 'n') pins = descriptor_pins(in);
                 if (tag == 'q') {
-                    // Q c b e [substrate] model [area=...]. The model
-                    // token can include a bin suffix and remains unscoped.
                     Cursor look = in;
                     for (int i = 0; i < 4; ++i) look.name();
-                    pins = 3;
-                    if (!look.empty()) {
-                        look.name();
-                        if (!look.eat('=')) pins = 4;
-                    }
+                    pins = bipolar_substrate(look,[&](const string& key) {
+                        return parent.model_named(key);
+                    }) ? 4 : 3;
                 }
                 for (int i = 0; i < pins; ++i) {
                     auto pin = in.name();
@@ -606,7 +618,8 @@ struct Expansion {
             }
             // Each invocation has its own parameter environment. Keep model
             // declarations out of electrical device and replica indices.
-            for (auto card : def.conditional ? cards : def.models) {
+            child.active_models = def.conditional ? cards : def.models;
+            for (auto card : child.active_models) {
                 if (models.size() >= limit) too_large();
                 card.scope = child.path;
                 card.parse([&](Cursor& cursor) {
@@ -863,10 +876,11 @@ void index_library(std::span<const Line> definitions, const FunctionScope& globa
                 int pins = name.front() == 'm' ? 4 : name.front() == 'q' ? 3 : 2;
                 for (int i = 0; i < pins; ++i) in.name();
                 in.name(); // model or fourth terminal
-                if (name.front() == 'q' && !in.empty()) {
-                    auto look = in;
-                    look.name();
-                    if (!look.eat('=')) in.name();
+                if (tag=='q') {
+                    // No model binding in an unused definition. A final
+                    // numeric token can itself be a structural name.
+                    if (bipolar_substrate(in,[](const string&) { return true; })) in.name();
+                    if (positional_area(in)) { expression(in.field_value()); break; }
                 }
                 fields(in);
                 break;
@@ -939,7 +953,12 @@ void index_library(std::span<const Line> definitions, const FunctionScope& globa
                     if (in.empty()) break;
                     auto state = lower(in.name());
                     if (state != "on" && state != "off") error("invalid initial state for " + name);
-                } else if (tag != 'j' || !in.empty()) {
+                } else if (tag=='j' && !positional_area(in)) {
+                    Fields args(in);
+                    auto area = args.take("area");
+                    if (!area.empty()) expression(area);
+                    args.finish();
+                } else {
                     expression(in.field_value());
                 }
                 break;

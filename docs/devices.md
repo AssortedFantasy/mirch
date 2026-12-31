@@ -12,6 +12,11 @@ entering the first terminal.
 | `N1 x 0 a area=1` | [OSDI instance](../tests/osdi_generic/flow.cir) with descriptor-ordered terminals, model name and instance assignments |
 | `Mn out in 0 0 mod w=2u l=180n delvto=8m` | Drain, gate, source and bulk. BSIM4 also accepts `delvt0` (final zero) for the signed threshold shift. Specify only one spelling. |
 
+Q and J both accept a positive area factor as a final number or as
+`area=2`. On Q, a final number which names an existing model keeps
+its meaning as a model following a substrate pin. Use `area=` to avoid
+this ambiguity. In subcircuits, write `area={size}` for a parameter.
+
 ## Diodes, heat and MOS channels
 
 The [Shockley diode](../tests/diode/README.md) uses IS at the reference
@@ -75,7 +80,7 @@ Eamp out 0 r l 1000
 .measure output v(out)
 ```
 
-Use `Jname drain gate source model [area]`. The optional positive area
+Use `Jname drain gate source model [area=...]`. The optional positive area
 multiplies channel current, gate junction currents and charge. Use
 `NJF` or `PJF` level 1. Both polarities use a threshold in the normalized
 N-channel frame, so a depletion-mode PJF also takes a negative `VTO`.

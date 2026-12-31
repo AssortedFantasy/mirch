@@ -24,6 +24,28 @@ def run(binary, path, body, *args, error="", detail=""):
     raise AssertionError(f"Expected {expected}, got {p.stdout} {p.stderr}\n{body}\nOverrides {args}")
 
 
+def transistor_area(binary, deck):
+    # A model can have a numeric name. Qualification must use the same
+    # terminal count in the hierarchy pass and in the flat binder.
+    pre = ".model np npn\n.model jj njf\n.param scale=3\n"
+    for line in ("Q1 c b 0 np 3", "Q1 c b 0 0 np {scale}",
+                 "Q1 c b 0 np area=3", "J1 c b 0 jj area={scale}", "J1 c b 0 jj 3"):
+        for body in (line, f".subckt amp c b\n{line}\n.ends\nX1 c b amp"):
+            d, = run(binary, deck, pre+body+"\n.op\n")
+            assert d["area"] == 3, d
+        d, = run(binary, deck, pre+line+"\n.op\n", line[:2]+".area=4")
+        assert d["area"] == 4, d
+    for name in ("2", "2N3904"):
+        model = f".model {name} npn\n"
+        cell = f".subckt cell c b s\nQ1 c b 0 s {name}\n.ends\nX1 c b sub cell\n.op\n"
+        for text in (model+cell, cell.replace("Q1",model+"Q1")):
+            d, = run(binary, deck, text)
+            assert d["pins"][-1] == "sub" and d["area"] == 1, d
+    for line in ("Q1 c b 0 np 0", "J1 c b 0 jj area=-1"):
+        run(binary, deck, pre+line+"\n.op\n", error="E_RANGE")
+    run(binary, deck, pre+"J1 c b 0 jj area=1 area=2\n.op\n", error="E_DUPLICATE")
+
+
 def continued(binary, directory):
     deck = directory / "wrapped.cir"
     package = directory / "part.lib"
@@ -566,3 +588,4 @@ R2 a 0 quiet 4k
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         check(Path(sys.argv[1]).resolve(), Path(directory))
+        transistor_area(Path(sys.argv[1]).resolve(), Path(directory)/"area.cir")

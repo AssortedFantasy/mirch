@@ -96,7 +96,9 @@ Q1 out input 0 gain area=1
 ```
 
 Use `Qname collector base emitter [substrate] model [area=...]` with
-`.model name npn (...)` or `pnp`. Substrate defaults to ground. The model
+`.model name npn (...)` or `pnp`. Substrate defaults to ground. A final positional
+number can also specify area. Prefer `area=` when model names are
+numeric. The model
 is a level 1 modified Gummel–Poon subset. DC, AC and transient share the
 same terminal currents, charges and derivatives. Use `init=op` or
 [prebias](../prebias/README.md) when the device stores charge.

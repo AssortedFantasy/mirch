@@ -1369,6 +1369,19 @@ struct Binding : CardBinding {
         return dot == View::npos ? View{} : scope.substr(0, dot + 1);
     }
 
+    double instance_area(Cursor& in, const string& key) {
+        double area;
+        if (positional_area(in)) {
+            area = value(in.field_value());
+            in.finish();
+        } else {
+            Fields fields(in);
+            area = field(fields,"area",1);
+            fields.finish();
+        }
+        return positive(replace(key+".area",area),"area");
+    }
+
     vector<PendingPair> pairs;
     struct Control { size_t device; string name; int input = -1; };
     vector<Control> controls;
@@ -1922,33 +1935,25 @@ struct Binding : CardBinding {
             d.kind = Kind::Physics;
             d.model = card->second;
             d.physics = std::make_shared<PhysicsDeviceData>(*d.model.physics_model);
-            double area = in.empty() ? 1 : value(in.field_value());
+            double area = instance_area(in,key);
             int slot = jfet_model().find_param("area");
-            d.physics->params[slot] = positive(replace(key + ".area", area), "area");
+            d.physics->params[slot] = area;
             d.physics->exposed_params.emplace_back("area",slot);
             has_physics = true;
             break;
         }
         case 'q': {
-            // Q c b e [substrate] model [area=...]. A token followed by
-            // '=' starts the field list, so the prior token is the model.
             auto name = in.name();
-            Cursor look = in;
-            if (!look.empty()) {
-                look.name();
-                if (!look.eat('=')) {
-                    d.pin[3] = node(name);
-                    name = in.name();
-                }
+            if (bipolar_substrate(in,[&](const string& key) { return lookup(line.scope,key)!=nullptr; })) {
+                d.pin[3] = node(name);
+                name = in.name();
             }
             auto card = lookup(line.scope, lower(name));
             if (!card || !card->second.bipolar)
                 fail(d.name + " needs an NPN or PNP model, got " + string(name), "E_MODEL");
             d.kind = card->first;
             d.model = card->second;
-            Fields fields(in);
-            d.value = positive(replace(key + ".area", field(fields, "area", 1)), "area");
-            fields.finish();
+            d.value = instance_area(in,key);
             has_bipolar = true;
             break;
         }
@@ -2291,7 +2296,8 @@ struct Binding : CardBinding {
                                {[&](View token) { return value(token); },
                                 [&](const string& name) { return params.contains(name); },
                                 [&](const string& name) { return distribution(name); },
-                                function_scope(), elements.global_nodes},
+                                function_scope(), elements.global_nodes,
+                                [&](const string& name) { return exact(name)!=nullptr; }},
                                groups, queries, aliases, models, behaviors, deck.legacy, deck.stitches);
             for (const auto& line : models)
                 line.parse([&](Cursor& in) { model(in, line, nullptr, &scoped); });

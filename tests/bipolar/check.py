@@ -144,7 +144,26 @@ Q1 c b 0 q
           -ib/s, 2e-12*abs(ib/s))
 
 
+def area_scale(exe):
+    for model, instance in [("npn", "Q1 c b 0 device"), ("njf", "J1 c b 0 device")]:
+        currents = []
+        for suffix in ("", " 2", " area=2"):
+            deck = f"""Vc c 0 1
+Vb b 0 .6
+.model device {model}
+{instance}{suffix}
+.op
+.measure supply i(Vc)
+"""
+            result = subprocess.run([exe,"-"], input=deck, capture_output=True,
+                                    text=True, timeout=5, check=True)
+            currents.append(json.loads(result.stdout)["results"]["supply"]["value"])
+        assert currents[0]<0 and currents[1]==currents[2]
+        assert math.isclose(currents[1],2*currents[0],rel_tol=1e-10), currents
+
+
 def main(exe, report):
+    area_scale(exe)
     check_transit_range(exe)
     check_temperature_range(exe)
     source = (Path(__file__).parent / "cases/coupled.cir").read_text()
