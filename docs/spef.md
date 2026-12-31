@@ -387,7 +387,11 @@ On irregular RC trees and meshes you can measure a resistor or a
 ground-referenced voltage source driving only resistors. A source
 measurement collects **all** its branches, including shunts and other
 pads. A meter follows its signed share of a parallel bundle and does
-not prevent unloaded series wires from collapsing. Direct capacitor
+not prevent unloaded series wires from collapsing. In an initially
+relaxed branch with just one connection and no injections, every node
+follows that junction. A meter inside reads exactly zero, even with
+mutual capacitance inside the branch. A shunt to ground or a load can
+invalidate that deduction. Direct capacitor
 or current-source connections at a measured pad need the general
 solver. Omit `--trace-points` to allow that fallback.
 

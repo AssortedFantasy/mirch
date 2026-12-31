@@ -199,6 +199,27 @@ struct Forest {
         edges.clear();
         rc::Probes probes;
         if (!rc::probes(c,probes)) return false;
+        auto links=[&](auto connect) {
+            for (const auto& d:c.devices) if (d.kind==Kind::C || d.kind==Kind::R) {
+                int a=node(d.pin[0]), b=node(d.pin[1]);
+                if (!fixed(a) && !fixed(b)) connect(a,b);
+            }
+        };
+        // A current meter does not excite a passive one-port.
+        // With zero initial charge the entire hanging block follows
+        // its junction, so even an internal resistor reads exactly
+        // zero. Protect both ends of every injection for this test.
+        // A later trim can still transfer unobserved loads upstream.
+        if (std::any_of(probes.begin(),probes.end(),[](const auto& p){return p.first.current;})) {
+            auto driven=boundary;
+            if (currents) for (const auto& d:c.devices) if (d.kind==Kind::I) {
+                driven.pin[node(d.pin[0])]=true;
+                driven.pin[node(d.pin[1])]=true;
+            }
+            driven.trim(links);
+            for (auto& [p,_]:probes) if (p.current)
+                std::erase_if(p.terms,[&](auto d){return driven.port[d.a]==driven.port[d.b];});
+        }
         for (auto& [probe,_]:probes) {
             probe.pins([&](int a) {
                 boundary.pin[a]=true;
@@ -210,12 +231,7 @@ struct Forest {
         // Test the whole circuit for a DC return before trimming.
         // A coupling capacitor, including a grounded shunt, may turn
         // an otherwise invisible branch into a real load.
-        boundary.trim([&](auto connect) {
-            for (const auto& d:c.devices) if (d.kind==Kind::C || d.kind==Kind::R) {
-                int a=node(d.pin[0]), b=node(d.pin[1]);
-                if (!fixed(a) && !fixed(b)) connect(a,b);
-            }
-        });
+        boundary.trim(links);
         auto kept=[&](int i) { return boundary.port[i]==i; };
         vector<int> region(tree.size(),-1);
         int prescribed=-1;

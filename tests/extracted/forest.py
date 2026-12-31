@@ -131,6 +131,31 @@ def forest(binary, check):
     flipped = sensed.replace("Va a 0", "Va 0 a").replace("20p 1 500p 1", "20p -1 500p -1")
     check(solve(flipped, "--extract")["results"], "total", "A", drive+spur, 1e-15)
 
+    # With only a floating internal capacitor, the branch follows
+    # its junction at all times. A resistor meter cannot load it.
+    # A terminal injection, a second DC path or a grounded capacitor
+    # each defeats that argument in a different way.
+    stub = """Vd p 0 pwl(0 0 10p 1)
+Rd p hub 1k
+Rmeter hub stub 1k
+Rring stub tap 3
+Cfloat stub tap 7f
+.tran to=200p
+.measure branch i(Rmeter) at=20p
+.measure ring i(Rring) at=20p
+"""
+    quiet = solve(stub, "--extract")
+    for name in ("branch", "ring"):
+        assert quiet["results"][name]["value"] == 0., quiet
+    for extra, branch, ring in (
+            ("Iout tap 0 2u", 2e-6, 2e-6),
+            ("Iloop tap stub 1u", 0., 1e-6),
+            ("Rreturn stub 0 1k", 1/3000, 0.),
+            ("Creturn stub 0 50f", -10*math.expm1(-.1)*math.exp(-.1)/2000, 0.)):
+        active = solve(stub+extra+"\n", "--extract")
+        check(active["results"], "branch", "A", branch, 1e-15)
+        check(active["results"], "ring", "A", ring, 1e-15)
+
     # The stored drop is 1e-21 V, invisible as a difference of two
     # node voltages on a 1 V rail. Check a tree and a pad-to-pad path.
     for extra, slope in (("", 0.), ("Rleak x 0 1e12", 1e-12)):
