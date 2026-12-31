@@ -155,3 +155,8 @@ Cx x 0 1f
         assert row["stats"]["method"] == "rc-forest"
         assert row["results"]["event"]["status"] == "no_crossing_in_window", row
         assert row["results"]["end"]["value"] == 2.0-1.9
+        grid = form.replace("Rx a x 1k\nCx x 0 1f\n", "")
+        row = solve(grid, "--extract", success=False)
+        assert row["stats"]["method"] == "coupled-pwl"
+        assert row["results"]["event"]["status"] == "no_crossing_in_window", row
+        assert row["results"]["end"]["value"] == 2.0-1.9

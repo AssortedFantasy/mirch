@@ -421,7 +421,7 @@ bool segmented(const Circuit& c, Grid& g, const Groups& groups,
         Row key;
         Real scale=0;
         for (const auto* d:g.varying) {
-            Real step=g.sign[d->branch]*(Real(d->source.at(end,d->value))-d->source.at(start,d->value));
+            Real step=g.sign[d->branch]*d->source.right_slope(start)*(Real(end)-start);
             key.push_back(step);
             if (std::abs(step)>std::abs(scale)) scale=step;
         }
