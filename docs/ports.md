@@ -503,7 +503,14 @@ against independently known device values, line lengths and flight times.
 
 Automatic fitting can also identify a reciprocal, end-symmetric
 two-port with equal references and measured DC whose series impedance
-follows R + jωL + K(1+j)√f and shunt admittance follows G + jωC.
+follows R + jωL + K(1+j)√f. The shunt admittance can include one
+Debye relaxation, G + sC∞ + sΔC/(1+sτ), with s = jω. The flight
+time uses √(LC∞). The extra capacitance ΔC affects the low-frequency
+response. Each cell has two shunts, each with a series RC branch when
+dispersion is present. In `physical`, `debye_f` gives each branch's
+capacitance in farads and `debye_tau_s` its time constant in seconds.
+Both are zero without dispersion.
+
 The first positive training frequency and every training-grid gap
 must each span less than half a turn of the inferred flight phase.
 Check for aliases against physical length and wave speed. For a bare

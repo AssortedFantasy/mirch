@@ -80,6 +80,27 @@ first arrival remains unverified. Removing 250 ps per port still
 advances reflections and fails. A separate 500–800 MHz sweep
 includes actual 40 ps and 130 ps fixtures and recovers the same flight.
 
+### Dielectric relaxation and the front
+
+For a uniform line with series impedance Z and shunt admittance Y,
+the off-diagonal chain entries obey BY = CZ. The common propagation
+factor cancels. Given Z from DC and the first training frequency,
+fit Y = G + sC∞ + sΔC/(1+sτ) after clearing the denominator and
+the common transmission factor. Require positive capacitances and
+relaxation time. Check the full distributed law against every positive
+training point before approximating it with passive cells.
+
+In the [check](physical.py), take 1 Ω, 25 nH, 10 pF, (1+j) Ω of
+skin loss at 100 MHz and another 0.4 pF with a 5 GHz corner.
+A ramp beginning at 50 ps cannot arrive before 550 ps because the
+series RC relaxation tends to a resistance at high frequency.
+With DC through 6 GHz in 100 MHz steps, the rational fit on `d643c49`
+gave 50.62 mV at 540 ps. The eight-cell fit gave 0 V and worst
+absolute S error below 0.00895 at 60 additional midpoints.
+A second case changes C∞ to 7 pF, ΔC to 1.3 pF and τ to 95 ps.
+Finite samples cannot establish a unique delay. Refit the original
+measurements to replace a previously emitted rational model.
+
 ## Can the receiver switch before flight?
 
 Use a uniform 10 cm line with R = 50 Ω/m, L = 250 nH/m, G = 1 mS/m

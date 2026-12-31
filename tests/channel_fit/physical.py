@@ -42,6 +42,47 @@ def _skin(s):
     return r, t, t, r
 
 
+def _check_debye(path, exe, write, ports, refuse, run):
+    # A Debye shunt tends to a resistor at infinite frequency. Even
+    # with extra low-frequency capacitance, flight uses only C_inf.
+    options = dict(mirch=exe, ohms=(50., 50.), delays_s=(0., 0.), max_error=.01)
+    grid = [i*1e8 for i in range(61)]
+    for base, extra, tau in ((10e-12, .4e-12, 1/(math.tau*5e9)),
+                             (7e-12, 1.3e-12, 95e-12)):
+        def line(s):
+            if not s:
+                return 1/101, 100/101, 100/101, 1/101
+            z = 1 + s*25e-9 + cmath.sqrt(s/(math.pi*1e8))
+            y = s*base + 1/(tau/extra + 1/(s*extra))
+            r, t = _propagation(cmath.sqrt(z/y), cmath.exp(-cmath.sqrt(z*y)), 50.)
+            return r, t, t, r
+
+        write(path, grid, (50.,), line)
+        fit = fit_touchstone(path, **options)
+        model = fit.physical
+        assert model and fit.gain_bound == 1. and fit.validation_error < .01
+        assert abs(model.flight_s-math.sqrt(25e-9*base)) < 1e-20
+        assert abs(model.debye_f*2*model.sections/extra-1) < 1e-9
+        assert abs(model.debye_tau_s/tau-1) < 1e-9
+        assert abs(fit.dc_s[1][0]-100/101) < 1e-12
+        deck = fit.subckt("wire") + "Xfit n1 0 n2 0 wire\n"
+        for f, row in ports(deck, fit.ohms, "--linear", "50Meg", "5950Meg", "60"):
+            error = max(abs(x-y) for x, y in zip(line(1j*math.tau*f), sum(row, [])))
+            assert error < .01, (f, error)
+        if base == 10e-12:
+            # The front launched at 50 ps cannot arrive until 550 ps.
+            values = run(deck + """Vd d 0 pwl(0 0 50p 0 100p 2 2n 2)
+Rs d n1 50
+Rl n2 0 50
+.tran to=600p maxstep=5p rtol=1e-6
+.measure before v(n2) at=540p
+.measure after v(n2) at=600p
+""")
+            assert abs(values["before"]) < 1e-12 and values["after"] > .5, values
+        write(path, grid, (50.,), lambda s: (0.,)*4 if s.imag == math.tau*grid[1] else line(s))
+        refuse("withheld", fit_touchstone, path, **options)
+
+
 def check(path, exe, write, ports, refuse, run):
     for name, response, n, grid, low, high in (
             ("crystal", _crystal, 1, [0, *range(9900000, 10100001, 1000)], 9900500, 10099500),
@@ -134,3 +175,5 @@ Rl n2 0 50
     write(path, [0, *(i*1e6 for i in range(500, 801, 15))], (50.,), measured)
     fit = fit_touchstone(path, **options, delays_s=(40e-12, 130e-12))
     assert fit.physical and abs(fit.physical.flight_s-500e-12) < 1e-20
+
+    _check_debye(path, exe, write, ports, refuse, run)

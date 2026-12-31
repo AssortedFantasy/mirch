@@ -812,7 +812,8 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
 
     With measured DC, automatic fits can recover two motional arms
     in a one-port, a cascade of up to three lossless lines, or a
-    uniform line with square-root conductor loss.
+    uniform line with square-root conductor loss and optionally
+    one Debye dielectric relaxation.
     By default search for a passive fit from a common real pole through
     order 16 using training data. With extrapolated DC, equal-reference
     two-, four-, six- and eight-ports can also use a passive ladder. Supply
