@@ -14,6 +14,7 @@ struct Source {
     Wave wave = Wave::DC;
     Vec args;  // PWL alternating times/values, Pulse low high delay tr tf pw period
     double ac = 0; // real phasor
+    bool clipped_pulse = false; // one-shot return lies beyond the transient window
     // DC uses Device.value. For time-varying sources DC operating point uses at(0).
     double at(double t, double dc) const;
     double sin_slope(double t = 0) const; // right derivative of SIN(offset amplitude Hz)

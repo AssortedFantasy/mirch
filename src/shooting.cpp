@@ -105,10 +105,13 @@ void validate(const Circuit& c, const Shooting& p) {
         const auto& a = d.source.args;
         if (d.source.wave == Wave::DC) continue;
         if (d.source.wave == Wave::PWL) {
+            require(!d.source.clipped_pulse, "The one-shot PULSE on " + d.name +
+                    " has not returned low. Shorten its width or extend .tran and --warmup through its fall.");
             require(a[a.size()-2] <= p.warmup, "Warm up through the last knot of " + d.name + ".");
             continue;
         }
-        require(p.phase < 0, "An autonomous oscillation cannot depend on " + d.name + ".");
+        require(p.phase < 0, "An autonomous oscillation cannot depend on the repeating drive " +
+                d.name + ". For startup use PWL or a one-shot PULSE without a period, ending before --warmup.");
         driven = true;
         if (d.source.wave == Wave::Pulse) {
             require(!p.warmup || turns(p.warmup/p.period),
@@ -172,7 +175,8 @@ Vec seed(Circuit& c, const Shooting& p, Orbit& o) {
         }
     }
     require(o.period>0, c.nodeset.empty() ?
-            "Need two rising crossings after startup. Increase --warmup or check the phase level." :
+            "Need two rising crossings after startup. Check the level, increase --warmup or "
+            "excite the oscillator with a PWL or a one-shot PULSE without a period." :
             "Need two rising crossings after startup. A .nodeset only guides DC. "
             "Try a PWL startup kick or increase --warmup.");
     if (p.phase>=0) o.seed_age = (p.warmup-last)/o.period;

@@ -264,6 +264,19 @@ C1 out 0 159.154943091895p
     assert row["stats"]["ic"]["clamps"][0]["node"] == "a"
     near(row["period_s"], 189.59872e-12, 2e-15)
 
+    # With no period the falling edge is part of startup only. A
+    # very long explicit period is still a repeating drive, and a
+    # one-shot clipped high at the transient horizon has not ended.
+    single = "Vk kick 0 pulse(0 1.8 20p 10p 10p 70p)"
+    row = run(*phase, "1n", deck=ring.replace(kick, single))
+    near(row["period_s"], 189.59872e-12, 2e-15)
+    periodic = ring.replace(kick, single[:-1]+" 1)")
+    msg = run(*phase, "1n", deck=periodic, error="E_PSS")["error"]["message"]
+    assert all(word in msg for word in ("Vk", "PWL", "without a period", "--warmup")), msg
+    clipped = ring.replace(kick, single.replace("70p)", "6n)"))
+    msg = run(*phase, "1n", deck=clipped, error="E_PSS")["error"]["message"]
+    assert "Vk" in msg and "returned low" in msg, msg
+
     # A second ramp outlasts the kick. Discard all earlier crossings,
     # even if the ramp is invisible at the selected phase node.
     ramp = ring.replace(".tran ", "Rbias z 0 1k\n.prebias v(z)=1 current_ramp=950p\n"

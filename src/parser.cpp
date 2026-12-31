@@ -1595,6 +1595,10 @@ struct Binding : CardBinding {
                     if (double(down) < c.opt.stop) {
                         if (width) append(down,args[1]);
                         append(down+args[4],args[0]);
+                    } else {
+                        // A high plateau at TSTOP is not a constant
+                        // tail suitable for a periodic shooting orbit.
+                        d.source.clipped_pulse = true;
                     }
                     d.source.wave = Wave::PWL;
                     args = std::move(points);

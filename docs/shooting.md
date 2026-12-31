@@ -40,7 +40,7 @@ out/mirch pss examples/pss/tank.cir --rise tank 0 --warmup 16n --probe tank
   a 13.56 MHz SIN spans 1.000000000212 cycles in 73.7463127 ns. Mirch
   reports the mismatch and gives a full-precision period for that source
   (here `--period 7.3746312684365786e-08` in a `.cir` command).
-* With PULSE, warm up for an integer number of the requested periods.
+* With a repeating PULSE, warm up for an integer number of the requested periods.
   A pulse may extend across the orbit boundary if its first rise occurred
   in time to supply that tail. For example, `pulse(0 5 60u 1u 1u 48u 100u)`
   first returns low at 110 µs. At zero warmup the drive starts at 0 V
@@ -58,7 +58,11 @@ out/mirch pss examples/pss/tank.cir --rise tank 0 --warmup 16n --probe tank
   `.prebias`. Only the warmup uses the clamps. The signed DC currents
   appear in `stats.ic.clamps` or `stats.prebias.clamps`. A DC clamp
   across an ideal inductor must respect the DC short. Use a finite PWL
-  current kick to excite a tank whose DC voltage is fixed.
+  current kick to excite a tank whose DC voltage is fixed. Equivalently,
+  `Ikick outp outn pulse(0 1m 0 50p 50p 200p)` fires once and returns
+  to zero at 300 ps. Give it time to finish before `--warmup` ends.
+  A seventh argument, even `1` for one second, makes it a repeating
+  drive and rules out an autonomous orbit.
 * For a free oscillator, specify a node and rising voltage level. The
   warmup must capture two rising edges after both the last PWL knot and
   any prebias current ramp. These seed the full state and period.
