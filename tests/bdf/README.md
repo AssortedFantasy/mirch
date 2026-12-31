@@ -1827,3 +1827,24 @@ and a negative gate pulse has the same channel law. The two output
 voltages agree within 1 µV after 3 µs for λ = 0, 10⁻⁶ and 0.001 V⁻¹.
 This tests the model symmetry, not the physical validity of such
 large reverse excursions.
+
+### Consecutive local steps on a driven primary
+
+At `d643c49` the Zepto Z1-04 bridge with k = 0.70 could reject every
+two-tick trial at the second turn-on. Restarting after each successful
+one-tick refinement left only an Euler estimate of winding voltage.
+Even after 20,000 accepted steps the last 64 were all 2.12 × 10⁻²² s.
+Keep up to two preceding, consecutively refined endpoints **after**
+the first commutation. This lets the next trial differentiate the
+quadratic current with BDF2. The local refinement, unresolved event,
+Newton and projected defect checks still apply. A rounded overdrive
+just below zero can also correspond to a conducting gate on this tick.
+The exact driver determines its sign.
+
+Run `python3 tests/bdf/check.py out/mirch`. Reversing the secondary
+swaps the two bridge legs and must preserve the output voltage. BDF
+gave 57.38319 mV at 3 µs with either orientation. Trap and the tighter
+BDF run agreed within 0.2 µV. The reported 2,000-step cap still runs
+out during the third cycle. With `tran.maxsteps=10000`, the original
+k = 0.70 case took 2,763 steps. The original k = 0.705 control also
+needed over 2,000 steps.

@@ -2438,6 +2438,7 @@ public:
         BsimStall stall;
         double prior=1;
         int quadratic_steps=0;
+        bool previous_tick=false;
         bool replay = grid && !grid->record;
         StepBudget budget;
         while (t<c.opt.stop) {
@@ -2476,7 +2477,14 @@ public:
                     subcycled=true;
                     meter.unresolved(end,changes);
                     evaluate(end);
-                    past.resize(1);
+                    // Restart on the first commutation. Consecutive
+                    // locally refined endpoints already lie on the
+                    // outgoing segment. Retain up to two of them for
+                    // BDF2, which differentiates a quadratic current
+                    // exactly. Repeating the Euler startup can reject
+                    // every two-tick proposal on its voltage defect.
+                    if (!previous_tick) past.resize(1);
+                    else if (past.size()>2) past.resize(2);
                     charge_correction.clear();
                     trial_residual=0;
                 }
@@ -2783,11 +2791,12 @@ public:
             // on the outgoing side cannot use the incoming slope.
             if (subcycled || !arrival.empty() || t==knot) {
                 if (t==knot) h=std::min(h,(edge-t)*c.opt.rtol);
-                past.clear();
+                if (!subcycled || !previous_tick) past.clear();
                 start_flow=sys.f;
                 prior=1;
                 if (subcycled) h=2*tick;
             }
+            previous_tick=subcycled && gate_bias.charged_winding();
             past.push_front({end,x,sys.q,tail,std::move(readings),flow(),std::move(pins),std::move(charge_correction)});
             // Adjust only after acceptance. Discard older points so the
             // predictor, derivative and dense output all use the same order.

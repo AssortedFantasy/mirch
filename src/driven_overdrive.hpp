@@ -132,8 +132,12 @@ public:
             double scale=std::abs(get(x,d->pin[1]))+std::abs(get(x,d->pin[2]))+std::abs(d->model.vto);
             // On the saturation side and the adjacent half of the
             // triode region the two squares below do not nearly cancel.
-            bool near_saturation=charged && bias.vds>=.5*bias.over && bias.over>0;
-            if (bias.vds<0 || (!near_saturation && std::abs(bias.over)>std::cbrt(eps)*scale)) continue;
+            // Incremental KVL can put the rounded overdrive just
+            // below zero on the first conducting tick. Keep using
+            // the prescribed value on both sides of cutoff.
+            double threshold=std::cbrt(eps)*scale;
+            bool near_saturation=charged && bias.vds>=.5*bias.over && bias.over>=-threshold;
+            if (bias.vds<0 || (!near_saturation && std::abs(bias.over)>threshold)) continue;
             auto exact=(d->kind==Kind::NMOS ? s : -s)*affine_overdrive(*v,t,s*d->model.vto,dt);
             double over=double(exact);
             // Incremental KVL can accumulate more than one subtraction's

@@ -68,14 +68,18 @@ Rbus bus 0 10
 .measure last v(bus) at=3u
 .end
 """
-    row = run(deck, method="trap" if method == "trap" else "bdf")
+    row = run(deck, "tran.maxsteps=10000", method="trap" if method == "trap" else "bdf")
     values = {k: v["value"] for k, v in row["results"].items()}
     # On the falling ramp at 509 ns Vd=2.4 V and Vgs-Vto=1 V.
     # The weaker coupling keeps the switch in triode at this time.
     vp = values["primary"]
     vds = 2.4 - vp
     channel = values["winding"] + (vp / 1000 if snubber else 0)
-    if coupling == .9:
+    if abs(coupling) == .7:
+        # The triode law gives the expected interpolated voltage in
+        # volts. Here a 25 µV error in Vp changes I by over 200 µA.
+        assert 0 < channel < 5 and abs(vp - (1.4 + math.sqrt(1 - channel/5))) < 4e-5, values
+    elif coupling == .9:
         assert 0 < vds < 1 and abs(channel - 10*vds*(1 - vds/2)) < 2e-4, values
     else:
         assert vds > 1 and abs(channel - 5*(1 + modulation*vds)) < 2e-4, values
@@ -105,6 +109,14 @@ for modulation in (0, 1e-6, .001):
     nmos = charged_bridge(coupling=.95, modulation=modulation)
     pmos = charged_bridge(coupling=.95, modulation=modulation, pmos=True)
     assert max(abs(a-b) for a,b in zip(nmos, pmos)) < 1e-6, (modulation, nmos, pmos)
+
+
+# Reversing the secondary exchanges the two legs of the bridge.
+# Keep a work bound as the reported one-tick loop had no end.
+weak = charged_bridge(coupling=.7)
+for trial in (charged_bridge(coupling=.7, rtol=1e-6), charged_bridge(coupling=-.7),
+              charged_bridge("trap", coupling=-.7)):
+    assert max(abs(a-b) for a,b in zip(trial, weak)) < 1e-6, (trial, weak)
 
 
 # Active G-C states can amplify a sub-atol ramp. In ns and nV,
