@@ -449,3 +449,13 @@ the last sample by 2.35 µV. Near a winding-current zero the absolute
 tolerance can demand more than 4,096 subdivisions of a single tick.
 Allow up to 65,536, keeping the original error tests. Explicit BDF and
 trap still stall on the 1 TΩ case.
+
+Zepto Z1-03 adds 1 mΩ in the relay return on `d643c49`. This nearly
+doubles the closed shunt resistance and lowers the predicted peak to
+228.48363 GV. The SDIRK2 run stalled one tick after opening. Sum KCL
+over the resistive return and replace the row at the shared winding
+terminal. Replacing the first row in netlist order fails if the return
+node comes first. The test checks both orders, the divider voltage on
+the return and the two decay modes. The 1 TΩ run gives 228.48359 GV
+and 22.84836 nV s. Explicit BDF and trap still fail the first step at
+this edge on both the grounded and series-return circuits.

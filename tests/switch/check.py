@@ -729,17 +729,32 @@ Rref n 0 1e12
 .measure i2 i(L2) at=4.05u
 .measure tail v(n) at=4.05u
 """
-for resistance in (1e9, 1e12):
-    row = run(neutral.replace("1e12", str(resistance)))
+# Zepto Z1-03 inserts 1 mΩ between the switch and ground. Reverse
+# both the switch and the node order to exercise the other KCL row.
+contact = "Rret m 0 1m\n"
+offset = neutral.replace("S1 n 0", contact + "S1 n m")
+reversed_path = contact + neutral.replace("S1 n 0", "S1 m n")
+for circuit, resistance, series_r in ((neutral, 1e9, 0), (neutral, 1e12, 0),
+                                      (offset, 1e12, .001), (reversed_path, 1e9, .001)):
+    if series_r:
+        circuit += ".measure contact v(m) at=4.0000000000001u\n"
+    row = run(circuit.replace("1e12", str(resistance)))
     # Use the actual clock tick after checking the threshold location.
     edge = row["stats"]["extremum_at"]["apex"]
     assert abs(edge-4e-6) <= math.ulp(4e-6), row
-    peak = .4 * resistance * math.exp(-.012*edge/1e-7)
+    def shunt(r):
+        return 1/(1/resistance + 1/(r+series_r))
+
+    peak = .8 * shunt(resistance) * math.exp(-(.01+2*shunt(.001))*edge/1e-7)
+    tau = 1e-7 / (.01+2*shunt(resistance))
     dt = 4.0000000000001e-6 - edge
     close(row, "apex", peak, 1e-6 * peak)
-    area = peak * 1e-7 / (.01+resistance)
+    area = peak * tau
     close(row, "pulse", area, 2e-6 * area)
-    close(row, "mid", peak * math.exp(-dt * (.01+resistance)/1e-7), 1e-6 * peak)
+    mid = peak * math.exp(-dt/tau)
+    close(row, "mid", mid, 1e-6 * peak)
+    if series_r:
+        close(row, "contact", mid * series_r/(resistance+series_r), 1e-9)
     for label in ("i1", "i2"):
         close(row, label, .6 * math.exp(-.01*4.05e-6/19.9e-6), 1e-8)
     close(row, "tail", 0, 1e-9)

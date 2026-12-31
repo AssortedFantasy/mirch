@@ -131,6 +131,7 @@ class Integrator {
     // of an absolute winding current cannot drive a fictitious neutral
     // voltage. The original row residuals still decide convergence.
     struct Filter {
+        int neutral = -1;
         vector<int> rows;
         vector<std::pair<int,double>> boundary;
     };
@@ -144,10 +145,9 @@ class Integrator {
         for (const auto& d : c.devices) {
             int p = d.pin[0], n = d.pin[1];
             if (d.kind == Kind::L) continue;
-            // A grounded relay acts as a fixed shunt between events.
-            // The next edge projects the current and rebuilds the filter.
-            if (d.kind == Kind::R && d.branch < 0 &&
-                (!d.model.relay || (winding && (p < 0 || n < 0)))) {
+            // A relay is a fixed resistor between events. Include its
+            // entire resistive return in the sum, even across a contact.
+            if (d.kind == Kind::R && d.branch < 0 && (!d.model.relay || winding)) {
                 if (p >= 0 && n >= 0) groups.join(p+1,n+1);
                 continue;
             }
@@ -173,9 +173,13 @@ class Integrator {
         for (const auto& d : c.devices) if (d.kind == Kind::L || d.kind == Kind::R) {
             for (int k : {0,1}) if (int root = groups.find(d.pin[k]+1)) {
                 if (root == groups.find(d.pin[1-k]+1)) continue;
-                auto& boundary = filters[index[root]].boundary;
-                if (d.kind == Kind::R) boundary.emplace_back(d.pin[k],1/d.value);
-                else boundary.emplace_back(d.branch,k ? -1. : 1.);
+                auto& f = filters[index[root]];
+                if (d.kind == Kind::R) f.boundary.emplace_back(d.pin[k],1/d.value);
+                else {
+                    f.boundary.emplace_back(d.branch,k ? -1. : 1.);
+                    if (f.neutral == -1) f.neutral = d.pin[k];
+                    else if (f.neutral != d.pin[k]) f.neutral = -2;
+                }
             }
         }
         std::erase_if(filters,[&](const Filter& f) {
@@ -187,9 +191,15 @@ class Integrator {
                 if (i < c.nodes) shunt = true;
                 else ++windings;
             }
-            return !windings || !shunt || (switched && (f.rows.size()!=1 || windings<2));
+            return !windings || !shunt || (switched &&
+                (windings<2 || f.neutral<0 || (!winding && f.rows.size()!=1)));
         });
         if (filters.empty()) return;
+        // Replace KCL at the shared winding terminal, regardless of
+        // netlist order. Otherwise the absolute residual at that node
+        // reintroduces the rounded difference of the two currents.
+        if (switched) for (auto& f : filters)
+            std::iter_swap(f.rows.begin(),std::find(f.rows.begin(),f.rows.end(),f.neutral));
         filter_tail.resize(c.size());
         vector<bool> seen(c.size());
         for (const auto& f : filters) for (auto [j,v] : f.boundary) if (!seen[j]) {
