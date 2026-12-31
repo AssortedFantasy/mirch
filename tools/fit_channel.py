@@ -19,6 +19,8 @@ from mirch.line_fit import fit_uniform_line
 def arguments():
     cli = Parser(
         prog="mirch channel", description=__doc__, allow_abbrev=False,
+        example="channel tests/exa/cases/42_exact_1pole_rc_touchstone_channel_fails_all_orders.s2p "
+                "--ohms 50 50 --order 1 --max-error .01",
         epilog="""Example
   mirch channel board.s2p --ohms 50 50 --order 3 --max-error .002 -o board.inc
 

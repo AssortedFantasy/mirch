@@ -20,7 +20,7 @@ At 90 µA the 20 kΩ load alone would need 1.8 V from a 1.2 V supply.
 Reducing the load leaves enough voltage for saturation. This example
 uses a synthetic square-law model with zero channel-length modulation.
 
-For [weak CMG 107 and PSP stacks](../tests/dc/README.md#when-a-weak-cmg-stack-jitters-at-equilibrium),
+For [weak CMG 107 and PSP stacks](history/dc.md#when-a-weak-cmg-stack-jitters-at-equilibrium),
 a bias report can flag an alternating Newton correction above the usual
 voltage limit. JSON reports its largest accepted magnitude in
 `stats.dc_stack_update_V`. KCL still passed. Treat small differences
@@ -153,7 +153,7 @@ model exits nonzero with a diagnostic and no partial device list.
 ## Signs and units
 
 JSON preserves double precision. `nodes` maps names to volts.
-When a [small drop needs extra precision](../tests/dc/README.md#small-voltage-drops-on-high-rails),
+When a [small drop needs extra precision](history/dc.md#small-voltage-drops-on-high-rails),
 the solver keeps those bits for terminal currents and voltage differences.
 Subtracting separately reported node voltages can lose the drop.
 `devices` maps instance names to the following data.

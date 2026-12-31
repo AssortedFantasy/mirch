@@ -1,15 +1,14 @@
 """Run with python3 tools/test_guide.py. Uses only temporary fixtures."""
 
-import io
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
 from pathlib import Path
 
-from guide import check_links, question_text, read_questions, read_topics
+from guide import (check_links, check_references, check_suggestions, matches,
+                   question_text, read_questions, read_topics)
 
 
 class GuideTest(unittest.TestCase):
@@ -55,13 +54,79 @@ class GuideTest(unittest.TestCase):
         experiment = self.root / "lab/sample/README.md"
         experiment.parent.mkdir(parents=True)
         experiment.touch()
-        with redirect_stderr(io.StringIO()) as warnings:
+        with self.assertRaisesRegex(ValueError, "lab/sample/README.md"):
             check_links(self.root)
-            self.assertIn("lab/sample/README.md", warnings.getvalue())
         self.roadmap.write_text("[sample](../lab/sample/README.md)")
-        with redirect_stderr(io.StringIO()) as warnings:
+        check_links(self.root)
+
+    def test_git_reachability(self):
+        def git(*args):
+            subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
+
+        git("init")
+        (self.root / "README.md").touch()
+        (self.root / "AGENTS.md").touch()
+        note = self.root / "tests/example/note.md"
+        note.parent.mkdir(parents=True)
+        note.touch()
+        check_links(self.root)  # Untracked working notes are private.
+        git("add", "tests/example/note.md")
+        with self.assertRaisesRegex(ValueError, "tests/example/note.md"):
             check_links(self.root)
-            self.assertFalse(warnings.getvalue())
+        (self.root / "README.md").write_text("[`case`](tests/example/note.md)")
+        check_links(self.root)
+
+    def test_references(self):
+        for folder in ("src", "tools", "python/mirch", "docs/research"):
+            (self.root / folder).mkdir(parents=True)
+        for f in ("core.md", "python.md", "errors.md", "research/README.md"):
+            (self.root / "docs" / f).touch()
+        (self.root / "docs/README.md").write_text("[c](core.md) [p](python.md) [e](errors.md)")
+        check_references(self.root)
+        for name, contents, page, entry in (
+            ("src/device.cpp", 'throw Error("E_TEST");', "errors.md", "`E_TEST`"),
+            ("tools/check.py", 'invalid("E_TEST_HOST")', "errors.md", "`E_TEST_HOST`"),
+            ("python/mirch/device.py", "", "python.md", "`mirch.device`"),
+            ("docs/new.md", "", "README.md", "[new](new.md)"),
+        ):
+            (self.root / name).write_text(contents)
+            with self.assertRaisesRegex(ValueError, page):
+                check_references(self.root)
+            with (self.root / "docs" / page).open("a") as f:
+                f.write(entry + "\n")
+            check_references(self.root)
+        (self.root / "src/new").mkdir()
+        with self.assertRaisesRegex(ValueError, "core.md"):
+            check_references(self.root)
+
+    def test_best_location(self):
+        files = {
+            "src/a.cpp": "return sample(x);\n",
+            "src/b.cpp": "auto resample = 0;\n",
+            "src/c.cpp": "void sample_more();\n// sample\nbool sample(int x) {\n",
+            "src/d.hpp": "struct Sample {\n",
+            "docs/guide.md": "python3 tools/guide.py where sample\nA sample\n## Sample\n",
+        }
+        hits = matches(files, "sample")
+        self.assertEqual(next(iter(hits)), "src/c.cpp")
+        self.assertEqual(hits["src/c.cpp"], 3)
+        self.assertEqual(hits["docs/guide.md"], 3)
+        self.assertLess(list(hits).index("src/a.cpp"), list(hits).index("src/b.cpp"))
+        source = {p: text for p, text in files.items() if p.startswith("src/")}
+        self.assertEqual(next(iter(matches(source, "Sample"))), "src/d.hpp")
+        errors = {"src/a.cpp": 'if (e == "E_LIMIT")\nthrow Error("E_LIMIT", reason);'}
+        self.assertEqual(matches(errors, "E_LIMIT"), {"src/a.cpp": 2})
+
+    def test_shared_header_leaves_space_for_caller(self):
+        from types import SimpleNamespace
+
+        checks = {key: SimpleNamespace(source=key) for key in "abcdefg"}
+        runner = SimpleNamespace(catalog=lambda: checks, selectors=lambda _: {"h": "abcdef", "c": "g"},
+                                 recommendation=lambda path, _: ([path], None))
+        lines, driver = check_suggestions(runner, {"h": 1, "c": 5}, {})
+        self.assertEqual(driver, "a")
+        self.assertEqual(lines[0].split()[3:], list("agbcde"))
+        self.assertIn("--why h", lines[1])
 
     def test_where(self):
         for folder in ("src", "src/nested", "tools", "tests/demo", "bench/demo"):
@@ -97,7 +162,10 @@ class GuideTest(unittest.TestCase):
         self.assertIn("src/outside.cpp", nested)
         self.assertNotIn("src/demo.cpp", nested)
         self.assertEqual(lookup("demo.cpp"), report)
+        (self.root / "docs/other.md").write_text("[demo](../src/demo.cpp)\n")
+        (self.root / "tests/demo/README.md").write_text("## E_DEMO\n")
         diagnostic = lookup("e_demo")
+        self.assertLess(diagnostic.index("tests/demo/README.md:1"), diagnostic.index("docs/other.md:1"))
         self.assertIn("src/demo.cpp:2", diagnostic)
         self.assertNotIn("src/other.cpp", diagnostic)
         self.assertIn("Q05 Can it fail?", lookup("bench/demo/README.md"))

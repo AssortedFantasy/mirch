@@ -1,5 +1,12 @@
 # Can a second probe settle the deadline?
 
+Run scripts from the checkout with the executable as the first argument.
+
+```sh
+PYTHONPATH=python python3 examples/python/thermostat.py out/mirch
+PYTHONPATH=python python3 examples/python/channel.py out/mirch
+```
+
 To build a circuit entirely in Python, try the [loaded sample input](circuit.md).
 
 You have a [board](probe.mi) with one resistor and one capacitor.

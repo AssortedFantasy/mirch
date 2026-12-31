@@ -24,7 +24,7 @@ compact equations with Mirch.
 
 ## Where the extra current comes from
 
-At [source/drain reversal](../../models/bsim4/README.md#at-a-sourcedrain-reversal)
+At [source/drain reversal](../../docs/history/bsim4.md#at-a-sourcedrain-reversal)
 a continuous charge can have two different slopes. With all terminals
 clamped, the imaginary source current is −ω times the drain capacitance
 for a 1 V excitation. Its measured jump from left to right at zero

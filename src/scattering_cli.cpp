@@ -29,7 +29,7 @@ The reference loads do not change the DC operating point. With --freq,
 the given frequencies replace the deck's AC frequency in the requested order.
 --band spaces points logarithmically and --linear uses equal Hz steps.
 
-  mirch ports line.cir --port in,0,50 --port out,0,75 --freq 1Meg --freq 2Meg
+  mirch ports tests/ports/line.cir --port tx,0,50 --port rx,0,75 --freq 1Meg --freq 2Meg
   mirch ports pair.mi --port hi,lo,100Ohm --freq 1MHz
   mirch ports --network cable.s2p tx,0,rx,0 --port tx,0,50 --port rx,0,50
   mirch ports load.cir --network cable.s2p @tx,0,rx,0 --port @tx,0,50

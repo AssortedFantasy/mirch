@@ -1,5 +1,7 @@
 # Close a sampled loop from Python
 
+For continuous small-signal loop gain and phase margin use [`mirch stb`](stability.md).
+
 Should the heater turn off at 80 ms? A 10 Ω heater at 2 V dissipates
 0.4 W. With 100 K/W thermal resistance and 1 mJ/K heat capacity its
 temperature rise tends to 40 K with a 100 ms time constant. Read the

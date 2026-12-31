@@ -182,7 +182,7 @@ order. Allocation happens before publishing the pointers. Every new
 bias clears every pair, including positions whose last value was zero.
 The prepared plan checks global matrix coordinates once and records a
 one-byte index plus two one-byte local coordinates per pair. The
-[Newton predictor](../../tests/transient/README.md#predicting-quiet-compact-devices)
+[Newton predictor](../../docs/history/transient.md#predicting-quiet-compact-devices)
 uses the coordinates for tied pins. It never inserts approximations in
 the exact cache. For CMG 107 with all contacts,
 the Jacobian payload shrinks from two 14 × 14 arrays (3,136 bytes) to

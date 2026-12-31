@@ -3,6 +3,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -11,11 +12,11 @@ import tempfile
 exe = Path(sys.argv[1]).resolve()
 
 
-def invoke(*args, stdin="", cwd=None, code=0, program=exe, env=None):
+def invoke(*args, stdin="", cwd=None, code=0, diagnostic=None, program=exe, env=None):
     p = subprocess.run([program, *args], input=stdin, text=True, cwd=cwd, env=env,
                        capture_output=True, timeout=10)
     assert p.returncode == code, (args, p.stdout, p.stderr)
-    assert bool(p.stderr) == bool(code), (args, p.stderr)
+    assert bool(p.stderr) == (bool(code) if diagnostic is None else diagnostic), (args, p.stderr)
     return p.stdout
 
 
@@ -42,11 +43,30 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "693" in invoke(*args, stdin=body, cwd=tmp, program=printed)
         edit = "feed.value=2kOhm" if topic == "mi" else "R1.r=2k"
         assert "1.386" in invoke(*args, edit, stdin=body, cwd=tmp)
-    for topic in ("run", "check", "outline", "inspect", "bias", "sensitivity", "ports", "noise",
-                  "disturb", "skew", "fault", "tolerance", "compare", "pdk", "import", "channel", "spef"):
+    commands = ("run", "check", "outline", "inspect", "bias", "sensitivity", "ports", "noise",
+                "disturb", "skew", "fault", "tolerance", "compare", "pdk", "import", "channel", "spef",
+                "step", "plot", "stb", "pss")
+    # Keep both help spellings in step with the dispatcher.
+    dispatch = Path("src/main.cpp").read_text()
+    assert set(commands) == set(re.findall(r'cmd == "([a-z]+)"', dispatch))
+    for folder in ("examples", "bench", "tests"):
+        Path(tmp, folder).symlink_to(Path(folder).resolve(), target_is_directory=True)
+    for topic in (*commands, "version", "quantity", "stream", "methods"):
         result = invoke("--help", topic, cwd=tmp)
-        assert topic in result and result == invoke(topic, "--help", cwd=tmp), (topic, result)
-        assert result == invoke("--json", topic, "--help", cwd=tmp)
+        spelling = "--" + topic if topic in ("version", "quantity", "stream") else topic
+        assert result and result == invoke(spelling, "--help", cwd=tmp), (topic, result)
+        if topic in commands:
+            # Replay the checkout example, including the plot's trace producer.
+            examples = [shlex.split(line) for line in result.splitlines()
+                        if line.startswith(("  mirch ", "  " + shlex.quote(str(exe)) + " "))]
+            if topic == "plot":
+                invoke(*examples[0][1:], cwd=tmp)
+            command = next((args for args in examples if args[1] == topic and
+                            (topic in ("plot", "pdk") or any(
+                                word.startswith(("examples/", "bench/", "tests/")) for word in args))), None)
+            assert command, (topic, result)
+            invoke(*command[1:], cwd=tmp)
+        assert result == invoke("--json", spelling, "--help", cwd=tmp)
         assert result == invoke("--osdi", "missing", "--help", topic, cwd=tmp)
     assert invoke("--json", "--help", cwd=tmp) == invoke("--help", cwd=tmp)
     assert not invoke("--help", "nonsense", code=2, cwd=tmp)
@@ -196,6 +216,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert read("--legacy", "deck.cir", cwd=tmp)["results"]["y"]["value"] == .5
     source = source.replace("parent.inc", str(Path(tmp, "parent.inc")))
     assert read("--legacy", "-", stdin=source)["results"]["y"]["value"] == .5
+
+# A log grid can end short of the requested ceiling. Keep the status for
+# scripts, but tell a terminal user where the measured band actually ends.
+ac = "V1 in 0 ac 1\nR1 in 0 1k\n.ac dec 20 10Meg 5G\n"
+assert "--ask" in invoke("run", "-", stdin=ac)
+missing = ac + ".meas ac end find vdb(in) at=5G\n"
+assert "4466835922" in invoke("run", "-", stdin=missing, code=1, diagnostic=False)
+assert read("-", stdin=missing, code=1, diagnostic=False)["results"]["end"]["status"] == "outside_sampled_band"
+assert read("-", stdin=missing.replace("dec", "lin"))["results"]["end"]["value"] == 0
+err = read("-", "--ask", "g db(v(in))", stdin=ac, code=1)["error"]
+assert err["code"] == "E_PROBE" and "v(out) db" in err["message"]
+err = read("-", stdin=ac + ".meas ac g find db(v(in)) at=10Meg\n", code=1)["error"]
+assert err["code"] == "E_SYNTAX" and "find vdb(out)" in err["message"]
+assert read("-", stdin=ac + ".meas ac g find v(in) db at=10Meg\n")["results"]["g"]["value"] == 0
+err = read("-", "R1=2k", stdin=ac, code=1)["error"]
+assert err["code"] == "E_OVERRIDE" and "R1.r=2k" in err["message"]
+assert "R1.r" not in read("-", "typo=2k", stdin=ac, code=1)["error"]["message"]
 
 features = read("--json", "--version")["models"]
 for family in ("bsim4", "osdi"):

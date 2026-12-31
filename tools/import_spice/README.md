@@ -171,7 +171,7 @@ to 80% takes **2.4 ns** on rise 2. Rise 1 would give 0.6 ns. Both
 simulators gave 2.4 ns. The two edge numbers count independently from time
 zero. Keep the second trigger and change only the target to rise 1 for
 −9 ns. A missing third target leaves a successful trigger and an
-unavailable duration. See [native paired measurements](../../docs/native.md#measuring-the-time-between-crossings).
+unavailable duration. See [native paired measurements](../../docs/measure.md#measuring-the-time-between-crossings).
 
 Try replacing the first peak `2n 1 3n 1` with `2n 0.2 3n 0`. The drive
 now touches the lower threshold and turns back. The planner reports
@@ -292,7 +292,7 @@ startup-file configuration or dialect detection.
   This also applies to library definitions. A compatible wrapper stays
   available for reuse. An actual conflicting connection blocks emission,
   even inside an unused definition.
-- Diodes and [level 1 NJF and PJF](../../docs/native.md#local-models-and-junction-fets)
+- Diodes and [level 1 NJF and PJF](../../docs/devices.md#local-models-and-junction-fets)
   use global or local model cards. A nested definition sees its enclosing
   declarations. Separate calls can have distinct local parameters. A model
   in an unrelated caller that would override this lookup blocks translation.
@@ -335,7 +335,7 @@ startup-file configuration or dialect detection.
   Check the measurements when a control script relies on generated aliases.
 - Explicit AC outputs like `.print ac vm(out) vdb(out) vp(out)` give one
   named result per expression, e.g. `print_6_1`. Use a grid for
-  [AC measurements](../../tests/ac_band/README.md) with MIN, MAX,
+  [AC measurements](../../docs/measure.md#measure-a-frequency-response) with MIN, MAX,
   AVG, PP, WHEN, FIND AT/WHEN or TRIG/TARG. Choose a projection
   (`vm`, `vdb`, `vp`, `vr`, `vi` or a current equivalent) on each probe.
   Interpolation is linear in Hz. Mirch reports phase in degrees.
@@ -357,7 +357,7 @@ startup-file configuration or dialect detection.
   Keep the title line and ngspice scales when using these spellings.
 - `.four 1k v(out) i(Vdrive)` binds to a single transient job. Use a
   literal frequency, one or more voltage or V-source current probes,
-  and at least one complete period. The [native projection](../../docs/native.md#harmonics-and-distortion)
+  and at least one complete period. The [native projection](../../docs/measure.md#harmonics-and-distortion)
   covers nine positive harmonics. Review interpolation and Fourier settings
   in the original deck. Write a custom count on the native card after import.
 - Named `.meas tran` and `.measure tran` requests support MIN, MAX, INTEG,

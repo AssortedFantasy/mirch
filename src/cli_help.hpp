@@ -39,6 +39,7 @@ Shared options can precede or follow the command, e.g. mirch --mi run -.
 Use ./run for a file named run. Use ./ for names beginning with a dash.
 See mirch COMMAND --help, mirch --help stream, or mirch --help methods.
 Use mirch --version --json to check the executable and model support.
+Use mirch --quantity 1nF 5us for checked quantities as JSON lines.
 )";
 
 inline constexpr auto methods = R"(Only one solver preference can be requested.
@@ -50,7 +51,7 @@ inline constexpr auto methods = R"(Only one solver preference can be requested.
   --memory     integrate charge on MOS storage nodes
   --extract    reduce a passive network
 Unsupported structures can fall back. Use --explain to see the method.
-Auto tries shortcuts, then considers BDF on driven CMOS arrays (64+ MOS).
+Auto can select BDF for driven CMOS circuits. There is no minimum MOS count.
 Pin tran.method=bdf, tran.method=trap or tran.method=sdirk2 after a transient
 deck to force that integrator. Restore dispatch with tran.method=auto.
 tran.maxstep=1p caps step duration. tran.maxsteps=10000 caps accepted steps.
@@ -102,7 +103,11 @@ On a 1 kHz transient, .four 1k v(out) measures harmonics and THD in the last cyc
 For a DC sweep, omit ic=0 and replace the analysis and measurement with
 .dc V1 0 1 0.1 and .measure sample v(out) on separate lines.
 For an AC sweep, omit ic=0, add ac 1 to V1 and use .ac dec 20 1k 1Meg
-and .measure gain v(out) mag. See docs/stream.md for oct and lin grids.
+and .measure gain v(out) mag. For a single result from that sweep try
+.meas ac gain1k find vdb(out) at=1k or .meas ac pole when vdb(out)=-3 fall=1.
+Use vp(out) for phase in degrees. A dec or oct sweep stops at the last grid
+point at or below STOP. Use lin with at least two points to include both ends.
+Override a parameter as load=2k or a device field as R1.r=2k, not R1=2k.
 See docs/native.md for devices, initial conditions and measurements.
 )";
 
@@ -125,7 +130,10 @@ the exit code is nonzero if any request failed or was incomplete.
 After the edits, append --bias [DEVICE], --ports --port POS,NEG,Z ...
 or --noise --input SOURCE ... for that row. Use --sensitivity [--wrt NAME]
 [--compact-geometry | --no-compact-geometry] [--delvto] for derivatives.
-For analysis options see mirch ports --help and mirch noise --help.
+Other row selectors include --stb, --pss, --ac dec|oct|lin N START STOP
+and --dc SOURCE START STOP STEP. Use one selector per row, after edits.
+With --reuse, send CASE - --snapshot to identify the frozen sources or
+CASE DECK --step-plan to expand .step. See mirch COMMAND --help for options.
 
 Use --stream --inspect to check each edit and read the resulting circuit
 without solving. See docs/stream.md for quoting, records and the Python client.
@@ -193,7 +201,8 @@ Use --delvto for signed per-instance MOS threshold shifts in volts.
 Include compact MOS geometry by default where differentiable.
 Use --compact-geometry to require it or --no-compact-geometry to omit it.
 Check changes near a threshold or model boundary with finite edits.
-See bench/gradients/README.md for the supported measurements and checks.
+  mirch sensitivity bench/noise/divider.cir --wrt R1.r --json
+See docs/sensitivity.md for supported measurements and checks.
 )";
 
 inline bool option(std::string_view arg) { return arg == "--help" || arg == "-h"; }
@@ -225,6 +234,8 @@ inline void print(std::ostream& out, std::string_view page, std::string_view pro
 }
 
 inline const char* topic(std::string_view name) {
+    if (name == "version") return "mirch --version [--json]\nShow build and model support. Try mirch --version --json.\n";
+    if (name == "quantity") return "mirch --quantity VALUE ...\nParse checked units. Try mirch --quantity 1nF 5us for one SI JSON object per value.\n";
     if (name == "mi") return checked;
     if (name == "native") return native;
     if (name == "stream" || name == "batch") return stream;

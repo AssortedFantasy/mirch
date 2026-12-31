@@ -4,13 +4,14 @@
   <img alt="Mirch — Programmable SPICE simulator" src="docs/assets/mirch-light.svg" width="660">
 </picture>
 
-Mirch is an experimental circuit and DAE simulator written from scratch in C++20. It is built for scripts, parameter sweeps, and automated CAD loops that edit circuits repeatedly and need structured, machine-readable results—separating a solved circuit that missed its spec from an unresolved event or a failed solve.
+Mirch is an experimental circuit simulator written from scratch in C++20.
+Run a SPICE-style netlist or a unit-checked experiment, change a component
+and read the result from a script. Mirch reports whether the circuit solved
+separately from whether a signal crossed its threshold.
 
-- **Analyses:** [Parameter and temperature sweeps](docs/step.md), DC transfer, [AC measurements](tests/ac_band/README.md), [Fourier spectra](tests/four/README.md), charge-conserving transients, multiport S-parameters, noise, harmonic balance, [feedback stability](bench/stb/README.md), [shooting PSS and PAC](docs/shooting.md), and DC, AC and transient sensitivities.
-- **Structural shortcuts:** Exploits periodic LTI jumps, repeated cascades, decoupled regions, and incremental session reuse when preconditions hold; falls back to full charge-based integration when they don't.
-- **Two frontends, one engine:** Familiar [SPICE netlists](docs/native.md) built for [streamed JSON edits](docs/stream.md) without an embedded control-script interpreter, plus [`.mi`](docs/language.md), a typed circuit format with checked physical units and named experiments.
-
-Bring a [local process library](docs/pdk.md) or [reuse named model cards](docs/language.md#reuse-model-cards) from a file that also contains subcircuits. The checked reader keeps each wrapper’s definitions private. Add `strict` to require a model-only file.
+**[Documentation](docs/README.md)** · [SPICE-style input](docs/native.md) ·
+[Checked .mi language](docs/language.md) · [Python API](docs/python.md) ·
+[CLI and exit codes](docs/interface.md) · [Troubleshooting](docs/errors.md)
 
 ## Install
 
@@ -49,7 +50,9 @@ For bulk MOS circuits, [build BSIM4 on the Mac](docs/models.md#apple-silicon).
 If installed, [ccache](tools/testing.md#compiler-cache) shares compiled objects across worktrees for the default compilers.
 For source-level debugging, build with [`make -j4 DEBUG=1`](tools/testing.md#development-and-optimized-builds).
 
-Override parameters from the command line without editing the [filter](examples/filter.mi), and inspect structured JSON when a signal misses its deadline instead of treating every nonzero exit as a crashed simulation:
+Will the [filter](examples/filter.mi) still reach 90% in 5 µs with a
+3 nF capacitor? This command **intentionally exits 1**. The circuit solved,
+and the missing crossing tells you the larger capacitor misses the deadline.
 
 ```sh
 out/mirch run examples/filter.mi --experiment charge dut.c=3nF --json
@@ -59,6 +62,21 @@ out/mirch run examples/filter.mi --experiment charge dut.c=3nF --json
 Already have an ngspice deck? The [migration planner](tools/import_spice/README.md) inspects what transfers without executing embedded control blocks: `out/mirch import examples/import_spice/sensor.cir` ([report a blocker](https://github.com/AssortedFantasy/mirch/issues/new?template=unexpected_result.md)). Run `out/mirch --help mi` or `out/mirch --help native` for standalone syntax examples.
 
 For [parallel sweeps](docs/stream.md#use-several-cpu-cores), use `--threads 1` or `MIRCH_THREADS=1` to keep compact-model evaluation serial in each process. Python studies do this by default when using multiple workers.
+
+## Choose an analysis
+
+| Question | Start here |
+|---|---|
+| Where does the circuit bias? | [Operating point](docs/bias.md) · [DC transfer](docs/native.md#dc-gain-and-port-resistance) · [source sweeps](docs/native.md#dc-source-sweeps) |
+| When does the output settle? | [Transient controls](docs/transient.md) · [measurements](docs/measure.md) · [Fourier spectra](docs/measure.md#harmonics-and-distortion) |
+| How does the circuit respond across frequency? | [AC measurements](docs/measure.md#measure-a-frequency-response) · [ports](docs/ports.md) · [noise](docs/stream.md#ask-for-bias-noise-or-s-parameters) · [feedback stability](docs/stability.md) |
+| What happens every cycle? | [Harmonic balance](docs/native.md#more-cards) · [shooting PSS and PAC](docs/shooting.md) |
+| Which edit matters? | [Parameter and temperature sweeps](docs/step.md) · [sensitivities](docs/sensitivity.md) · [streamed edits](docs/stream.md) |
+
+Bring a [local process library](docs/pdk.md) or [reuse named model cards](docs/language.md#reuse-model-cards).
+For repeated circuits and periodic drives, Mirch can [skip work](docs/tour.md)
+when the requested observations allow it. Use `--explain` to see which
+method ran.
 
 ## Inspect a load step
 
@@ -73,7 +91,7 @@ out/mirch plot buck.npy --only 'v(out)' --only 'i(Lfilter)' -o buck.html
 
 [![Voltage dip and inductor current after a load step](docs/assets/buck.png)](docs/plot.md#find-a-short-voltage-dip)
 
-Open `buck.html` offline. [Save SPICE raw or NumPy data](tests/trace/README.md)
+Open `buck.html` offline. [Save SPICE raw or NumPy data](docs/trace.md)
 for another tool, or [export VCD](tools/vcd.md) for a logic viewer.
 
 ## Differentiate a circuit from Python

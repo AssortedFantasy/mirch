@@ -50,7 +50,7 @@ each. All losses and coupling are constant with frequency.
   in `deck()` to challenge the result. Refresh the reference on any edit.
 
 At base revision `e989348` the open receiver failed KCL at 2.305 ns.
-After [retaining the contact current](../../tests/transient/README.md#micro-ohm-links-between-capacitive-nodes),
+After [retaining the contact current](../../docs/history/transient.md#micro-ohm-links-between-capacitive-nodes),
 the open receiver has the largest eye here (960 mV) yet reaches 1.173 V
 and −176 mV on a 1 V swing. The 75 Ω peaking circuit changes from
 −4.98 dB and 507 mV with the full stub to −10.16 dB and 582 mV after

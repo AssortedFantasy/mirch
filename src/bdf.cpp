@@ -748,7 +748,7 @@ struct Observations {
         });
     }
 
-    // A point on an MNA coordinate needs only the accepted polynomial.
+    // Evaluate point samples on the accepted polynomial. The meter keeps the brackets.
     // Re-interpolating two trace samples linearly discards higher orders
     // even on an exactly cubic branch. Keep the same grid for reductions
     // and traces, and the incoming value when a probe coincides with a jump.

@@ -24,6 +24,18 @@ command. Each failed driver keeps its own complete log in `out/tests/`.
 Use `--time` for elapsed seconds per command and `--plan` to inspect the
 commands without building or running them.
 
+## Check documentation
+
+Run `python3 tools/guide.py check` for local links, heading targets and
+reachability from README or AGENTS. It checks tracked Markdown outside
+GitHub templates and includes new pages under `docs/`. It also checks
+the documentation and research indexes, source subdirectories, public
+Python modules and diagnostic codes. See [the guide tests](test_guide.py).
+
+Run `python3 tools/test.py help` for command help and executable examples.
+Use [case histories](../docs/history.md#case-histories) for long regression
+accounts. Preserve links to moved sections and check them in context.
+
 ## Before a release
 
 The [electrical checks](../bench/qualification/README.md) run on each
@@ -337,7 +349,7 @@ python3 tools/scoreboard.py --boss --process out/process --jobs 4 \
 
 | Case | Decision and independent evidence |
 |---|---|
-| `intermod` | [Two-tone LNA rejection](../tests/rf/README.md#test-both-third-order-products-in-a-loaded-lna) at two drive levels, orders 4 and 5 vs settled ngspice spectra |
+| `intermod` | [Two-tone LNA rejection](../docs/history/rf.md#test-both-third-order-products-in-a-loaded-lna) at two drive levels, orders 4 and 5 vs settled ngspice spectra |
 | `lna` | [Receiver gain and noise figure](../bench/noise/lna.py) across bias and emitter inductance, with a noisy-load control |
 | `link` | [4 Gb/s coupled link](../bench/line/backplane.py), reflection, rail extrema and sampled eyes vs ngspice |
 | `buck` | [500 kHz converter](../bench/power/buck.py), two line extremes, filter balance and reference checks on the cheapest qualifying parts |

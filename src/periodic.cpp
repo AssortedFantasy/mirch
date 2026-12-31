@@ -154,6 +154,8 @@ void check_order(const Circuit& c, Circuit& nonlinear, const Basis& b, const Sys
 } // namespace
 } // namespace rf
 
+// Harmonic balance solves each frequency independently for linear circuits.
+// Nonlinear devices couple the harmonics and require an order check.
 Results periodic(const Circuit& c, Stats& stats) {
     for (const auto& d : c.devices)
         if (moving_storage(d))

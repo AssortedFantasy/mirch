@@ -240,11 +240,20 @@ bool report(const Circuit& c, const Search& s, const string& edit, Method method
 
 int fault_cli(int argc, char** argv) {
     bool solving = false;
-    constexpr auto usage = "mirch --fault open|factor=K|ohms=R|bridge=VMIN "
+    constexpr auto usage = "mirch fault open|factor=K|ohms=R|bridge=VMIN "
         "[--fault-prefix PREFIX|--to-ground|--wire R[,R...] (--to-ground|--to-node NODE|--wire R[,R...])] "
         "[--scan|--exhaustive|--fresh] [--mi|--legacy] [--experiment NAME] "
         "[--ask MEASUREMENT] [--observe NAME] DECK [NAME=VALUE ...]";
-    if (argc == 2 && help::option(argv[1])) { std::cout << usage << '\n'; return 0; }
+    if (argc == 2 && help::option(argv[1])) {
+        std::cout << usage << R"(
+
+Test single resistor faults or bridges in a linear .op network.
+Select one voltage observation. Transistor models are unsupported.
+
+  mirch fault factor=2 bench/fault/divider.cir
+)";
+        return 0;
+    }
     try {
         faults::check_arithmetic();
         auto start = Clock::now();

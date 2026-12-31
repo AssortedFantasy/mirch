@@ -176,7 +176,7 @@ asymmetric contacts and a sensor with 100 GΩ bias and a 1 pF shunt.
 Low-resistance contacts can also lose the DC drop **before**
 linearization. With 1 pA of bias the same pair needs 10 aV across a
 20 µΩ contact. If ordinary Newton updates stall, the solver can
-[retain wider DC voltages](../dc/README.md#small-voltage-drops-on-high-rails).
+[retain wider DC voltages](../../docs/history/dc.md#small-voltage-drops-on-high-rails).
 The small-signal stamp is then evaluated at that bias. For a thermal
 diode the electrical terminals use the refined difference and the
 private thermal node keeps its own temperature rise. At 1 kHz, 1 fA

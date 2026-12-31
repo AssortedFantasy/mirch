@@ -80,7 +80,7 @@ selected primitive observations. Here the signal of a crossing is a
 voltage and the signal of a charge integral is a current. `statuses`
 describes the original scalar measurements over the full experiment.
 A time window filters output samples only. No resampling occurs. The
-trace follows the [ordinary transient trace](../tests/trace/README.md)
+trace follows the [ordinary transient trace](../docs/trace.md)
 dispatch, which can use a different time grid from a sensitivity solve.
 
 Choose `probes=["high"]` to override the session's output selection.

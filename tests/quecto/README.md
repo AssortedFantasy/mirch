@@ -34,7 +34,7 @@ The ideal gate sources prescribe a voltage. A sharp gate-current pulse
 still enters the transistor's other terminals, where the voltage can
 move. The truncated HB solution retains only 2.69% of the sampled
 mean-square gate current at order 15 and 8.25% at order 63. Finer
-quadrature alone cannot supply the missing harmonics. The [RF check](../rf/README.md#can-a-resolved-current-pulse-still-give-the-wrong-gain)
+quadrature alone cannot supply the missing harmonics. The [RF check](../../docs/history/rf.md#can-a-resolved-current-pulse-still-give-the-wrong-gain)
 is a conservative warning based on combined current at the gate node.
 It cannot distinguish every branch or measure error in the fundamental.
 

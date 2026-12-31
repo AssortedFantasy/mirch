@@ -580,6 +580,16 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
             size_t count = c.queries.size();
             ~RestoreQueries() { c.queries.resize(count); }
         } restore{full};
+        auto suggest_probe = [&] {
+            if (!flags.human || !flags.trace.empty() || !full.queries.empty()) return;
+            if (data.typed()) std::cout << "No measurements requested. See mirch --help mi for probes.\n";
+            else if (full.opt.analysis == Analysis::AC)
+                std::cout << "No measurements requested. Add --ask 'v(NODE) mag' with a circuit node.\n";
+            else if (full.opt.analysis == Analysis::Tran)
+                std::cout << "No measurements requested. Add --ask 'v(NODE) max' or --trace FILE.\n";
+            else if (full.opt.analysis == Analysis::Op || full.opt.analysis == Analysis::DC)
+                std::cout << "No measurements requested. Add --ask 'v(NODE)' with a circuit node.\n";
+        };
         solving = true;
         if (full.opt.band.count && !flags.gradients) {
             Stats stats;
@@ -588,6 +598,7 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
             if (flags.explain)
                 std::cerr << "AC uses one fixed equilibrium, with frequency-dependent stamps and "
                           << "a separate checked solution at each grid point.\n";
+            suggest_probe();
             return report_ac_sweep(full,series,stats,elapsed,id,session ? session->mode() : "fresh",
                                    record,flags.human);
         }
@@ -601,6 +612,7 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
                     std::cerr << "Row starts continue from the preceding row's first point. ";
                 std::cerr << "Refine and reverse the grid to check branch selection.\n";
             }
+            suggest_probe();
             return report_sweep(full,series,stats,elapsed,id,session ? session->mode() : "fresh",
                                 record,flags.human);
         }
@@ -675,6 +687,7 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
         }
         const double elapsed = std::chrono::duration<double>(Clock::now()-start).count();
         if (flags.explain) explain(c,stats,request,std::cerr);
+        suggest_probe();
         return report(id, results, c, stats, full.size(), elapsed, session ? session->mode() : "fresh",
                       flags, record, stability, request.profile, data.typed());
     } catch (const Error& e) {

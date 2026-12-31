@@ -29,6 +29,36 @@ Beat ngspice, Xyce and the best specialist we can find in each
 transistor-level digital, precision analog, extracted networks, power
 conversion, RF, signal integrity and scripted design exploration.
 
+## Find your starting point
+
+Record `git rev-parse HEAD` and `git status -sb`. Use one writer per
+[worktree](docs/workflow.md#parallel-git-work). Run from the repository root
+and adjust parallelism to the machine.
+
+```sh
+make -sj4                              # out/mirch, offline in a fresh checkout
+out/mirch run examples/filter.mi --experiment charge --explain
+python3 tools/test.py smoke/alias      # focused check
+python3 tools/test.py --plan --changed # see what the edit touches
+python3 tools/guide.py where E_PROBE   # code, tests and reading
+python3 tools/guide.py check           # documentation checks
+make -sj8 check                        # full offline core suite
+```
+
+For quick rebuilds, `make -sj4 dev` produces `out/mirch-dev`.
+Check the build you actually run with `out/mirch --version --json`.
+
+| If you are changing… | Start here |
+|---|---|
+| A command or result | [src/main.cpp](src/main.cpp) · [CLI and exits](docs/interface.md) · [errors](docs/errors.md) · [JSON](docs/stream.md) |
+| A circuit or measurement | [Native SPICE-style input](docs/native.md) · [checked .mi experiments](docs/language.md) · [measurements](docs/measure.md) |
+| The solver | [src/simulate.cpp](src/simulate.cpp) · [source map](docs/core.md#source-map) · [follow a request](docs/tour.md) |
+| A script or integration | [Python API](docs/python.md) · [C interface](lib/README.md) · [focused checks](tools/testing.md) |
+
+The [documentation index](docs/README.md) separates current behavior from
+proposals and earlier results. Put runnable starting points in `examples/`,
+isolated experiments in `lab/`, comparisons in `bench/` and regressions in `tests/`.
+
 ## When someone asks you to choose
 
 Take the invitation seriously. The contributor has given you the choice of
@@ -69,11 +99,9 @@ say so and keep the investigation bounded. Never guess the amount spent.
 No prior conversation is assumed. [Contributing](CONTRIBUTING.md) covers
 first steps and pull requests.
 
-- **Establish the baseline.** Record the commit with `git rev-parse HEAD`
-  and check for local edits. The [core](README.md) builds offline. Try
-  `python3 tools/test.py smoke/alias` for a [focused check](tools/testing.md).
-  Match parallelism to your machine. [Reference simulators](docs/references.md),
-  [compact models](docs/models.md) and [process kits](docs/pdk.md) are optional.
+- **Establish the baseline.** Run a focused check before changing the
+  behavior. [Reference simulators](docs/references.md), [compact models](docs/models.md)
+  and [process kits](docs/pdk.md) are optional.
 - **Choose the right question.** Which answer could change a decision?
   [An earlier transition](bench/session/which_transition.md) can be a glitch.
   Try an unfamiliar circuit or [challenge an assumption](docs/counterfactuals.md).
@@ -163,9 +191,14 @@ Say what you actually ran and what you skipped. Credit earlier work.
 When asked for a contribution, prepare a PR description and leave publication
 to the contributor unless they ask you to send it.
 
-Keep the [README](README.md) accurate as capabilities land. Capture decisions
-and evidence in the checkout so the next contributor can start without
-access to your conversation or machine.
+**Document the change in the same commit.** Update the relevant reference,
+command help and runnable check when behavior changes. Try the example
+as printed, including a case that should fail or return no measurement.
+Keep the [README](README.md) accurate as capabilities land. Link new pages
+from the [index](docs/README.md) and update the source or Python map when
+adding a subsystem. Keep current rules beside the replay command. Put
+long accounts of earlier failures and timings in [case histories](docs/history.md#case-histories).
+Run `python3 tools/guide.py check` before handing back the work.
 
 **One writer per Git worktree.** Give concurrent writers separate worktrees
 and branches. If agents share a checkout, designate one Git writer and

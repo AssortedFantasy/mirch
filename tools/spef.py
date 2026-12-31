@@ -43,6 +43,7 @@ def bindings(path):
 
 def main():
     cli = Parser(prog="mirch spef", description=__doc__, allow_abbrev=False,
+                 example="spef examples/spef/pair.spef --list",
                  epilog="Inspect a net first. Include its aggressors with more --net options "
                  "or --hops 1. Use --emit wires to write a .subckt to stdout.")
     cli.add_argument("path", help="text SPEF, .spef.gz, .spefi index or - for stdin")

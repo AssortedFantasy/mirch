@@ -10,6 +10,7 @@ that result and the [least possible work](../experiments.md#go-for-light-speed).
 | Topic | Question | Example test |
 |---|---|---|
 | DIALECT | [Which netlist is harder to misread?](dialect.md) | Change one branch and preserve a partial measurement failure. |
+| DIALECT | [What survives a change of experiment?](experiment-language.md) | Change stored charge on a floating node. |
 | CELL | [Can we reproduce a published cell delay?](pdk.md) | Resolve one SKY130 inverter, including body pins, geometry and slew. |
 | CASES | [When can we skip inactive transistors?](activity.md) | Exercise every output bit with four isolated edges. |
 | CASES | [What does a sparse write disturb?](sram.md) | Check four cells, including a neighbor sharing the wordline. |

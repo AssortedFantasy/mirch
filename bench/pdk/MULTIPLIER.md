@@ -63,7 +63,6 @@ python3 bench/pdk/multiplier.py tran --width 8 --power-up --controls trial \
     --ngspice "$NGSPICE" --cache "$work/models" --report "$run/ramp8.jsonl"
 ```
 
-
 ## A large cold start
 
 Above eight bits, specify both operands for one DC case. A 16-bit
@@ -120,7 +119,7 @@ python3 bench/pdk/multiplier.py tran --bondwire --method bdf --controls trial \
 ```
 
 The 4×4 TT launch produced 105 → 120. From base `47fcc29` the
-[adaptive order controller](../../tests/bdf/README.md#inductors-and-trapezoidal-integration)
+[adaptive order controller](../../docs/history/bdf.md#inductors-and-trapezoidal-integration)
 reduced equilibrium-start trial steps from 92,732 to 18,307. Fine took
 24,632. Both reached order five with three temporary reductions.
 Trial and fine differed by at most 0.0021 fs on bit times and 0.0022 aC
@@ -135,7 +134,7 @@ concurrent load, trial took 60.4 s (38,707 steps) versus 23.8 s for fine
 Gear. The three launches together took 95.1 s and the largest child
 used 25 MiB. These observations do not demonstrate a speed advantage.
 
-On the [BSIM4 chain with an RL lead](../../tests/bdf/README.md#automatic-selection),
+On the [BSIM4 chain with an RL lead](../../docs/history/bdf.md#replaying-the-decision),
 raising only `maxsteps` to 200,000 allowed BDF to complete in 56,325
 steps versus 4,454 for SDIRK2. A diagnostic run with the winding guard
 disabled still took 20,861 steps. The feedback checks can see return

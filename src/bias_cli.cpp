@@ -19,6 +19,8 @@ Solve the DC operating point with time-zero source values. Print node voltages
 and signed currents into each terminal. DEVICE limits the report to one part.
 Tied pins stay separate. Charges include private electrical nodes. MOS and BJT
 slopes include internal series resistances. See docs/bias.md for conventions.
+
+  mirch bias tests/bias/mirror.cir Mref
 )";
 
 void text_device(std::ostream& out, const Device& d, const BiasPoint& p) {

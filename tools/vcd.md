@@ -14,7 +14,7 @@ gtkwave out/rise.vcd
 Expand `mirch` and add `ch1_high_V`, `ch1_high_V_logic` and `ch2_charge_in_A`.
 Choose an analog display for the real signals. The last one shows the
 current behind the charge integral. The converter streams
-[Mirch CSV, NPY and native-endian RAW](../tests/trace/README.md) with
+[Mirch CSV, NPY and native-endian RAW](../docs/trace.md) with
 Python 3.10+. Use the exact trace column name. For this probe, RAW uses
 `v(high)` where CSV and NPY use `high[V]`. Each VCD reference includes its
 column number. A comment records the original name.

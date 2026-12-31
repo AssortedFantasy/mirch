@@ -234,8 +234,13 @@ def payload(args):
 
 
 def main():
-    cli = argparse.ArgumentParser(prog="mirch plot", description=__doc__, epilog=
-        "Examples: mirch plot rise.csv --only 'v(out)'   ·   mirch plot band.jsonl -o band.html")
+    cli = argparse.ArgumentParser(
+        prog="mirch plot", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""From the checkout, with two new output paths
+  mirch run examples/filter.mi --experiment charge --trace rise.csv
+  mirch plot rise.csv --only 'v(out)' -o rise.html
+
+For a sweep use mirch plot band.jsonl -o band.html. See docs/plot.md.""")
     cli.add_argument("files", type=Path, nargs="+", metavar="FILE",
                      help="Mirch trace (CSV, .raw, .npy), AC/DC sweep JSON, pss --wave JSON or .step JSONL")
     cli.add_argument("-o", "--output", type=Path, help="new file (default FILE.html)")

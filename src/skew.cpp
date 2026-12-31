@@ -149,7 +149,7 @@ double high(R x) {
 }
 double low(R x) { return -high(-x); }
 
-const char* usage="usage: mirch --skew DECK [--delay SOURCE[,SOURCE...]=LO:HI]... [--all LO:HI] [--gap V] [--limit V] [--experiment NAME] [--observe NAME] [NAME=VALUE ...]";
+const char* usage="usage: mirch skew DECK [--delay SOURCE[,SOURCE...]=LO:HI]... [--all LO:HI] [--gap V] [--limit V] [--experiment NAME] [--observe NAME] [NAME=VALUE ...]";
 
 Delay window(const BoundCase& data, const string& s) {
     size_t k=s.find(':');
@@ -259,7 +259,16 @@ int run(int argc,char** argv, bool& solving) {
 
 namespace mirch {
 int skew_cli(int argc,char** argv) {
-    if (argc == 2 && help::option(argv[1])) { std::cout << skew::usage << '\n'; return 0; }
+    if (argc == 2 && help::option(argv[1])) {
+        std::cout << skew::usage << R"(
+
+Bound the peak as PWL launches shift in time. Comma-separated sources
+share one delay. Repeat --delay for independent groups. --gap is in volts.
+
+  mirch skew tests/skew/overlap.cir --delay Va,Vb=0:2n --gap 1n --limit 360m
+)";
+        return 0;
+    }
     bool solving = false;
     try {
         return skew::run(argc,argv,solving);

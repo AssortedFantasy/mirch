@@ -17,6 +17,7 @@ def options(argv):
     parser = Parser(
         prog="mirch step", json_flags=("--record",), allow_abbrev=False,
         description="Run every .step combination against one frozen SPICE deck.",
+        example="step tests/step/divider.cir --json",
         epilog="""Use .step param R list 1k 2k or .step temp -40 125 5.
         The first axis varies fastest. Replay one case with mirch run DECK R=1k temp=25.
         See docs/step.md for ordering, limits and the stream interface.""")

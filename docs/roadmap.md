@@ -9,8 +9,8 @@ and [unresolved cases](integration.md) before choosing a speed target.
 ```sh
 python3 tools/guide.py Q31
 python3 tools/guide.py where src/ac_sensitivity.cpp
-python3 tools/guide.py where E_NEWTON
-python3 tools/guide.py where "charge conservation"
+python3 tools/guide.py where E_HB_ORDER
+python3 tools/guide.py where "point samples"
 ```
 
 A [question ID](frontier.md) opens its evidence and next experiment.
@@ -18,11 +18,17 @@ Try [Q31](frontier.md#q31-what-would-a-script-need-to-recognize-the-same-edge-af
 when two designs appear to switch in the wrong order. Run the guide without
 arguments for broad topics or give it an ID from the table below.
 
-`where` looks up a file or component, then falls back to text search. It
-shows a few matching locations, direct includes, related notes and suggestions
-from the [focused runner](../tools/testing.md). Inspect a mapping with
-`python3 tools/test.py --why src/ac_sensitivity.cpp`. Shared code can require
-broader checks. A link or a text match alone says little about coverage.
+Use `where` to find what to read and what to run. The error lookup above
+shows where harmonic balance rejects a solution. Compare those checks with
+the [RF tests](../tests/rf/README.md), run `python3 tools/test.py cli/rf`,
+then ask [what two orders can both miss](frontier.md#q21-can-a-mixer-hide-a-spur-on-every-grid-you-tried).
+
+A file name takes precedence over text matches. For a source file,
+`Used by` lists direct includes of its header. For text, the guide favors
+likely definitions and headings. Results are capped. Use
+`git grep -n NAME -- src` for every occurrence of a symbol. The
+[focused runner](../tools/testing.md) supplies the suggested checks.
+Inspect a partial mapping with `python3 tools/test.py --why src/meter.hpp`.
 
 ## Where the evidence runs out
 

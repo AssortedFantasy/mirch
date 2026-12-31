@@ -101,7 +101,7 @@ The experiment omits a regulator, avalanche, stored junction charge and
 self-heating. The ammeter checks orientation and a different circuit
 formulation using the same model. A separate closed-form check compares
 a current-driven diode and capacitor at 750 ps and over the first 1.2 ns.
-See [probe conventions and limits](../../docs/native.md#physical-conventions)
+See [probe conventions and limits](../../docs/measure.md#physical-conventions)
 before applying this to a different device or analysis.
 
 ## Capacitor current and charge
@@ -152,7 +152,7 @@ For the integral, fixed C makes the charge transfer depend only on
 the terminal voltages at the two window edges. The 1 ns RC result
 was 0.632120613 pC. This route also works with a delayed line.
 Asking to trace an integral names its instantaneous signal in amperes
-and requires the [point probe laws](../../docs/native.md#physical-conventions).
+and requires the [point probe laws](../../docs/measure.md#physical-conventions).
 The accepted grid still sets the interpolation accuracy for window
 edges and can miss peaks. Refine the steps before using a small margin.
 

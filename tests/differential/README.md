@@ -135,7 +135,7 @@ exactly 1 Ω removes the return and still gives `E_SINGULAR`.
 After three consecutive residual checks pass while Newton updates remain
 too large, Mirch holds each voltage already within its update limit for
 one trial step. If that step fails the residual test, the rest of that
-Newton solve keeps [coupled corrections together](../dc/README.md#an-off-transmission-gate-driving-an-inverter).
+Newton solve keeps [coupled corrections together](../../docs/history/dc.md#an-off-transmission-gate-driving-an-inverter).
 Branch currents and compensated weak-return steps keep their full
 corrections before damping. Acceptance still requires a fresh
 full Newton correction and all [DC checks](../dc/README.md) together,
@@ -165,7 +165,7 @@ at 26 nA and 100 pA have much finer spacing. Even this best mismatch
 requires about **29.0 pV** of unshunted Newton correction against a
 **22.95 pV** limit.
 
-On [supported DC networks](../dc/README.md#when-the-drop-is-right-and-both-terminals-are-wrong)
+On [supported DC networks](../../docs/history/dc.md#when-the-drop-is-right-and-both-terminals-are-wrong)
 containing an active voltage-controlled current source, Mirch now carries
 the low parts of resistor and controlled currents into the compensated
 node and weak-return sums. It evaluates the voltage difference and the

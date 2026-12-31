@@ -17,6 +17,9 @@ An issue can be the whole contribution. Keep private designs, paths and
 credentials out of public reports. A made-up example that gets stuck at
 the same step works well. [Report security concerns privately](SECURITY.md).
 
+Use the [documentation index](docs/README.md) to find a command, a
+source file or the right place for a new example.
+
 ## Pick a question
 
 - **What happens when the board loses power?** The

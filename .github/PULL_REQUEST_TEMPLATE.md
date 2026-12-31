@@ -1,3 +1,4 @@
+<!-- If behavior changes, point to the updated reference, CLI help and replay. -->
 <!-- Keep what helps. A small correction may need just one sentence. -->
 
 **What changes for someone using Mirch?**

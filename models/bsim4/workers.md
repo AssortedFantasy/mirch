@@ -68,8 +68,8 @@ python3 models/bsim4/plan.py "$dest/serial" "$dest/workers" --repetitions 4 \
 
 ## Predicting slowly moving MOS devices
 
-The [BDF](../../tests/bdf/README.md#predicting-quiet-devices) and
-[SDIRK2](../../tests/transient/README.md#predicting-quiet-compact-devices)
+The [BDF](../../docs/history/bdf.md#predicting-quiet-devices) and
+[SDIRK2](../../docs/history/transient.md#predicting-quiet-compact-devices)
 experiments extend the CMG 107 tangent to BSIM4, CMG 111 and PSP103VA.
 They use it for one intermediate Newton correction. A physical stamp
 must follow before the step can pass. A small voltage change cannot
@@ -160,7 +160,7 @@ PY
 ## Directional prediction
 
 A changing supply can move every transistor in an idle cell. The
-[directional predictor](../../tests/transient/README.md#predicting-quiet-compact-devices)
+[directional predictor](../../docs/history/transient.md#predicting-quiet-compact-devices)
 uses two physical points to predict the next Newton correction.
 The full device laws still decide acceptance. The extra per-task
 history uses three arrays of 11 doubles for BSIM4 or 14 for OSDI,

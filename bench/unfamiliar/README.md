@@ -174,7 +174,7 @@ decision for each victim. Host load differed between replays. Use
 
 ## Predicting the compact-model correction
 
-The [SDIRK predictor](../../tests/transient/README.md#predicting-curvature-on-compact-model-circuits)
+The [SDIRK predictor](../../docs/history/transient.md#predicting-curvature-on-compact-model-circuits)
 addresses a different cost than parallel device dispatch. In a profile
 through 150 ps on the coupled input, stamping consumed about 44% of wall
 time. Sparse solves including factorization took about 46%. Skipping one

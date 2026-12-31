@@ -153,7 +153,7 @@ sweep / topology edit. Both binaries passed every analytic check.
 | Two heated diode branches | 72.2 / 213.2 / 597.8 | 23.5 / 66.9 / 108.4 |
 | Weak RC return | 8.04 / 22.0 / 24.4 | 4.43 / 11.2 / 11.3 |
 
-With the [FreePDK45 stress setup](../../models/bsim4/README.md#transients-with-simultaneous-gate-body-and-diffusion-contacts),
+With the [FreePDK45 stress setup](../../docs/history/bsim4.md#transients-with-simultaneous-gate-body-and-diffusion-contacts),
 three alternating pairs gave these mode 311 medians. The 4×4 latch
 array took 1.461 → 0.464 s, the ring 0.814 → 0.347 s and the eight-bit
 adder 44.92 → 15.87 s. Modes 000 and 311 passed the circuit checks.

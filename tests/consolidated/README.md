@@ -27,7 +27,7 @@ of the same decks.
 
 | Reports | What to check |
 |---|---|
-| 01.01–03 | [Differentiated constraints](../corner/README.md) recover 2π V on the current-driven winding. [Static bias](../transient/README.md#static-transistor-bias) survives a collector load and periodic replay. |
+| 01.01–03 | [Differentiated constraints](../corner/README.md) recover 2π V on the current-driven winding. [Static bias](../../docs/history/transient.md#static-transistor-bias) survives a collector load and periodic replay. |
 | 01.04, 03.02 | Replay 1. The buck averages 4.695984 V during startup. Its 5 µs [closed orbit](../../docs/shooting.md) averages 4.956484 V with 9.3514 mV ripple. Check volt-second and charge balance. The 25 ns restart is recorded. Contraction was not established. |
 | 01.05, 01.07 | Replays 2–3. Both still give `E_NEWTON`. At the last accepted bias a single voltage bit changed a gate equation by about 8.8 or 0.94 nA. [Current reconstruction](../../models/bsim4/README.md) reduces cancellation. Choosing a different PIGCD changes the model. |
 | 01.06, 01.08, 02.01–03 | [Switching bridges](../dc/README.md) and [winding drives](../bdf/README.md). Replays 4–5 check the two LLC versions. Tightening tolerances moves their outputs by several mV. The 10 V initial clamp is to ground, while the capacitor returns to an isolated secondary. |

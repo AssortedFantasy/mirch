@@ -5,6 +5,30 @@ With the [filter](../examples/filter.mi), `exact-rc` evaluates exponentials.
 Add `--generic` to see `sdirk2` advance the same charge equations.
 Try the [mixed buffer](../models/mixed/README.md) for nonlinear coupling.
 
+## Source map
+
+Start in `src/`. Use `python3 tools/guide.py where bdf.cpp` for related
+checks and callers, or replace the filename with an identifier or diagnostic.
+
+| Change | Start here | Follow through |
+|---|---|---|
+| Command or output | [main.cpp](../src/main.cpp), `cli_route.hpp`, `cli_help.hpp` | `*_cli.cpp`, `terminal.cpp`, `inspect.cpp`, `record.cpp`, `error_cli.cpp` |
+| Parse a deck | [parser.cpp](../src/parser.cpp), `native_*`, `hierarchy.cpp`, `stitch.cpp` | `mi_reader.cpp`, `mi_elaborate.cpp`, `mi_experiment.cpp` for checked input |
+| Bind or reuse | [frontend.cpp](../src/frontend.cpp), `circuit.hpp` | `session*`, `prepared.hpp`, `compiled_plan.cpp` |
+| Device law | [device.cpp](../src/device.cpp), `constitutive.cpp` | `bipolar*`, `junction_diode*`, `behavior*`, `physics_*`, `bsim*`, `osdi*`, `compact_*` |
+| Linear solve | [linear.cpp](../src/linear.cpp), `nodal_linear.cpp` | `system.hpp`, `csc.hpp`, `contact_*`, `stamp.hpp` |
+| Bias or startup | [dc.cpp](../src/dc.cpp), `dc_*`, `bias.cpp` | `prebias.cpp`, `stack_charge.cpp`, `diagnose.cpp` |
+| Direct integration | [transient.cpp](../src/transient.cpp), [bdf.cpp](../src/bdf.cpp) | `trajectory.cpp`, `corner.cpp`, `step_*`, `line.cpp`, `magnetics.cpp` |
+| Structural shortcut | [simulate.cpp](../src/simulate.cpp), `regions*`, `quotient*` | `feed*`, `logic/`, `sram.cpp`, `rc_*`, `extracted.cpp`, `extraction/` |
+| Frequency or ports | [ac.cpp](../src/ac.cpp), `ac_*` | `transfer.cpp`, `cascade*`, `scattering*`, `touchstone*`, `stb*`, `stability*` |
+| Periodic response | [periodic.cpp](../src/periodic.cpp), `rf/` | `shooting*` for time-domain closure, PAC and noise |
+| Noise or bounds | [noise.cpp](../src/noise.cpp), `noise_*` | `fault*`, `tolerance*`, `disturb*`, `skew.cpp`, `skew/` |
+| Derivative | [sensitivity.cpp](../src/sensitivity.cpp) | `ac_sensitivity.cpp`, `parameter_gradient.cpp`, `gradient_cli.cpp` |
+| Measurement | [meter.cpp](../src/meter.cpp), `query.hpp` | `settling.cpp`, `derived.cpp`, `result.hpp`, `trace.cpp`, `stats.hpp` |
+
+Outside the engine, see the [Python API](python.md), [C interface](../lib/README.md)
+and [host commands](interface.md#host-commands).
+
 ## Follow one request
 
 1. **Bind.** [InputSpec and BoundCase](../src/frontend.hpp) turn
@@ -41,12 +65,10 @@ and [result.hpp](../src/result.hpp) for direct answers.
 [Linear](../src/linear.hpp) takes a [System](../src/system.hpp) independently
 of the circuit and models. The compiler shares its [compressed column layout](../src/csc.hpp).
 
-Check rebuild scope in a warm tree with
-`make -n -W src/meter.hpp out/mirch-core | grep -c ' -c src/'`.
-Before this split, editing Meter, Linear or System in `src/mirch.hpp` invalidated
-93 of 97 core objects. After splitting these interfaces the counts were
-12, 34 and 42. Circuit edits still reached 87 objects. Counts exclude
-linking, test drivers and optional builds.
+Build `make -sj4 out/mirch-core` first. To count recompilations in
+that warm tree, run `make -n -W src/meter.hpp out/mirch-core | grep -c ' -c src/'`.
+Repeat for `linear.hpp`, `system.hpp` or `circuit.hpp` under `src/`. Compare
+using the same compiler and settings. Counts exclude linking and tests.
 
 ## Change the physical equations
 

@@ -236,7 +236,7 @@ time increment. Omitting branch updates in an earlier diagnostic still
 failed the separate source-node KCL check at 204 fA against a 127 fA
 limit. Both checks remain enabled.
 
-The [differential charge check](../../tests/transient/README.md#displacement-current-near-a-breakpoint)
+The [differential charge check](../../docs/history/transient.md#displacement-current-near-a-breakpoint)
 now applies to static charge models beyond CMG 107. It tests a short
 step when `h ≤ √ε t` or when rounding a node charge could compete with
 the absolute current allowance. It keeps the same choice of charge

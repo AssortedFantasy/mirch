@@ -273,7 +273,7 @@ def verify(args):
 
 
 def main():
-    parser = Parser(prog="mirch pdk", description=__doc__, allow_abbrev=False)
+    parser = Parser(prog="mirch pdk", description=__doc__, allow_abbrev=False, example="pdk list")
     parser.add_argument("--mirch", type=Path, default=ROOT/"out/mirch", help=argparse.SUPPRESS)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--bsim4-solver", help=argparse.SUPPRESS)
@@ -317,7 +317,8 @@ def main():
         sub.add_argument("--cache", type=Path, help="source directory (default $XDG_CACHE_HOME/mirch/KIT)")
     for sub in (make, check):
         sub.add_argument("--profile", type=Path, metavar="FILE",
-                         help="local JSON process description, relative files resolved next to it")
+                         help="local JSON with engine, corners, supply and nmos/pmos bindings. "
+                              "Resolve files next to the profile. See examples/mi/local/profile.json")
     for sub in (make, check, cells):
         trust = sub.add_mutually_exclusive_group()
         trust.add_argument("--local-build", action="store_true",

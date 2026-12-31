@@ -78,7 +78,7 @@ A changed solver or refusal can change the work. No throughput claim follows.
 a reading's status or unit. Forty readings on 28 decks crossed the drift
 threshold. The largest relative differences included opposite signs at
 20 µs in lossless cubic tanks. Extend the [existing tank
-check](../../tests/bdf/README.md#how-long-does-a-nonlinear-tank-keep-its-energy)
+check](../../docs/history/bdf.md#how-long-does-a-nonlinear-tank-keep-its-energy)
 across the 24 `tank_bdf_c3_ic*_rt*.sp` cases. For 1 µH, initial voltage
 A, zero initial current and Q = (v + 0.5 v³) nC, energy in nJ is
 v²/2 + 3v⁴/8 + 500 i². With v = A cos θ, this fixes i up to the sign

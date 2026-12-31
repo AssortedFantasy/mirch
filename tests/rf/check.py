@@ -1,4 +1,4 @@
-"""Exercise signed-tone, nonlinear and failure paths through the public CLI."""
+"""Exercise signed-tone, nonlinear and failure paths in harmonic balance through the CLI."""
 
 import cmath
 import json

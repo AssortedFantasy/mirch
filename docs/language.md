@@ -183,6 +183,10 @@ See [three charge histories](../tests/mi_device/states.mi) and the
 
 ## Share components between designs
 
+Component names have a specific reserved set in the [reader](../src/mi_reader.cpp).
+For example, `at` and `settled` are reserved for experiments. The reduction
+names `avg`, `rms`, `pp` and `deriv` do not have that restriction.
+
 Could the scope probe itself cause a late reading? Define the sensor and
 probe once in [parts.mi](../examples/mi/probe/parts.mi). Import them by
 name in [readout.mi](../examples/mi/probe/readout.mi).
@@ -352,7 +356,7 @@ and a sample strictly beyond the rounded stop time is rejected.
 | Part | Arguments |
 |---|---|
 | `R`, `C`, `L` | `p, n, value` in Ohm, F or H respectively |
-| `K` | `l1, l2, k` for two local inductor names and a signed [coupling coefficient](native.md#linear-transformers) |
+| `K` | `l1, l2, k` for two local inductor names and a signed [coupling coefficient](devices.md#linear-transformers) |
 | `T` | `p1, n1, p2, n2` and required `z0=` in Ohm and `td=` in s for a [lossless line](../tests/line/README.md) |
 | `V`, `I` | `p, n, value` and optional `ac=`, in V or A |
 | `D` | `p, n` and optional `is=` in A, `ideality=`, `eg=` in V, `xti=` and `tnom=` in K, or an imported `model=` |
@@ -362,12 +366,22 @@ and a sample strictly beyond the rounded stop time is rejected.
 | `NMOS`, `PMOS` | Model cards with named `vto` in V, `kp` in A/V², optional `lambda` in 1/V, `cgs` and `cgd` in F |
 | `MOS` | Named `d, g, s, b, model, w, l` with both lengths in metres, or `nfin` in place of `w` for CMG. Optional [`delvto`](models.md#shift-one-transistors-threshold) in V |
 
+For a level 54 `MOS`, `w` covers all `nf` fingers. Use `m` for parallel
+copies. `ad` and `as` are areas, `pd`, `ps`, `sa`, `sb`, `sd` and `sc`
+are lengths, and `nrd` and `nrs` are dimensionless. Omitted geometry
+uses the model defaults. See [finger geometry](../models/bsim4/README.md#fingers-and-parallel-copies).
+
+For a junction `D` without a model import, use `cjo` (F), `vj` (V),
+`m` and `fc` (dimensionless), `tt` (s), `rs` (Ω), `bv` (V), `ibv` (A)
+and `nbv` (dimensionless). Temperature coefficients are `tcv` (V/K),
+`trs` and `ttt1` (1/K), `trs2` and `ttt2` (1/K²).
+
 A source value can be a constant, a sinusoid, a pulse or piecewise linear points.
 For example, `V(src, 0, sin(0V, 40mV, 2.4GHz))` uses offset, peak
 amplitude and frequency. Optional arguments `delay`, `damping` and `phase`
 default to zero. Use seconds, reciprocal seconds and degrees respectively.
 For example, `sin(0V, 1V, 1GHz, 125ps, 1[1/ns], -90)` holds −1 V
-until 125 ps. See the [source equation](native.md) for the envelope and
+until 125 ps. See the [source equation](native.md#independent-sources) for the envelope and
 initial phase. AC excitation uses the separate `ac=` field.
 For example, `V(src, 0, pulse(0V, 1V, 1ns, 10ps, 10ps, 2ns, 5ns))`
 gives low, high, delay, rise, fall, width and period in that order.
@@ -391,7 +405,7 @@ voltage or current an observation refers to.
 
 AC also accepts `db(tone.v(out))` for magnitude in dB relative to 1 V
 and `unwrapped(tone.v(out))` for continuous phase in degrees.
-On a [frequency grid](../tests/ac_band/README.md), sample densely enough
+On a [frequency grid](measure.md#measure-a-frequency-response), sample densely enough
 for less than 180° of phase change per interval.
 
 For [harmonic balance](../tests/rf/README.md) use constants and
@@ -400,7 +414,8 @@ For [harmonic balance](../tests/rf/README.md) use constants and
 `mix(2V, 101MHz, 30, 100MHz, -60, 0)` instead drives their **product**.
 The last argument sets the LO clipping gain, with zero for no clipping.
 Use `freq2=` together with `harmonics2=` for a second Fourier axis.
-The same phasor functions as AC take signed indices `k=` and `l=` for
+HB accepts `mag`, `real`, `imag` and `phase`. Only AC accepts `db`
+and `unwrapped`. Use signed indices `k=` and `l=` for
 `k * freq + l * freq2`. Both default to zero, which measures DC.
 Edit `steady.harmonics`, `steady.samples` and `steady.rtol` independently
 to test truncation, quadrature and solve error. Use a shared frequency
@@ -409,7 +424,7 @@ parameter to retune a drive and the corresponding axis together.
 For a circuit with several DC equilibria, guide the search with
 `bias = op(start=nodeset(q=100mV, qb=rail-100mV))`. The same `start=`
 works for `ac` and `tran`. Use net names or terminal paths, once per
-node. Mirch removes the [temporary bias](native.md) before checking
+node. Mirch removes the [temporary bias](transient.md#dc-hints) before checking
 the DC equations. Verify which state actually settled at time zero.
 
 To select [projected charge BDF](../tests/bdf/README.md), write
@@ -417,7 +432,7 @@ To select [projected charge BDF](../tests/bdf/README.md), write
 After structural shortcuts, `method=auto` considers BDF on eligible
 driven CMOS, power and analog networks with capacitive storage. Use `method=trap` for trapezoidal integration.
 Pin `method=sdirk2` to use the same
-integrator as ordinary transient sensitivity. See [selection](native.md).
+integrator as ordinary transient sensitivity. See [selection](transient.md#transient-steps-and-initial-state).
 
 For transients choose DC equilibrium, prebias, discharged capacitors and
 inductors, or explicit state. For example, `start=state(dut.store.v=100mV)` requires
@@ -434,6 +449,7 @@ step = tran(stop=2ns, start=prebias(clamp(dut.q, 800mV), current_ramp=5ps))
 ```
 
 Use net names or terminal paths. At time zero the voltages are released.
+Put all positional `clamp(...)` arguments before `current_ramp=`.
 Each clamp's solved **current** ramps linearly to zero over the stated
 duration, which must end before `stop`. Measurements include this interval.
 See [startup examples and limits](../tests/prebias/README.md).
@@ -460,7 +476,7 @@ ripple = pp(step.v(out), to=1us)
 ```
 
 `avg` and `rms` are time-weighted and require a positive duration.
-`pp` gives peak-to-peak swing. See [interpolation and jump handling](native.md#measuring-ripple-heating-and-slew).
+`pp` gives peak-to-peak swing. See [interpolation and jump handling](measure.md#measuring-ripple-heating-and-slew).
 
 For a finite capture window, ask when the signal entered its valid range
 and stayed there through the end of the window.
@@ -469,7 +485,8 @@ and stayed there through the end of the window.
 ready = settled(run.v(out), lower=500mV, upper=1.1V, from=5.1ns, to=7ns)
 ```
 
-Supply one or both bounds in the signal's units. The window starts at
+Supply one or both bounds in the signal's units. Require `lower < upper`
+when both are present, and `from < to`. The window starts at
 zero and ends at the transient stop unless specified. If the signal was
 valid throughout, the answer is the window start. A last excursion or
 an unresolved contact can change the answer by the full window length.
@@ -480,7 +497,7 @@ Use `step.p(load)` for absorbed electrical power in W. For example,
 `heating = avg(step.p(load))` returns W. Use
 `crossings(step.p(load), rising=250uW).first` for a threshold arrival
 or `settled(step.p(load), upper=250uW)` for a final in-band interval.
-See the [terminal convention and supported devices](native.md#electrical-terminal-power).
+See the [terminal convention and supported devices](measure.md#electrical-terminal-power).
 
 Current enters the positive terminal. `step.i(drive.p)` and
 `step.i(drive)` refer to the same branch current. A supply delivering
@@ -490,7 +507,7 @@ support [direct measurements](../tests/current/README.md) such as
 `peak = max(step.i(clamp.p))` and `injected = integral(step.i(clamp))`.
 For a fixed capacitor, `integral(step.i(store))` measures the change in
 stored charge. Instantaneous capacitor current requires a
-[supported derivative network](native.md#physical-conventions).
+[supported derivative network](measure.md#physical-conventions).
 In ordinary `ac`, probe R, fixed C and G directly. For example,
 `lead = phase(tone.i(dut.store.p))` in the
 [filter](../examples/filter.mi) gives +45° at the corner frequency.

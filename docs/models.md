@@ -2,6 +2,19 @@
 
 For verified process corners and editable designs, see the [PDK guide](pdk.md).
 
+## Choose the executable
+
+Use `out/mirch --version --json` to check the selected build. Plain
+`make` follows `out/models/active` after setup. For comparisons,
+`make out/mirch-core`, `make dev`, `make bsim4`, `make osdi` and `make models` target
+`out/mirch-core`, `out/mirch-dev`, `out/mirch-bsim4`, `out/mirch-osdi`
+and `out/mirch-models` respectively. Optional builds need the corresponding
+model sources. The [portable launcher](#portable-examples) travels with its bundle.
+
+For a suffixed OSDI build supply `--osdi` explicitly. The path must contain
+a slash, e.g. `./bsimcmg.osdi`. The Makefile variable `OSDI` supplies a
+module path to checks. The automatic lookup below applies to `out/mirch`.
+
 ## Run a mixed circuit
 
 Use `out/mirch` for ordinary circuits and circuits that mix bulk BSIM4
