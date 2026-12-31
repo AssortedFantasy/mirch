@@ -133,3 +133,25 @@ C2 z w 1p
 .measure y v(y) at=1.1
 """
     assert solve(invalid, success=False)["error"]["code"] == "E_TIME_RESOLUTION"
+
+    # Both sources change by exactly 1 V in binary64. Clipping their
+    # common ramp half a ps in must not create a differential edge.
+    quiet = """Va a 0 pwl(0 1.9 10p 2.9)
+Vb b 0 pwl(0 2 10p 3)
+Ra a y 100
+Rb b z 100
+Ca y 0 1f
+Cm y z .1f
+Cb z 0 1f
+Rx a x 1k
+Cx x 0 1f
+.tran to=0.5p
+.measure end v(z,y) at=.5p
+.measure event v(z,y) fall=1 level=.1
+"""
+    for form in (quiet, quiet.replace("pwl(0 1.9 10p 2.9)", "pulse(1.9 2.9 0 10p 10p 20p 50p)")
+                            .replace("pwl(0 2 10p 3)", "pulse(2 3 0 10p 10p 20p 50p)")):
+        row = solve(form, success=False)
+        assert row["stats"]["method"] == "rc-forest"
+        assert row["results"]["event"]["status"] == "no_crossing_in_window", row
+        assert row["results"]["end"]["value"] == 2.0-1.9

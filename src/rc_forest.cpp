@@ -248,7 +248,12 @@ struct Modes {
             Real width=Real(end)-start, bound=0;
             Row drive(n), step(n), amplitude(n);
             for (int i=0; i<n; ++i) {
-                step[i]=dc(i,end)-dc(i,start);
+                // An unrelated knot (or stop time) can cut both ramps.
+                // Differencing rounded absolute voltages at this point
+                // can turn equal slopes into a differential pulse.
+                if (parent[i]>=0) step[i]=step[parent[i]];
+                else if (const auto* d=tree[rail[i]].drive)
+                    step[i]=d->source.right_slope(start)*(rail[i]==d->pin[0] ? width : -width);
                 if (parent[i]<0) drive[i]=step[i]/root_r[i];
             }
             const bool changed=std::any_of(drive.begin(),drive.end(),[](Real v){return v!=0;});
