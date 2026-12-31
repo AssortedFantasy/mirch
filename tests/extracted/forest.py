@@ -568,6 +568,30 @@ Cm y z 50f
     assert result["touch"]["status"] == "uncertain_settling", row
     assert result["final"]["status"] == "not_settled", row
 
+    # A series reduction must stop for independent current, storage
+    # and a voltage probe. The open end reads the capacitor voltage.
+    # Adding a return makes a divider and changes its time constant.
+    # A ramp of 2 mA at the 250 ohm tap adds 0.5 V at the Thevenin port.
+    for mesh in (False, True):
+        for reverse in (False, True):
+            path = ["Vdrive w0 0 pwl(0 0 10p 1)", "Iinject 0 w250 pwl(0 0 10p 2m)",
+                    "Cstore w1000 0 100f", "Rend w1000 z 1k", ".tran to=70p",
+                    ".measure port v(z) at=70p", ".measure tap v(w750) at=70p"]
+            if mesh:
+                path.append("Rload z 0 1k")
+            for i in range(1000):
+                a, b = (i+1, i) if reverse else (i, i+1)
+                path.append(f"R{i} w{a} w{b} 1")
+            if reverse:
+                path.reverse()
+            row = solve("\n".join(path)+"\n", "--extract")
+            assert row["stats"]["active_states"] == 4, row
+            assert row["stats"]["method"] == ("rc-mesh" if mesh else "rc-forest"), row
+            tau = 200/3 if mesh else 100
+            y = (1 if mesh else 1.5)*(1+tau/10*math.expm1(-10/tau)*math.exp(-60/tau))
+            check(row["results"], "port", "V", y/2 if mesh else y, 1e-11)
+            check(row["results"], "tap", "V", y+.25*(1.5-y), 1e-11)
+
     # The short falling edge on the long wire demands more modes
     # after the first rise has already been counted. Every plateau
     # lasts over 36 slow time constants. The integral deficit is the

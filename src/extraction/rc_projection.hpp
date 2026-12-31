@@ -23,7 +23,7 @@ inline double block_dot(const double* a,const double* b,int n) {
     return ((sum[0]+sum[1])+(sum[2]+sum[3]))+((sum[4]+sum[5])+(sum[6]+sum[7]));
 }
 inline double dot(const Vec& a,const Vec& b) {
-    return a.size()<512 ? std::inner_product(a.begin(),a.end(),b.begin(),0.) :
+    return a.size()<bulk ? std::inner_product(a.begin(),a.end(),b.begin(),0.) :
                           block_dot(a.data(),b.data(),int(a.size()));
 }
 
@@ -207,7 +207,7 @@ struct Projection {
         // without changing the projection dimension or acceptance.
         constexpr double scales[]={1,.1,.01,.001,.0001,.00001,.000001,1e-7,1e-8,1e-9,1e-10};
         int count=7;
-        if (n>=512 && limit>=max_order) {
+        if (n>=bulk && limit>=max_order) {
             Real storage=0, conductance=0;
             for (auto [a,b,c]:t.caps) storage+=b<0 ? c : 2*Real(c);
             t.resistors([&](int,int b,double g) {conductance+=b<0 ? g : 2*Real(g);});

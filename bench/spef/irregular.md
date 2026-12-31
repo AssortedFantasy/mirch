@@ -160,3 +160,33 @@ the transpose tree sweep. In one Linux x86-64 run the two examples
 used 5 and 10 modes for 262,141 and 262,144 retained nodes, respectively.
 The larger absolute voltage difference was 0.34 fV. These arms have
 identical parameters. Changing a single wire can excite extra modes.
+
+## Change the extraction granularity
+
+```sh
+python3 bench/spef/refine.py 24 --fanout 432 --split --width-ps .01
+OPENBLAS_NUM_THREADS=1 python3 bench/spef/irregular.py --subdivide --jobs 8 \
+    --sizes 8 27 51 94 181 271 --first 231 --seeds 20
+```
+
+Repeat the second command with `--first 317` for the ARM64 set.
+The reference solves the original nodal system. The simulator gets
+the same resistances split into random pieces spanning six decades
+of weights, reversed and shuffled. These extra nodes carry no
+current source, measurement or storage. In a component with at least
+512 free nodes, [collapse the series paths](../../src/extraction/rc_series.hpp)
+before allocating the Krylov workspace. Preserve intermediate taps
+that carry a current, connect a capacitor or have a probe. A resistor
+between observed nodes remains a resistor. The original deck, including
+its node and edit names, remains available for later queries.
+
+On `b4a1414` the first circuit exceeded the projection error budget.
+At default tolerances, time integration then missed the voltage
+prediction by 211 nV. A sweep of 240 variants per machine with a
+32-step limit encountered 12 such fallbacks on each of Linux ARM64
+and x86-64. After collapsing the series paths, all 480 used the
+checked projection. The two subdivided random sweeps above covered
+960 circuits with 1,450,252 resistors and 65,280 samples. Their largest
+voltage difference was 0.066 pV. The [loaded-tap check](../../tests/extracted/forest.py)
+in the default suite puts a current, a voltage probe and a capacitor
+at different points along a 1,000-resistor route.

@@ -9,6 +9,10 @@
 namespace mirch::extraction::rc {
 struct Cap { int a,b; double c; };
 
+// Size at which to pay extra setup for bounded-depth accumulation,
+// series reduction and the smaller first projection.
+constexpr int bulk=512;
+
 struct Metric {
     const vector<Cap>& caps;
     int n;
@@ -23,7 +27,7 @@ struct Metric {
     // tail until the last use. Binary64 residuals already keep two
     // words. In a candidate basis the transpose can also collect
     // every branch of a wide fan-out into a single binary64 row.
-    bool long_tree() const { return !mesh && !narrow && n>=512; }
+    bool long_tree() const { return !mesh && !narrow && n>=bulk; }
 
     template<class T> static T remainder(T a,T b,T sum) {
         T part=sum-a;
@@ -120,7 +124,7 @@ struct Metric {
 
     template<class T> void transpose(vector<T>& z) const {
         if (mesh) return mesh->transpose(mesh->base,z);
-        if constexpr (std::is_floating_point_v<T>) if (n>=512) {
+        if constexpr (std::is_floating_point_v<T>) if (n>=bulk) {
             vector<T> tail(n);
             for (int i=n-1; i>=0; --i) {
                 if (int p=parent[i]; p>=0) {

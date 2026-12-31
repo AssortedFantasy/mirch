@@ -8,6 +8,7 @@ import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
+import math
 from pathlib import Path
 import random
 import subprocess
@@ -110,9 +111,34 @@ def circuit(n, seed, mesh, sparse):
     return "\n".join(deck) + "\n", expected
 
 
+def subdivide(deck, n, seed):
+    """Replace each R by a chain, keeping the unmodified nodal control."""
+    rng = random.Random(seed+n)
+    edges, rest = [], []
+    for line in deck.splitlines():
+        if not line.startswith("R"):
+            rest.append(line)
+            continue
+        _, a, b, resistance = line.split()
+        splits = rng.randint(2, 2+2100//n)
+        weights = [10**rng.uniform(-3, 3) for _ in range(splits)]
+        total = math.fsum(weights)
+        for j, w in enumerate(weights):
+            idx = len(edges)+1
+            end = b if j+1 == splits else f"w{idx}"
+            x, y = (a, end) if rng.randrange(2) else (end, a)
+            edges.append(f"R{idx} {x} {y} {float(resistance)*w/total}")
+            a = end
+    rng.shuffle(edges)
+    return "\n".join(edges+rest)+"\n"
+
+
 def run(args, case):
     label = "-".join(map(str, case))
     deck, expected = circuit(*case)
+    if args.subdivide:
+        deck = subdivide(deck, *case[:2])
+        label += "-subdivided"
     path = args.directory / f"irregular-{label}.cir"
     path.write_text(deck)
     cmd = [args.binary, "run", path, "--extract", "--json"]
@@ -133,6 +159,7 @@ def main():
     p.add_argument("--seeds", type=int, default=9)
     p.add_argument("--first", type=int, default=0)
     p.add_argument("--jobs", type=int, default=1)
+    p.add_argument("--subdivide", action="store_true", help="split, reverse and shuffle R segments")
     p.add_argument("--keep", type=Path, help="save generated circuits here")
     p.add_argument("--error-v", type=float, default=1e-9)
     args = p.parse_args()

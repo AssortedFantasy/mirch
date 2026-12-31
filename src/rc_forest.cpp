@@ -6,6 +6,7 @@
 #include "extraction/rc_bound.hpp"
 #include "extraction/rc_boundary.hpp"
 #include "extraction/rc_plates.hpp"
+#include "extraction/rc_series.hpp"
 #include "extraction/timeline.hpp"
 #include "node_groups.hpp"
 
@@ -44,6 +45,54 @@ struct Region {
     vector<rc::Wire> wires; // populated only for mesh regions
     vector<std::pair<size_t,int>> plates; // capacitor index and prescribed far node
     std::map<std::pair<int,int>,vector<size_t>> probes;
+
+    bool fold(vector<Resistance>& tree) {
+        rc::Series series(int(nodes.size()),meshed);
+        for (auto [a,b,c]:caps) { series.pin(a); series.pin(b); }
+        for (auto [a,b,d]:loads) { series.pin(a); series.pin(b); }
+        for (const auto& [pins,_]:probes) {
+            series.pin(tree[pins.first].local);
+            series.pin(tree[pins.second].local);
+        }
+        if (meshed) {
+            for (int k=0; k<int(wires.size()); ++k) {
+                series.incident(wires[k].a,k);
+                series.incident(wires[k].b,k);
+            }
+        } else for (int i:nodes) {
+            series.incident(tree[i].local);
+            series.incident(tree[tree[i].parent].local);
+        }
+        if (!series.number()) return true;
+
+        if (meshed) {
+            if (!series.fold(wires)) return false;
+        } else for (int i:nodes) {
+            // Children visit their unique parent chain once. Leave
+            // all old local indices valid until every path is read.
+            auto& t=tree[i];
+            if (series.internal(t.local) || !series.internal(tree[t.parent].local)) continue;
+            rc::Series::Path path;
+            path.add(t.g);
+            while (series.internal(tree[t.parent].local)) {
+                const auto& up=tree[t.parent];
+                path.add(up.g);
+                t.parent=up.parent;
+            }
+            t.g=path.conductance();
+            if (!(t.g>0) || !std::isfinite(t.g)) return false;
+        }
+        for (auto& [a,b,c]:caps) { a=series.map(a); b=series.map(b); }
+        for (auto& [a,b,d]:loads) { a=series.map(a); b=series.map(b); }
+        size_t count=0;
+        for (int i:nodes) {
+            int& index=tree[i].local;
+            index=series.map(index);
+            if (index>=0) nodes[count++]=i;
+        }
+        nodes.resize(count);
+        return true;
+    }
 };
 
 constexpr int direct_limit=48;
@@ -180,11 +229,9 @@ struct Forest {
             int id=region[sets.find(i)];
             if (id<0 || !kept(i)) continue;
             auto& nodes=regions[id].nodes;
-            if (nodes.size()>=262144) return false; // bound projection workspace
             if (nodes.size()>=direct_limit) large=true;
             tree[i].local=int(nodes.size());
             nodes.push_back(i);
-            ++active;
         }
         for (const auto& d : c.devices) if (d.kind==Kind::C || (meshed && d.kind==Kind::R)) {
             int a=node(d.pin[0]), b=node(d.pin[1]);
@@ -210,6 +257,11 @@ struct Forest {
             int x=region[sets.find(a)], y=region[sets.find(b)];
             if (x>=0) regions[x].loads.push_back({tree[a].local,x==y ? tree[b].local : -1,&d});
             if (y>=0 && x!=y) regions[y].loads.push_back({-1,tree[b].local,&d});
+        }
+        for (auto& region:regions) {
+            if (region.nodes.size()>=rc::bulk && !region.fold(tree)) return false;
+            if (region.nodes.size()>262144) return false; // bound projection workspace
+            active+=int(region.nodes.size());
         }
         return requested || active<free || large ||
                std::any_of(regions.begin(),regions.end(),[](const auto& r) { return !r.plates.empty(); });
@@ -705,7 +757,7 @@ struct Modes : rc::Metric {
         // and measurement tests are identical at both orders.
         // A receiver projection has to control the variation over
         // many launches. Use its full order from the start.
-        if (n>=512 && !dual && !caps.empty() && !patterns.empty()) {
+        if (n>=rc::bulk && !dual && !caps.empty() && !patterns.empty()) {
             if (evaluate(c,timeline,segments,patterns,dual,56,order,reversed)) return true;
             for (const auto& [_,indices]:group.probes)
                 for (size_t i:indices) timeline.reset(i);

@@ -346,7 +346,9 @@ knots can invalidate an early arrival. A grazing contact may return
 `uncertain_settling` instead of a timestamp.
 
 The transient projection tries up to 262,144 free nodes per measured
-component. Mesh fill, workspace and error checks can set a lower
+component after trimming. In large components it combines unloaded
+[series resistances](../bench/spef/irregular.md#change-the-extraction-granularity)
+while retaining every requested voltage, current injection and capacitor plate. Mesh fill, workspace and error checks can set a lower
 limit. See [long wires](../bench/spef/irregular.md#refine-a-distributed-route)
 and [supply grids](../bench/spef/README.md#check-a-distributed-supply-and-return)
 for the circuits and independent checks. It solves from up to four
