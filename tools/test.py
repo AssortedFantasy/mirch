@@ -158,7 +158,7 @@ def changed(base):
 # Name the components explicitly. Guessing by the first word once made an
 # ac_sensitivity edit look covered even though it skipped cli/gradients/ac.
 COMPONENTS = {
-    "ac ac_grid ac_linear ac_mesh ac_null ac_ports ac_stars ac_tree ac_wave_mesh": "ac ac_band tf rf ports magnetics current scoreboard cli/gradients/ac",
+    "ac ac_grid ac_linear ac_mesh ac_null ac_ports ac_tree ac_wave_mesh": "ac ac_band tf rf ports magnetics current scoreboard cli/gradients/ac",
     "ac_band ac_band_cli": "ac_band ac noise ports session",
     "ac_sensitivity compact_ac": "cli/gradients/ac cli/gradients ac rf ports",
     "ac_gradient_grid": "ac_band cli/gradients/ac python record",
@@ -212,6 +212,7 @@ COMPONENTS = {
     "disturb disturb_domain disturb_flow disturb_tail": "disturb",
     "experiment_gradient experiment_links gradient_cli sensitivity": "gradients current_adjoint",
     "extraction rc_forest": "extracted spef",
+    "ac_stars": "ac ac_band tf rf ports magnetics current scoreboard cli/gradients/ac extracted spef",
     "stitch": "spef parser hierarchy",
     "fault fault_bridge fault_net fault_wire": "fault",
     "feedback_graph": "transient_feedback bdf bdf_quality transient",

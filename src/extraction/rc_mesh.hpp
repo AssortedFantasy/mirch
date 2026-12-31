@@ -17,42 +17,70 @@ struct Mesh : stars::Plan {
     };
     Factor<Real> base;
 
+    // A previous pivot p contributes g_pi * w_pj to every remaining
+    // neighbor j of i. Sort each row by elimination order, then read
+    // just the suffix after i. This left-looking factor stores one link
+    // per filled edge rather than one index per arithmetic operation.
+    struct Update { int first, at, end; };
+    vector<vector<Update>> previous;
+
     template<class T> bool factor(Factor<T>& f,const vector<T>* shunt=nullptr) const {
-        vector<T> g(edges.size());
-        for (size_t i=0; i<original; ++i) g[i]=T(edges[i].g);
-        if (shunt)
-            for (size_t i=0; i<shunt->size(); ++i) g[i]+=(*shunt)[i];
+        vector<T> g(order.size()), raw(spokes.size());
         f.weight.resize(spokes.size());
         f.root.resize(order.size());
-        for (auto [first,pair,count]:order) {
+        for (auto [first,_,count]:order) {
             const int i=spokes[first];
             const size_t end=first+count;
-            T sum=0;
-            for (size_t j=first; j<end; ++j) sum+=g[stars::slot(spokes[j])];
+            T ground=T(edges[i].g)+(shunt ? (*shunt)[i] : 0);
+            for (size_t j=first+1; j<end; ++j)
+                g[neighbor[j]]=T(edges[stars::slot(spokes[j])].g);
+            for (auto [src,at,last]:previous[i]) {
+                T value=raw[at];
+                ground+=value*f.weight[src];
+                for (int k=at+1; k<last; ++k) g[neighbor[k]]+=value*f.weight[k];
+            }
+            T sum=ground;
+            for (size_t j=first+1; j<end; ++j) sum+=g[neighbor[j]];
             if (!(sum>0) || !std::isfinite(sum)) return false;
             f.root[i]=1/std::sqrt(sum);
-            for (size_t j=first; j<end; ++j) {
-                T w=f.weight[j]=g[stars::slot(spokes[j])]/sum;
-                for (size_t k=j+1; k<end; ++k)
-                    g[stars::slot(pairs[pair++])]+=w*g[stars::slot(spokes[k])];
+            f.weight[first]=ground/sum;
+            for (size_t j=first+1; j<end; ++j) {
+                raw[j]=g[neighbor[j]];
+                f.weight[j]=raw[j]/sum;
             }
         }
         return true;
     }
 
     bool build(int n,const vector<Wire>& wires,Row& gain2) {
-        if (!compile(n,vector<bool>(n),0,[&](auto connect) {
+        if (!compile<512,false>(n,vector<bool>(n),0,[&](auto connect) {
             for (auto [a,b,_,g]:wires) edges[stars::slot(connect(a,b))].g+=g;
             original=edges.size();
-        }) || !factor(base)) return false;
+        })) return false;
         neighbor.resize(spokes.size());
+        vector<int> rank(n);
+        previous.resize(n);
+        for (int k=0; k<n; ++k) rank[spokes[order[k].first]]=k;
+        auto other=[&](int slot) {
+            auto& e=edges[stars::slot(slot)];
+            return slot<0 ? e.a : e.b;
+        };
+        for (auto [first,_,count]:order) {
+            const size_t end=first+count;
+            std::sort(spokes.begin()+first+1,spokes.begin()+end,[&](int a,int b) {
+                return rank[other(a)]<rank[other(b)];
+            });
+            for (size_t j=first+1; j<end; ++j) {
+                int k=neighbor[j]=other(spokes[j]);
+                previous[k].push_back({int(first),int(j),int(end)});
+            }
+        }
+        if (!factor(base)) return false;
         for (auto it=order.rbegin(); it!=order.rend(); ++it) {
             int i=spokes[it->first];
             Real bound=0;
             for (size_t j=it->first+1; j<it->first+it->count; ++j) {
-                const auto& e=edges[stars::slot(spokes[j])];
-                int k=neighbor[j]=e.a==i ? e.b : e.a;
-                bound+=base.weight[j]*std::sqrt(gain2[k]);
+                bound+=base.weight[j]*std::sqrt(gain2[neighbor[j]]);
             }
             // Row i has a new orthogonal coordinate and a weighted
             // sum of parent rows. This bounds the observation norm.
