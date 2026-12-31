@@ -23,7 +23,7 @@ from mirch._worker import Worker, WorkerError, arguments, decode
 
 CONTROLS = {"rtol": "", "atol": "V", "maxstep": "s"}
 ANALYTIC = ("exact-rc", "pulse-rc")
-PASSIVE_MODES = ("rc-forest", "rc-mesh", "rc-krylov", "rc-mesh-krylov")
+PASSIVE_MODES = ("rc-snapshot", "rc-forest", "rc-mesh", "rc-krylov", "rc-mesh-krylov")
 
 
 def require(ok, message):

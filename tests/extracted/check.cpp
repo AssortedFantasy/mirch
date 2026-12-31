@@ -3,6 +3,7 @@
 #include "extraction/rc_bound.hpp"
 #include "extraction/rc_boundary.hpp"
 #include "extraction/rc_metric.hpp"
+#include "extraction/rc_snapshot.hpp"
 
 #include <bit>
 #include <cassert>
@@ -178,6 +179,33 @@ int main(int argc,char** argv) {
         late.advance(&step,1,.5L,100);
         assert(!early.within(1e-15));
         assert(late.within(1e-31)==(error==0));
+    }
+
+    // A ramp shorter than one ULP of the observation clock still
+    // leaves exp(-1) V of lag on a 1 s pole. Straddle time bands and
+    // include a null mode, a fast contact and a nearly frozen pole.
+    {
+        std::vector<rc::Cap> c{{1,-1,1e-12},{2,-1,1},{3,-1,1e8}};
+        rc::Metric model(c,4);
+        model.root_r={1,1,1,1};
+        rc::Snapshot field(model,1);
+        assert(field.add(0,{1,1,1,1},0));
+        struct Segment { double start,end; int id; Real slope; };
+        for (auto [a,b,t]:std::vector<std::array<double,3>>{
+                 {0,1e-24,1},{0,.1,1.05},{.25,.75,16.5},
+                 {0,1,1},{1,2,1.25},{1,2,2.000001},{1,2,1e6}}) {
+            Row lag;
+            Real width=Real(std::min(t,b))-a;
+            Real age=Real(t)-std::min(t,b);
+            std::vector<Segment> segments{{a,b,0,1/(Real(b)-a)}};
+            Real error=field.solve(segments,t,32*rc::Metric::residual_eps,lag);
+            assert(error<1e-9L && std::abs(lag[0])<=error);
+            for (auto [i,_,tau]:c) {
+                Real exact=std::exp(-age/tau)*(-std::expm1(-width/tau))*(tau/(Real(b)-a));
+                assert(std::abs(lag[i]-exact)<=error);
+                assert(std::abs(lag[i]-exact)<1e-13L);
+            }
+        }
     }
 
     // Two floating capacitor islands. Only y0, y2 and y4 change

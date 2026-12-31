@@ -46,6 +46,10 @@ integrates the voltage at the witness using the general solver with
 | IHP I²C | `_0317_` | 35 | 90.169 mV | 102.808 mV | 30.9 nV |
 | IHP I²C | `reset` | 19 | 55.706 mV | 59.423 mV | 10.9 nV |
 
+The table uses the first load on each net. With `--all-pins`, the
+[largest signal on `_116_`](snapshot.md) is **174.198 mV** at another
+receiver. Use `--jobs` to search different receivers concurrently.
+
 ## Inspect the violating pulse
 
 ```sh

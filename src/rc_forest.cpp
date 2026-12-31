@@ -8,6 +8,7 @@
 #include "extraction/rc_plates.hpp"
 #include "extraction/rc_series.hpp"
 #include "extraction/rc_probe.hpp"
+#include "extraction/rc_snapshot.hpp"
 #include "extraction/timeline.hpp"
 #include "node_groups.hpp"
 
@@ -819,7 +820,100 @@ struct Modes : rc::Metric {
         return true;
     }
 
-    bool run(const Circuit& c,Timeline& timeline,int& order,bool& reversed) {
+    Real readout_gain(Pins pins) const {
+        // The squared norm of the state error is the sum of
+        // g*(error drop)^2 over all resistors. The square of a
+        // contact-current error is at most this energy times
+        // the incident conductance by Cauchy-Schwarz. This also
+        // holds for the observed fraction of a parallel bundle.
+        Real gain=0;
+        if (pins.current) {
+            for (auto [a,b,r]:pins.terms) if (a!=b) gain+=1/std::abs(r);
+            gain=std::sqrt(gain);
+        } else pins.pins([&](int i){
+            if (int j=tree[i].local; j>=0) gain+=std::sqrt(path[j]);
+        });
+        return gain;
+    }
+
+    // A simultaneous read across the layout needs one state at each
+    // distinct time. Keep the ordinary continuous trajectory for every
+    // other measurement, including a trace with point measurements.
+    bool snapshots(const Circuit& c,Timeline& timeline,const vector<Segment>& segments,
+                   const Patterns& patterns,size_t& count) {
+        struct Reading { size_t probe,index; Real value=0,error=0; };
+        struct Batch { vector<Reading> checks; Row increment, variation; };
+        std::map<double,Batch> jobs;
+        const size_t limit=std::min<size_t>({8,group.probes.size()/4,patterns.size()/3});
+        for (size_t p=0;p<group.probes.size();++p) {
+            for (size_t i:group.probes[p].second) {
+                const auto& q=c.queries[i];
+                if (q.metric!=mirch::Metric::Value || timeline.sampled(i)) return false;
+                jobs[q.at].checks.push_back({p,i});
+                if (jobs.size()>limit) return false;
+            }
+        }
+        for (auto& [t,batch]:jobs) {
+            batch.increment.resize(patterns.size());
+            batch.variation.resize(patterns.size());
+            for (auto [start,end,id,slope]:segments) if (id>=0 && start<t) {
+                Real v=slope*(Real(std::min(t,end))-start);
+                batch.increment[id]+=v;
+                batch.variation[id]+=std::abs(v);
+            }
+        }
+        if (group.sensing && !prepare_contacts()) return false;
+        rc::PlateLift plates;
+        if (!plates.build(*this,group.plates)) return false;
+        rc::Snapshot solve(*this,patterns.size());
+        for (const auto& [direction,id]:patterns) {
+            Excitation change{*this,&direction};
+            Row step(n),drive(n);
+            auto correction=bias(change,step,drive);
+            // The instantaneous DC profile and the lag have distinct
+            // drives when an outside capacitor plate moves.
+            for (auto& [t,batch]:jobs) if (Real span=batch.variation[id])
+                for (auto& r:batch.checks) {
+                    const auto& probe=group.probes[r.probe].first;
+                    Real gain=difference(probe,step,change,correction.low);
+                    Real term=batch.increment[id]*gain;
+                    r.error+=eps*(std::abs(r.value)+(4+segments.size())*span*std::abs(gain));
+                    if (probe.current) r.error+=span*correction.error;
+                    r.value+=term;
+                }
+            Real defect=plates.apply(*this,group.plates,change,drive);
+            if (!solve.add(id,drive,defect)) return false;
+        }
+        Real rounding=roundoff();
+        for (auto& [t,batch]:jobs) {
+            Row lag;
+            Real error=solve.solve(segments,t,rounding,lag);
+            if (!std::isfinite(error)) return false;
+            Row x=voltage(lag);
+            for (auto& r:batch.checks) {
+                const auto& probe=group.probes[r.probe].first;
+                Spectrum state;
+                Real before=dc(probe,r.probe,0,state);
+                Real drop=probe.current ? contacts[r.probe].apply(lag) :
+                          difference(probe,x,Excitation{*this});
+                r.value=before+(r.value-drop);
+                Real tol=c.opt.atol*(probe.current ? 1e-3L : 1);
+                state.charge(r.error+error*readout_gain(probe)+
+                             4*eps*(std::abs(before)+std::abs(drop)+std::abs(r.value)),0);
+                if (!std::isfinite(r.value) || !state.within(tol)) return false;
+            }
+        }
+        // Nothing is published until all readouts pass the checks.
+        for (const auto& [t,batch]:jobs) for (auto& r:batch.checks) {
+            Spectrum state;
+            state.constant=r.value;
+            if (!timeline.record(r.index,state,t,t)) return false;
+        }
+        count+=jobs.size();
+        return true;
+    }
+
+    bool run(const Circuit& c,Timeline& timeline,int& order,bool& reversed,size_t& count) {
         if (!decompose()) return false;
         vector<Segment> segments;
         Patterns patterns;
@@ -863,6 +957,10 @@ struct Modes : rc::Metric {
         // of pads. A reciprocal block lives for just one receiver.
         size_t outputs=group.probes.size();
         bool many=!caps.empty() && patterns.size()>4;
+        if (many && n>direct_limit && outputs>=8 && patterns.size()*size_t(n)<=32000000) {
+            if (snapshots(c,timeline,segments,patterns,count)) return true;
+            contacts.clear();
+        }
         bool dual=many && (outputs<=4 || (n>direct_limit && outputs<=patterns.size()));
         size_t proposals=dual ? outputs : patterns.size();
         if (outputs*(segments.size()+1)>4000000 ||
@@ -921,18 +1019,7 @@ struct Modes : rc::Metric {
                 inputs.spread=norm(rates);
                 if (!std::isfinite(inputs.spread)) return false;
             }
-            // The squared norm of the state error is the sum of
-            // g*(error drop)^2 over all resistors. The square of a
-            // contact-current error is at most this energy times
-            // the incident conductance by Cauchy-Schwarz. This also
-            // holds for the observed fraction of a parallel bundle.
-            Real gain=0;
-            if (pins.current) {
-                for (auto [a,b,r]:pins.terms) if (a!=b) gain+=1/std::abs(r);
-                gain=std::sqrt(gain);
-            } else pins.pins([&](int i){
-                if (int j=tree[i].local; j>=0) gain+=std::sqrt(path[j]);
-            });
+            Real gain=readout_gain(pins);
             Real tolerance=c.opt.atol*(pins.current ? 1e-3L : 1);
             Real remaining=dual ? receiver.error.variation*inputs.spread : infinity;
             Spectrum state;
@@ -1001,15 +1088,19 @@ bool forest(const Circuit& c, Results& results, Stats& stats, bool requested, Sa
     Timeline timeline(c,samples);
     int order=0;
     bool reversed=false;
+    size_t count=0;
     for (auto& group : top.regions)
-        if (!Modes(group,top.tree).run(c,timeline,order,reversed)) return false;
+        if (!Modes(group,top.tree).run(c,timeline,order,reversed,count)) return false;
     if (!timeline.finish(results)) return false;
     stats.method=top.meshed ? (order ? "rc-mesh-krylov" : "rc-mesh") :
                               (order ? "rc-krylov" : "rc-forest");
+    if (count) stats.method="rc-snapshot";
     stats.active_states=top.active;
     stats.dispatch=string(top.meshed ? "Passive RC meshes" : "Passive RC trees")+
                    " behind ideal drives. Retained "+
                    std::to_string(top.active)+" of "+std::to_string(top.free)+" free nodes.";
+    if (count) stats.dispatch+=" Shared "+std::to_string(count)+
+        " point-in-time RC evaluations across receiver probes.";
     if (order) stats.dispatch+=" Checked up to "+std::to_string(order)+
         (reversed ? " projected modes using reciprocity at receiver probes." : " projected modes per input.");
     else if (reversed) stats.dispatch+=" Used reciprocity at receiver probes.";

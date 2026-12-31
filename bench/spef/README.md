@@ -5,6 +5,8 @@ solver. This opt-in experiment uses public extractions with synthetic
 stimuli. No layout data or cell libraries are needed in the repository.
 
 To search continuous launch windows, [move 72 neighbors of a quiet line](window.md).
+[Check all 27 receivers](snapshot.md) to see how the first pin can miss
+a 150 mV violation and read every receiver at the same instant.
 For a multi-file extraction, [measure the charge beyond a bond](bond.md)
 on OpenROAD's three SPEFs and check the sensitivity by hand.
 

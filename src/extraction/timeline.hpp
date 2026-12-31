@@ -94,6 +94,8 @@ public:
         seen[i]=false;
     }
 
+    bool sampled(size_t i) const { return samples && samples->wants(i); }
+
     bool uncertain(size_t i) const {
         return answers[i].status=="uncertain_crossing" || answers[i].status=="uncertain_settling";
     }

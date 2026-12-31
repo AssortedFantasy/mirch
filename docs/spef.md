@@ -339,6 +339,10 @@ Mirch checks every DC return before applying this rule.
   by mutual capacitance. It [checks the projected response](../bench/spef/README.md#project-a-coupled-network)
   against the original network. Opposite and repeated ramps reuse a
   projection. The dispatch message gives the largest order used.
+- `rc-snapshot` shares the state across many probes at a few common
+  `at=` times. For example, [read all 646 receivers](../bench/spef/snapshot.md)
+  at the instant of a crosstalk violation. A trace, peak or crossing
+  also needs the trajectory between those observations.
 - `rc-mesh` and `rc-mesh-krylov` handle loops and resistive terminations.
   This includes [supply grids with switching current loads](../bench/spef/README.md#check-a-distributed-supply-and-return).
   Use PULSE, PWL or DC for the voltage and current sources. Each free

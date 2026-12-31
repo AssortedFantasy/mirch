@@ -812,6 +812,7 @@ Cm y z 50f
         taps = [s for s in star if not s.startswith(".measure")]
         for i in range(count):
             taps.append(f".measure tap{i} v(e{i%10}_{i//10}) at=11p")
+        taps.append(".measure area v(h) integral")
         row = solve("\n".join(taps)+"\n", "--extract")
         assert row["stats"]["method"] == "rc-mesh-krylov", row
         assert ("reciprocity" in row["stats"]["dispatch"]) == (count == 5)
@@ -819,6 +820,22 @@ Cm y z 50f
             supply = (1 if (i%10)%3 else -1)*min(1, (10-i%10)/6)
             v = supply+(ideal(11)-supply)*(1+i//10)/8
             check(row["results"], f"tap{i}", "V", v, 1e-11)
+
+    # Hold the two ends of each arm and ask for the whole state on
+    # three common clocks. Repeated readings share a state. Preserve
+    # the earlier continuous calculation when an integral is present.
+    batch = [s for s in star if not s.startswith(".measure")]
+    for t in (11, 25, 170):
+        for i in range(10):
+            batch += [f".measure mid{i}_{t} v(e{i}_3) at={t}p",
+                      f".measure diff{i}_{t} v(e{i}_1,e{i}_5) at={t}p"]
+    data = solve("\n".join(batch)+"\n", "--extract")
+    assert data["stats"]["method"] == "rc-snapshot", data
+    for t in (11, 25, 170):
+        for i in range(10):
+            supply = (1 if i%3 else -1)*min(1, (t-i-1)/6)
+            check(data["results"], f"mid{i}_{t}", "V", (supply+ideal(t))/2, 1e-11)
+            check(data["results"], f"diff{i}_{t}", "V", (supply-ideal(t))/2, 1e-11)
 
     # KCL fixes the difference on the last arm at R*i, even with a
     # moving hub. A purely algebraic differential observation must

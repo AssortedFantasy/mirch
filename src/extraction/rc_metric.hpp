@@ -79,6 +79,26 @@ struct Metric {
         }
     }
 
+    // Factor the union of the two graphs for a shifted solve.
+    // The symbolic order is independent of shift and excitation.
+    bool joint(Mesh& graph) const {
+        return graph.prepare(n,[&](auto connect) {
+            resistors([&](int a,int b,double g) {
+                graph.edges[stars::slot(connect(a,b))].g+=g;
+            });
+            for (auto [a,b,c]:caps) graph.edges[stars::slot(connect(a,b))].c+=c;
+        });
+    }
+
+    template<class T>
+    void shifted(const Mesh& graph,const Mesh::Factor<T>& factor,
+                 const vector<T>& v,vector<T>& x,vector<T>& y) const {
+        currents(v,x);
+        graph.transpose(factor,x);
+        graph.voltage(factor,x,x);
+        drops(x,y);
+    }
+
     // Known far-plate voltages enter the forcing term only. Every
     // operator application holds them fixed at zero.
     template<bool absolute=false,class T>

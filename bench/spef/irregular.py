@@ -21,7 +21,7 @@ from scipy.linalg import eigh
 TIMES = (1, 2, 3, 7, 8, 16, 20.25, 30, 40, 67.5, 80, 86.3, 103, 120.2, 150, 200, 300)
 
 
-def circuit(n, seed, mesh, sparse, currents=False):
+def circuit(n, seed, mesh, sparse, currents=False, snapshot=None):
     rng = random.Random(seed * 217 + 57)
     deck = []
     g, c = np.zeros((2, n, n))
@@ -112,13 +112,17 @@ def circuit(n, seed, mesh, sparse, currents=False):
                  "Vss 0 pad 0" if seed % 2 else "Vss pad 0 0"]
         probes = [("Vss", 0, -1, (-1 if seed % 2 else 1)/r),
                   ("Rparallel", 0, -1, -1/(1.5*r))]
-        for k in (n//3, n-1):
-            card = next(line for line in deck if line.startswith(f"R{k} "))
-            name, a, b, resistance = card.split()
+        cards = {line.split()[0]: line for line in deck if line.startswith("R")}
+        for k in ((n//3, n-1) if snapshot is None else range(1, n)):
+            name, a, b, resistance = cards[f"R{k}"].split()
             probes.append((name, int(a[1:]), int(b[1:]), 1/float(resistance)))
+    elif snapshot is not None:
+        probes = [(i, -1) for i in range(n)]
     deck.append(".tran to=300p")
     expected = {}
     for k, time in enumerate(TIMES):
+        if snapshot is not None and snapshot != time:
+            continue
         for p, probe in enumerate(probes):
             name = f"m{p}_{k}"
             if currents:
@@ -128,7 +132,7 @@ def circuit(n, seed, mesh, sparse, currents=False):
             else:
                 a, b = probe
                 signal = f"v({node(a)},{node(b)})"
-                expected[name] = values[k, a] - values[k, b]
+                expected[name] = values[k, a] - (values[k, b] if b >= 0 else 0.)
             deck.append(f".measure {name} {signal} at={time}p")
     return "\n".join(deck) + "\n", expected
 
@@ -163,7 +167,9 @@ def subdivide(deck, n, seed, currents=False):
 
 def run(args, case):
     label = "-".join(map(str, case))
-    deck, expected = circuit(*case, currents=args.currents)
+    deck, expected = circuit(*case, currents=args.currents, snapshot=args.snapshot_ps)
+    if args.snapshot_ps is not None:
+        label += f"-snapshot-{args.snapshot_ps}"
     if args.currents:
         label += "-currents"
     if args.subdivide:
@@ -210,7 +216,10 @@ def main():
     p.add_argument("--first", type=int, default=0)
     p.add_argument("--jobs", type=int, default=1)
     p.add_argument("--subdivide", action="store_true", help="split, reverse and shuffle R segments")
-    p.add_argument("--wave", action="store_true", help="also check the samples of four uniform probe traces")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--snapshot-ps", type=float, choices=TIMES,
+                      help="read all nodes or all tree branches at this time (ps)")
+    mode.add_argument("--wave", action="store_true", help="also check the samples of four uniform probe traces")
     p.add_argument("--currents", action="store_true", help="check pad and resistor currents in A")
     p.add_argument("--error-a", type=float, default=1e-12)
     p.add_argument("--keep", type=Path, help="save generated circuits here")
@@ -228,7 +237,9 @@ def main():
     counts = Counter(r[0] for r in rows)
     unit = "A" if args.currents else "V"
     budget = args.error_a if args.currents else args.error_v
-    print(json.dumps(dict(unit=unit, methods=counts, probes=len(rows)*len(TIMES)*4,
+    probes = (len(rows)*len(TIMES)*4 if args.snapshot_ps is None else
+              sum(case[0]+int(args.currents) for case in cases))
+    print(json.dumps(dict(unit=unit, methods=counts, probes=probes,
                           trace_rows=len(rows)*6001 if args.wave else 0,
                           worst=[max(r for r in rows if r[0] == m) for m in sorted(counts)])))
     if not all(r[1] <= budget for r in rows):

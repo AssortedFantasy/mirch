@@ -49,21 +49,13 @@ class Shift {
         if (attempted) return bool(joint);
         attempted=true;
         auto m=std::make_unique<Mesh>();
-        if (!m->prepare(n,[&](auto connect) {
-            tree.resistors([&](int a,int b,double g) {
-                m->edges[stars::slot(connect(a,b))].g+=g;
-            });
-            for (auto [a,b,c]:tree.caps) m->edges[stars::slot(connect(a,b))].c+=c;
-        })) return false;
+        if (!tree.joint(*m)) return false;
         joint=std::move(m);
         return true;
     }
 
     void apply(const Mesh& graph,const Mesh::Factor<double>& factor,const Vec& v,Vec& y) {
-        tree.currents(v,x);
-        graph.transpose(factor,x);
-        graph.voltage(factor,x,x);
-        tree.drops(x,y);
+        tree.shifted(graph,factor,v,x,y);
     }
 
     bool direct(const Vec& v,double s,Vec& y) {

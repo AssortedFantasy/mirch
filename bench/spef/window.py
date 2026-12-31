@@ -1,5 +1,6 @@
 """Find and replay a worst crosstalk schedule with the whole extraction connected."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 from pathlib import Path
@@ -28,8 +29,8 @@ def experiment(args):
         for i, net in enumerate(network.nets):
             drive, loads = terminals(data.nets[net])
             if net == args.net:
-                victim = loads[0] if args.pin is None else args.pin
-                if victim not in loads:
+                victims = loads if args.all_pins else [args.pin or loads[0]]
+                if any(pin not in loads for pin in victims):
                     raise ValueError(f"receiver must be one of {loads}")
             rail = "0"
             if net in neighbors:
@@ -38,10 +39,10 @@ def experiment(args):
             fixed.append(f"Rdrv{i} {rail} {pins[drive]} {args.ohms}")
             for j, load in enumerate(loads):
                 fixed.append(f"Cload{i}_{j} {pins[load]} 0 {args.load_ff}f")
-    target = f"v({pins[victim]})"
     stop = 10e-12+(args.delay_ps+args.rise_ps+230)*1e-12
 
-    def deck(delays=None, sample=None):
+    def deck(pin, delays=None, sample=None):
+        target = f"v({pins[pin]})"
         lines = list(fixed)
         for key in launches:
             start = 10e-12+(delays[key] if delays else 0)
@@ -52,7 +53,7 @@ def experiment(args):
             lines.append(f".measure witness {target} at={sample}")
         return "\n".join(lines)+"\n"
 
-    return victim, launches, deck
+    return victims, launches, deck
 
 
 def run(args, command, deck, *flags):
@@ -67,7 +68,10 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("spef", type=Path)
     cli.add_argument("net")
-    cli.add_argument("--pin", help="exact receiver pin (default first)")
+    selection = cli.add_mutually_exclusive_group()
+    selection.add_argument("--pin", help="exact receiver pin (default first)")
+    selection.add_argument("--all-pins", action="store_true", help="bound every receiver on the victim net")
+    cli.add_argument("--jobs", type=int, default=1, help="concurrent receiver searches")
     cli.add_argument("--corner", choices=["min", "typ", "max"])
     cli.add_argument("--binary", type=Path, default=ROOT/"out/mirch")
     cli.add_argument("--delay-ps", type=positive, default=150.)
@@ -79,23 +83,43 @@ def main():
     cli.add_argument("--save", type=Path, help="new folder for both decks and the launch map")
     cli.add_argument("--trap", action="store_true", help="also integrate the replay with small timesteps")
     args = cli.parse_args()
+    if args.jobs < 1:
+        cli.error("jobs must be positive")
     begin = time.perf_counter()
-    victim, names, deck = experiment(args)
+    victims, names, deck = experiment(args)
     gap = ["--gap", str(args.gap_v)]
-    base = deck()
-    sync = run(args, "skew", base, "--extract", *gap)
-    independent = run(args, "skew", base, "--extract", *gap, "--all", f"0:{args.delay_ps}p")
-    assert independent["upper"] >= sync["lower"]
+
+    def evaluate(pin):
+        base = deck(pin)
+        sync = run(args, "skew", base, "--extract", *gap)
+        independent = run(args, "skew", base, "--extract", *gap, "--all", f"0:{args.delay_ps}p")
+        if independent["upper"] < sync["lower"]:
+            raise ArithmeticError(f"{pin} cannot reproduce synchronous launch")
+        return pin, sync, independent
+
+    with ThreadPoolExecutor(args.jobs) as pool:
+        scans = list(pool.map(evaluate, victims))
+    # Max over pins and max over schedules commute. The pin giving
+    # the strongest lower bound supplies a realizable witness even
+    # when several upper intervals overlap.
+    victim, sync, independent = max(scans, key=lambda item: item[2]["lower"])
+    base = deck(victim)
     w = independent["witness"]
     assert set(w["delays"]) == names.keys()
     assert all(0 <= t <= args.delay_ps*1e-12 for t in w["delays"].values())
-    replay = deck(w["delays"], w["time"])
+    replay = deck(victim, w["delays"], w["time"])
     result = run(args, "run", replay, "--extract")
     row = dict(receiver=victim, drivers=len(names), synchronous_V=[sync["lower"], sync["upper"]],
                independent_V=[independent["lower"], independent["upper"]],
                skew=independent["stats"], time_s=w["time"],
                witness_V=result["results"]["witness"]["value"],
                peak_V=result["results"]["peak"]["value"], method=result["stats"]["method"])
+    if args.all_pins:
+        for i, label in enumerate(("synchronous", "independent"), 1):
+            row[f"all_{label}_V"] = [max(result[i][side] for result in scans)
+                                     for side in ("lower", "upper")]
+        row["receivers"] = len(scans)
+        row["possible_winners"] = [pin for pin, _, r in scans if r["upper"] >= independent["lower"]]
     # Printing new absolute PWL corners rounds again. This is a numerical
     # replay check. The skew bound covers the original translated curves.
     slack = max(1e-8, args.gap_v)
@@ -107,7 +131,12 @@ def main():
         (args.save/"quiet.cir").write_text(base)
         (args.save/"replay.cir").write_text(replay)
         (args.save/"schedule.json").write_text(json.dumps(
-            dict(aggressors=names, synchronous=sync, independent=independent), indent=2)+"\n")
+            dict(aggressors=names, synchronous=sync, independent=independent,
+                 receiver=victim, rise_ps=args.rise_ps, ohms=args.ohms, load_ff=args.load_ff,
+                 corner=args.corner, net=args.net), indent=2)+"\n")
+        if args.all_pins:
+            (args.save/"receivers.json").write_text(json.dumps(
+                {pin: dict(synchronous=a, independent=b) for pin, a, b in scans}, indent=2)+"\n")
     if args.trap:
         sample_only = "\n".join(line for line in replay.splitlines()
                                 if not line.startswith(".measure peak "))+"\n"

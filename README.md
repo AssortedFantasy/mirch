@@ -138,6 +138,8 @@ and load [`libmirch.so`](lib/README.md) for zero-copy NumPy waveforms.
    python3 bench/ac/neighbor.py
    ```
 
+4. **[Check all 27 receivers on a routed net](bench/spef/snapshot.md)** — The first pin peaks at 132 mV. Another reaches 174 mV when 72 neighboring wires switch at different times.
+
 For more demanding models, try a [PI loop and a voltage-controlled oscillator](examples/behavior/README.md),
 [oscillator noise at a measured threshold](bench/pss/phase.md),
 [a noisy latch](bench/noise/transient.md),
