@@ -609,6 +609,10 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
                 out << ",\"nominal\":" << d.nominal_value() << ",\"tnom\":" << p.tnom
                     << ",\"temp\":" << p.celsius(c.opt.temp_c);
                 if (!p.fixed_temp) out << ",\"dtemp\":" << p.dtemp;
+                if (p.has_mult || p.has_scale)
+                    out << ",\"m\":" << p.mult << ",\"scale\":" << p.scale;
+                if (d.l>0 && d.w>0 && d.model.basic().geometry.active())
+                    out << ",\"effective_l\":" << d.l << ",\"effective_w\":" << d.w;
                 if (p.exponential) out << ",\"tce\":" << p.tce;
                 if (p.polynomial) out << ",\"tc1\":" << p.tc1 << ",\"tc2\":" << p.tc2;
             }

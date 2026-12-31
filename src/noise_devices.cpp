@@ -136,10 +136,8 @@ vector<CurrentNoise> device_noise(const Device& d, const Vec& bias, const DCNode
         // Thermal noise is a separate white source in the passive path.
         law = "resistor";
         long double drop = wide ? wide->drop(a,b) : get(bias,a)-get(bias,b);
-        long double current = std::abs(drop)/d.value;
         long double area = static_cast<long double>(d.w)*d.l;
-        gen.add(a,b,".1overf",gen.card.kf*std::pow(current,gen.card.af)/area,1,
-                gen.card.af ? double(drop) : 1.);
+        gen.flicker(a,b,drop/d.value,d.model.basic().passive.mult,area);
     } else if (continuous_switch(d)) {
         // The control port is lossless. Only the channel conductance
         // dissipates power, including between the two plateaus.

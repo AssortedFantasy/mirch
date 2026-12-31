@@ -267,7 +267,10 @@ struct Scope {
         in.in_cell = true;
         switch (tag) {
         case 'r': case 'c': case 'l': {
-            auto tokens = passive_tokens(in, tag);
+            Cursor probe = in;
+            auto first = probe.field_value();
+            bool model = tag!='l' && is_identifier(first) && !declared(lower(first)) && !probe.eat('=');
+            auto tokens = passive_tokens(in,tag,model);
             if (!tokens.model.empty()) out += " " + string(tokens.model);
             if (!tokens.value.empty()) out += " " + resolve_value(tokens.value);
             if (!in.empty()) rewrite_fields(in, out);

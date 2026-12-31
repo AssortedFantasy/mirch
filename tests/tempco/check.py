@@ -308,6 +308,8 @@ if __name__ == "__main__":
     slopes()
     coefficient_gradients()
     geometry()
+    import process
+    process.check(run,close,BINARY)
     noise()
     periodic_noise()
     stream()

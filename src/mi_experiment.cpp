@@ -1,4 +1,5 @@
 #include "junction_diode.hpp"
+#include "passive_input.hpp"
 #include "mi_experiment.hpp"
 #include "mi_net_hint.hpp"
 #include "mi_derived.hpp"
@@ -478,6 +479,35 @@ struct Binder {
 
 } // namespace
 
+// Collapse the checked direction to the ordinary R or C stamp. Direction
+// retains the original geometry derivatives, even on a second binding.
+static void passive_direction(Design& design, const Device& d, double ambient) {
+    if (design.edit.name.empty()) return;
+    const auto& p = d.model.basic().passive;
+    bool active = false;
+    long double slope = 0;
+    auto add = [&](const char* key, long double k) {
+        auto name = d.name+"."+key;
+        if (auto it = design.direction.find(name); it!=design.direction.end()) {
+            active = true;
+            slope += it->second*k;
+            design.edit.fields.erase(name);
+        }
+    };
+    long double factor = (long double)d.value/p.nominal;
+    add("value",factor);
+    if (d.l && d.w && d.model.basic().geometry.active()) {
+        add("l",factor*input::passive_slope(d,true));
+        add("w",factor*input::passive_slope(d,false));
+    }
+    add("m",(d.kind==Kind::R ? -d.value : d.value)/p.mult);
+    add("scale",d.value/p.scale);
+    double dt = p.celsius(ambient)-p.tnom;
+    add(p.fixed_temp ? "temp" : "dtemp",p.exponential ?
+        d.value*std::log1p(.01)*p.tce : p.nominal*p.multiplier(d.kind)*(p.tc1+2*p.tc2*dt));
+    if (active) design.edit.fields[d.name+".value"] = slope;
+}
+
 void bind_experiment(const Program& program, Design& design) {
     Binder b(design);
     if (program.top.analyses.empty())
@@ -500,8 +530,17 @@ void bind_experiment(const Program& program, Design& design) {
     auto derived = bind_derived(program, design, queries, b.opt.analysis);
     // Commit only once every binding has passed. Rebinding never inherits
     // the last trajectory's stored charge.
+    Vec stamps;
+    stamps.reserve(design.passives.size());
+    for (auto i : design.passives)
+        stamps.push_back(input::passive_at(design.circuit.devices[i],b.opt.temp_c));
     if (!design.bipolar.empty())
         input::bipolar_temperature(design.circuit, design.bipolar, b.opt.temp_c);
+    for (size_t j=0; j<stamps.size(); ++j) {
+        auto& d = design.circuit.devices[design.passives[j]];
+        d.value = stamps[j];
+        passive_direction(design,d,b.opt.temp_c);
+    }
     for (auto& d : design.circuit.devices)
         if (d.kind == Kind::C || d.kind == Kind::L) d.ic = 0;
     for (const auto& [index, value] : b.state) design.circuit.devices[index].ic = value;

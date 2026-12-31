@@ -1,4 +1,5 @@
 #include "junction_diode.hpp"
+#include "passive_input.hpp"
 #include "mi_elaborate.hpp"
 #include "bipolar.hpp"
 #include "error.hpp"
@@ -597,6 +598,8 @@ struct Elaboration {
         auto accepts = [&](Kind kind) {
             if (mos) return kind == Kind::NMOS || kind == Kind::PMOS;
             if (instance.type == "BJT") return kind == Kind::NPN || kind == Kind::PNP;
+            if (instance.type == "R") return kind == Kind::R;
+            if (instance.type == "C") return kind == Kind::C;
             return kind == Kind::D;
         };
         auto dot = ref.text.find('.');
@@ -666,6 +669,43 @@ struct Elaboration {
                 bind_threshold(d, property(scope, path, zero, voltage_dim));
             }
         }
+    }
+
+    void passive(Scope& scope, Device& d, Arguments& args, Occurrence& instance, Dimension unit) {
+        if (auto model = args.take("model")) bind_model(scope,d,args,instance,model->expr);
+        auto read = [&](string key, Dimension dim) -> std::optional<double> {
+            if (auto a = args.take(key))
+                return property(scope,d.name+"."+key,*a,dim,Positive);
+            return {};
+        };
+        auto nominal = read("value",unit);
+        auto l = read("l",length_dim), w = read("w",length_dim);
+        d.value = input::passive_value(d,nominal,l,w);
+
+        auto card = d.model.basic();
+        auto& p = card.passive;
+        p.has_mult = args.fields.contains("m");
+        p.has_scale = args.fields.contains("scale");
+        p.mult = read("m",scalar_dim).value_or(1);
+        p.scale = read("scale",scalar_dim).value_or(1);
+        if (auto t = args.take("temp")) {
+            p.fixed_temp = true;
+            p.temp = t->expr.kind==Expr::Kind::Spice ?
+                property(scope,d.name+".temp",*t,scalar_dim) :
+                property(scope,d.name+".temp",*t,temperature_dim,Kelvin);
+        }
+        if (auto t = args.take("dtemp")) {
+            if (p.fixed_temp) fail(t->source,"choose TEMP or DTEMP","E_MODEL");
+            p.dtemp = property(scope,d.name+".dtemp",*t,temperature_dim);
+        }
+        if (d.model.noiseless && (p.fixed_temp || p.dtemp))
+            fail(args.site,"a noiseless resistance has fixed temperature","E_MODEL");
+
+        // Bind only after the experiment supplies its temperature. Keep
+        // the nominal value even if the first trajectory is at TNOM.
+        p.nominal = d.value;
+        d.model.set_basic(card);
+        design.passives.push_back(design.circuit.devices.size());
     }
 
     void primitive(Scope& scope, const Call& call, const string& path, Occurrence& instance) {
@@ -808,7 +848,9 @@ struct Elaboration {
                 d.kind = type == "R" ? Kind::R : type == "C" ? Kind::C : Kind::L;
                 auto unit = d.kind == Kind::R ? resistance_dim :
                             d.kind == Kind::C ? capacitance_dim : inductance_dim;
-                d.value = property(scope, path + ".value", args.need("value"), unit, Positive);
+                if (type!="L" && (args.fields.size()!=1 || !args.fields.contains("value")))
+                    passive(scope,d,args,instance,unit);
+                else d.value = property(scope, path + ".value", args.need("value"), unit, Positive);
             }
         }
         args.finish();

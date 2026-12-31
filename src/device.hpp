@@ -50,12 +50,25 @@ struct NoiseCard {
     int nlev = 3;
     bool operator==(const NoiseCard&) const = default;
 };
+// Retain dimensions on the immutable model, including in a checked
+// library. No geometry or coefficient storage on an unmodeled R or C.
+struct PassiveGeometry {
+    double sheet = 0, area = 0, edge = 0, dw = 0, dl = 0;
+    double length = 0, width = 0, value = 0;
+    bool active() const { return sheet || area || edge; }
+    bool operator==(const PassiveGeometry&) const = default;
+};
 // Keep temperature data off the ordinary R/C path. A card holds defaults,
 // a bound instance also retains its input value for edits and gradients.
 struct PassiveCard {
     double tc1 = 0, tc2 = 0, tce = 0, tnom = 27;
     double dtemp = 0, temp = 0, nominal = 0;
+    double mult = 1, scale = 1;
+    long double multiplier(Kind kind) const {
+        return kind==Kind::R ? (long double)scale/mult : (long double)scale*mult;
+    }
     bool polynomial = false, exponential = false, fixed_temp = false;
+    bool has_mult = false, has_scale = false;
     bool operator==(const PassiveCard&) const = default;
     double celsius(double ambient) const { return fixed_temp ? temp : ambient + dtemp; }
 };
@@ -63,6 +76,7 @@ struct BasicCard {
     DiodeCard diode;
     NoiseCard noise;
     PassiveCard passive{};
+    PassiveGeometry geometry{};
     bool operator==(const BasicCard&) const = default;
 };
 struct SwitchCard {

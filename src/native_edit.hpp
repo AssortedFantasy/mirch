@@ -1,5 +1,6 @@
 #pragma once
 #include "frontend.hpp"
+#include "passive_input.hpp"
 #include "stamp.hpp"
 #include "physics_models.hpp"
 #include "threshold_shift.hpp"
@@ -33,16 +34,27 @@ inline CheckedEdit native_edit(const BoundCase& data, const string& name, Experi
             return bind(nominal,r ? "Ohm" : l ? "H" : "F","value",d.value/nominal);
         }
         const auto& p = d.model.basic().passive;
-        if (!l && p.nominal && !d.model.noiseless) {
+        const auto& g = d.model.basic().geometry;
+        if (!l && g.active() && d.l && d.w && (key=="w" || key=="l")) {
+            bool length = key=="l";
+            auto drawn = (length ? d.l : d.w) + (r ? 2 : 1)*(length ? g.dl : g.dw);
+            return bind(drawn,"m","value",input::passive_slope(d,length)*d.value/d.nominal_value());
+        }
+        if (!l && key=="m" && p.has_mult)
+            return bind(p.mult,"1","value",(r ? -d.value : d.value)/p.mult);
+        if (!l && key=="scale" && p.has_scale)
+            return bind(p.scale,"1","value",d.value/p.scale);
+        if (!l && (p.polynomial || p.exponential) && !d.model.noiseless) {
+            double base = double(p.nominal*p.multiplier(d.kind));
             double dt = p.celsius(c.opt.temp_c) - p.tnom;
             if (p.polynomial && (key == "tc1" || key == "tc"))
-                return bind(p.tc1,"1/K","value",p.nominal*dt);
+                return bind(p.tc1,"1/K","value",base*dt);
             if (p.polynomial && key == "tc2")
-                return bind(p.tc2,"1/K^2","value",p.nominal*dt*dt);
+                return bind(p.tc2,"1/K^2","value",base*dt*dt);
             if (p.exponential && key == "tce")
                 return bind(p.tce,"%/K","value",d.value*std::log1p(.01)*dt);
             double slope = p.exponential ? d.value*std::log1p(.01)*p.tce
-                                         : p.nominal*(p.tc1 + 2*p.tc2*dt);
+                                         : base*(p.tc1 + 2*p.tc2*dt);
             if (key == "tnom") return bind(p.tnom,"degC","value",-slope);
             if (p.fixed_temp && key == "temp") return bind(p.temp,"degC","value",slope);
             if (!p.fixed_temp && key == "dtemp") return bind(p.dtemp,"K","value",slope);

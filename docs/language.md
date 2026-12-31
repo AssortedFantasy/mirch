@@ -665,6 +665,25 @@ For a [level 3 junction](../tests/diode/README.md#process-junctions) use
 `D(a, 0, model=process.pad, area=6[um^2], pj=10um, m=2)` or supply
 `w=2um, l=3um`. Use dimensionless area and edge factors with level 1.
 Checked TEMP is absolute in K and DTEMP is a temperature difference in K.
+
+For [passive process models](devices.md#sheet-resistors-and-area-capacitors)
+use the same library reference on R or C.
+
+```text
+models fab from "process.lib"
+net pad
+film = R(pad, 0, model=fab.poly, w=4um, l=10um)
+plate = C(pad, 0, model=fab.oxide, w=4um, l=10um, m=2)
+drive = I(0, pad, 10uA)
+point = op(temperature=398.15K)
+drop = point.v(pad)
+```
+
+The model can supply dimension defaults. A fixed nominal value such as
+`R(pad, 0, 500Ohm, model=fab.film)` inherits temperature coefficients.
+Use `m` for parallel copies and `scale` for a value multiplier. A checked
+edit follows every use of a shared dimension, including wrappers that
+derive more than one passive value from it.
 For native `.model gain npn (...)` use `BJT(c=out, b=base, e=0, model=process.gain)`.
 The native card retains its own numeric conventions, including °C for TNOM.
 The optional [compact-model build](models.md) supports BSIM4 with

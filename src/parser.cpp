@@ -727,12 +727,11 @@ struct Observations {
     }
 };
 
-// Keep the geometry index with its stable card addresses. Remember every
-// resolved model input so a device-only edit can skip all card parsing.
+// Remember every resolved model input so a device-only edit can skip
+// card parsing. Passive geometry travels with its immutable model.
 struct CardTable {
     statistics::Sample sample = statistics::current;
     std::unordered_map<CardKey, std::pair<Kind, Model>, CardKeyHash> cards;
-    std::unordered_map<const Model*, PassiveGeometry> geometries;
 #ifdef MIRCH_BSIM4
     GeometryBins bins;
 #endif
@@ -896,7 +895,6 @@ struct CardBinding {
         m.name += in_name;
         auto type = lower(in.word());
         Kind kind;
-        PassiveGeometry geometry;
         Fields fields(in, in.eat('('));
         if (type == "d") {
             kind = Kind::D;
@@ -972,7 +970,7 @@ struct CardBinding {
                     m.noiseless = true;
                 }
             }
-            geometry.model(kind, fields, [&](View token) { return value(token); });
+            passive_geometry(m,kind,fields, [&](View token) { return value(token); });
             passive_fields(fields, m, nominal_temp, false, [&](View, View token) { return value(token); });
             if (kind == Kind::R) {
                 auto card = m.basic();
@@ -1192,8 +1190,6 @@ struct CardBinding {
         auto& cards = scoped ? scoped->cards : local.cards;
         auto [it, added] = cards.emplace(card_key, std::pair{kind, m});
         if (!added) fail("duplicate model " + m.name, "E_DUPLICATE");
-        if (geometry.active())
-            (scoped ? scoped->geometries : local.geometries).emplace(&it->second.second, geometry);
         if (locations) locations->emplace(it->first.name, line);
 #ifdef MIRCH_BSIM4
         // Scoped cards are keyed by instance path, so their bin family
@@ -1834,14 +1830,16 @@ struct Binding : CardBinding {
                 break;
             }
             d.kind = tag == 'r' ? Kind::R : tag == 'c' ? Kind::C : Kind::L;
-            // Keep ordinary flat R/C/L values on the direct patch path.
-            if (!named && look.empty() && (tag == 'r' || overrides.empty())) {
+            // A declared model can supply the whole value. A bare parameter
+            // remains a value, even if a same-named model is in scope.
+            bool model_first = !named && tag!='l' && is_identifier(first_word) &&
+                !params.contains(lower(first_word)) && lookup(line.scope,lower(first_word));
+            if (!model_first && !named && look.empty() && (tag == 'r' || overrides.empty())) {
                 in = look;
                 d.value = positive(replace(key + "." + tag, value(first_word, 0, View(&tag, 1))), d.name);
                 break;
             }
-            auto tokens = passive_tokens(in, tag);
-            const PassiveGeometry* geometry = nullptr;
+            auto tokens = passive_tokens(in,tag,model_first);
             if (!tokens.model.empty()) {
                 auto name = lower(tokens.model);
                 auto card = lookup(line.scope, name);
@@ -1849,29 +1847,22 @@ struct Binding : CardBinding {
                     fail(d.name + " needs a " + (tag == 'r' ? "RES" : "CAP") +
                          " model, got " + name, "E_MODEL");
                 d.model = card->second;
-                for (auto cards : {table, static_cast<const CardTable*>(&scoped)})
-                    if (auto it = cards->geometries.find(&card->second); it != cards->geometries.end())
-                        geometry = &it->second;
             }
             Fields fields(in);
             const View suffix(&tag, 1);
             auto token = tokens.value.empty() ? fields.take(suffix) : tokens.value;
-            double nominal = token.empty() ? 0 : value(token, 0, suffix);
-            if (geometry || d.model.basic().noise.kf) {
-                auto length = fields.take("l"), width = fields.take("w");
-                if (!length.empty() || !width.empty()) {
-                    if (length.empty() || width.empty())
-                        fail(d.name + " needs both L and W for passive geometry", "E_MODEL");
-                    if (geometry && !token.empty())
-                        fail(d.name + " combines geometry and an explicit passive value", "E_MODEL");
-                    auto size = geometry ? *geometry : PassiveGeometry{};
-                    auto result = size.bind(d, replace(key+".l", value(length)), replace(key+".w", value(width)));
-                    if (geometry) nominal = result;
-                } else if (d.model.basic().noise.kf) {
-                    d.l = d.w = 1; // unit normalization without explicit noise dimensions
-                }
-            }
-            if (token.empty() && nominal == 0) fail(d.name + " needs a value or model geometry", "E_MODEL");
+            std::optional<double> nominal_value;
+            if (!token.empty()) nominal_value = value(token,0,suffix);
+            auto size = [&](const string& name, double fallback) -> std::optional<double> {
+                auto field = fields.take(name);
+                auto id = key+"."+name;
+                if (field.empty() && (!fallback || !overrides.contains(id))) return {};
+                return replace(id,field.empty() ? fallback : value(field));
+            };
+            if (tag=='l' && !nominal_value) fail(d.name + " needs a value","E_MODEL");
+            auto& g = d.model.basic().geometry;
+            double nominal = tag=='l' ? *nominal_value :
+                passive_value(d,nominal_value,size("l",g.length),size("w",g.width));
             d.value = positive(replace(key + "." + tag, nominal), d.name);
             if (!fields.items.empty() || (tag != 'r' && !overrides.empty())) {
                 if (tag == 'r' && d.model.name.empty() &&

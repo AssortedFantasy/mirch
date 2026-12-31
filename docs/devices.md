@@ -214,18 +214,32 @@ Rt pad body contact l=1u w=970.4n
 Cs pad 0 oxide l=10u w=970.4n
 ```
 
-Supply both `L` and `W` in metres. For sheet resistance use
+Supply both `L` and `W` in metres on the instance or as model defaults
+(`L`/`DEFL`, `W`/`DEFW`). A model can instead specify a default value
+with `R`/`RES` or `CAP`. For sheet resistance use
 `RSH × (L − 2 SHORT) / (W − 2 NARROW)`. For C, subtract `SHORT` and
 `NARROW` once from length and width, then multiply area by `CJ` and
 perimeter by `CJSW` and sum them. `COX` and `CAPSW` are aliases.
-All corrections default to zero. Drawn and effective dimensions must
+For a dielectric use `THICK` in metres and optional relative permittivity
+`DI` (default 3.9) in place of CJ. On C, `DEL` removes twice that amount
+from each dimension. On R, `DW`, `DLR`, `TC1R` and `TC2R` alias NARROW,
+SHORT, TC1 and TC2. All corrections default to zero. Drawn and effective dimensions must
 be positive. The temperature law applies to the resulting nominal value.
 With two positional tokens, use model then value. A numeric, quoted or
 braced value can also precede the model name.
 
+A positive instance `SCALE` multiplies the nominal R or C and `M`
+puts that many copies in parallel. The resistance scales by SCALE/M
+and the capacitance by SCALE×M. Check the resulting `value`,
+`effective_l` and `effective_w` with `mirch inspect`. Use `--wrt R1.w`
+for sensitivity to the drawn width. The [process card tests](../tests/tempco/process.py)
+exercise the same geometry through a native deck, checked model import
+and locally scoped component.
+
 A resistor model may include `KF` and `AF` for excess current noise
 `KF × |I_dc|^AF / (A × f)` in A²/Hz. Here A is the effective area
-in m², or 1 without geometry. With an explicit resistance instead
+in m², or 1 without geometry. For parallel copies, use each copy's
+current and add the independent powers. With an explicit resistance instead
 of `RSH`, dimensions supply the noise area only. This independent
 source appears as `.1overf` alongside the white floor.
 See the [contact voltage check](../tests/tempco/README.md).

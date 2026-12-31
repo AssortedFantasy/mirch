@@ -48,6 +48,7 @@ struct Design {
     std::map<string, string> component_imports;
     std::map<string, SourceSpan> initial;  // explicit initial conditions by device path
     vector<input::BipolarGroup> bipolar;
+    vector<size_t> passives; // keep nominal R/C values across experiment changes
     ExperimentLinks links;
     CheckedEdit edit;
     std::map<string,long double> direction; // sparse d(binding)/d(edit)

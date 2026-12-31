@@ -1,5 +1,6 @@
 #include "mi_spice.hpp"
 #include "hierarchy.hpp"
+#include "passive_input.hpp"
 #include "model_library.hpp"
 #include "parameter_arithmetic.hpp"
 
@@ -75,6 +76,7 @@ struct Wrappers {
     ComponentLibrary& result;
     std::map<string,string> names;
     std::set<string> units_used;
+    std::map<string,std::set<string>> local_cards{};
 
     void parameters(Component& def, Cursor& in, const SourceSpan& at, bool header) {
         Fields fields(in);
@@ -170,7 +172,24 @@ struct Wrappers {
                 pin("cn",in.name());
             }
             if ((tag == 'v' || tag == 'i') && in.source_keyword() == "dc") in.word();
-            field("value",in.field_value(),part->second.second);
+            if (tag=='r' || tag=='c') {
+                Cursor probe = in;
+                auto first = lower(probe.field_value());
+                auto matches = [&](const Param& p){ return p.name==first; };
+                bool known = !probe.eat('=') && input::is_identifier(first) &&
+                    (local_cards[def.name].contains(first) || source.library->contains(first)) &&
+                    std::none_of(def.parameters.begin(),def.parameters.end(),matches) &&
+                    std::none_of(def.params.begin(),def.params.end(),matches);
+                auto tokens = input::passive_tokens(in,tag,known);
+                if (!tokens.model.empty())
+                    call.args.push_back({"model",{K::ModelRef,"."+string(tokens.model),at,{}},at});
+                if (!tokens.value.empty()) field("value",tokens.value,part->second.second);
+                Fields fields(in);
+                for (auto& [key,value] : fields.items) {
+                    if (key==string(1,tag)) field("value",value,part->second.second);
+                    else field(key,value,key=="dtemp" ? "1K" : default_unit(key,source.scale));
+                }
+            } else field("value",in.field_value(),part->second.second);
         }
         def.instances.push_back(std::move(call));
     }
@@ -201,7 +220,10 @@ struct Wrappers {
                     fail(".ends does not match .subckt " + def->name,"E_SUBCKT");
                 def = nullptr;
             } else if (keyword == ".param") parameters(*def,in,at,false);
-            else in.text = {};
+            else {
+                if (keyword==".model") local_cards[def->name].insert(lower(in.name()));
+                in.text = {};
+            }
         });
         for (auto& [key,_] : source.units)
             if (!units_used.contains(key)) fail(source.source.location() + " no wrapper parameter " + key,"E_FIELD");
