@@ -37,6 +37,8 @@ bool center_voltages(const Circuit& input, std::unique_ptr<Circuit>& work) {
     if (input.prebias || !input.nodeset.empty()) return false;
     bool drive = false, sensitive = false;
     for (const auto& d : input.devices) {
+        if (d.kind == Kind::V && d.source.wave == Wave::Sin && d.source.args[0] != 0 &&
+            (d.pin[0] < 0 || d.pin[1] < 0) && !input.opt.given) drive = sensitive = true;
         drive |= (d.kind == Kind::V || d.kind == Kind::R) && d.source.wave == Wave::DC &&
                  (d.pin[0] < 0 || d.pin[1] < 0);
         sensitive |= ((d.kind == Kind::V || d.kind == Kind::I) && d.source.wave != Wave::DC &&
@@ -59,7 +61,11 @@ bool center_voltages(const Circuit& input, std::unique_ptr<Circuit>& work) {
         }
     }
     for (auto& d : work->devices)
-        if (d.kind == Kind::V) d.value -= work->offset(d.pin[0],d.pin[1]);
+        if (d.kind == Kind::V) {
+            double offset = work->offset(d.pin[0],d.pin[1]);
+            if (d.source.wave == Wave::Sin) d.source.args[0] -= offset;
+            else d.value -= offset;
+        }
     ground_isolated_returns(*work,isolated);
     return true;
 }

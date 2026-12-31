@@ -38,6 +38,36 @@ Rejected trials cannot reach the meter. The regression
 forces the first attempt to fail on RC and diode circuits, then replays
 the successful retry in isolation and compares every unknown exactly.
 
+## Capacitors on voltage drivers
+
+An ideal voltage driver can have a precisely known voltage and a
+difficult branch current. Each lost bit of a voltage increment can drive
+a spurious current proportional to C/h. At `d643c49` cutting the step
+could exhaust the clock on a buffered ramp and stall Newton on a sine
+buffer. [The tests](check.py) check the tap against its single RC pole
+and the buffer current against load current plus C times the imposed
+slope. For linear SDIRK2 corrections the dependent voltage constraint
+uses increments and the absolute KVL check remains in force. In BDF and
+trap a chain of stateless behavioral laws driven by prescribed voltage
+differences can itself prescribe a voltage. Its KCL sets branch current
+and cannot regenerate the sensed voltage.
+
+A sole grounded SIN voltage can supply a constant local reference at
+its offset, including with phase and damping. Fixed capacitors can cross
+that reference. Power uses the restored terminal voltage. The one-pole
+SDIRK2 drive correction uses the known derivative even without feedback.
+For 1 mV at 1 kHz on 1 MV through 1 Ω into 1 nF, the current supplied
+at the first crest is 39.48 fA. The test checks both source orientations.
+
+An unmeasured behavioral driver feeding a coupling capacitor has a
+displacement current from stage charge differences. SDIRK2 checks
+charge and conduction separately, retaining ampere interpolation for
+sampled and sensed currents. Run
+`python3 tests/transient/compact_feedback.py out/mirch-models` for a
+100 MHz modulated gate with a 10 nF blocking capacitor. The RF crest is
+analytic. The loaded mean comparison uses a refined BDF solve with the
+same BSIM4 model and does not validate the device physics.
+
 ## Predicting the next trial
 
 For a smooth arc expect the interpolation defect to scale with h². If

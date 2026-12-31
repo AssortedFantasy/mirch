@@ -83,8 +83,14 @@ inline Vec voltage_references(const Circuit& c, vector<bool>* isolated = nullptr
         if (i >= 0 && j >= 0) continue;
         int root = domains.find(std::max(i,j)+1);
         if (!root) continue;
-        sole[root] = !seen[root] && (!trajectory || d.source.wave == Wave::DC);
-        drive[root] = sole[root] && d.kind == Kind::V ? (i < 0 ? -1 : 1)*d.source.at(0,d.value) : 0;
+        // The SIN offset is constant even for a delayed, damped or
+        // phase-shifted source. Its value at t=0 can include signal.
+        bool sine = trajectory && !clamped && !c.opt.given && d.kind == Kind::V &&
+                    d.source.wave == Wave::Sin && d.source.args[0] != 0;
+        sole[root] = !seen[root] && (!trajectory || d.source.wave == Wave::DC || sine);
+        drive[root] = 0;
+        if (sole[root] && d.kind == Kind::V)
+            drive[root] = (i < 0 ? -1 : 1)*(sine ? d.source.args[0] : d.source.at(0,d.value));
         seen[root] = true;
     }
     // A single grounding element also carries exactly zero current

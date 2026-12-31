@@ -381,6 +381,31 @@ C1 out 0 1e-17
     assert math.isclose(row["results"]["seen"]["value"], estimate, rel_tol=5e-5), row
 
 
+def ac_coupled_gate():
+    # A modulated drive reaches the gate through a large blocking
+    # capacitor. Check the RF crest directly and the loaded response
+    # against refined BDF, which shares the compact device model.
+    deck = """Vdd supply 0 1.2
+Vbias bias 0 .35
+Bdrive in 0 v=.35*(1+.5*sin(2*pi*100k*time))*sin(2*pi*100Meg*time)
+Cblock in gate 10n
+Rbias gate bias 100k
+Mn supply gate out 0 n w=10u l=180n
+.model n nmos (level=54 vth0=.4 u0=.05)
+Rload out 0 10k
+Cload out 0 50p
+.tran to=30n maxstep=2n maxsteps=15000
+.measure crest v(in) at=22.5n
+.measure mean v(out) avg from=10n to=30n
+"""
+    ref = run(deck, edits=("tran.method=bdf", "tran.rtol=1e-7", "tran.atol=1e-10"))
+    for drive in (deck, deck.replace("in 0 v=.35", "0 in v=-.35")):
+        row = run(drive, edits=("tran.method=sdirk2",))
+        v = {k: a["value"] for k, a in row["results"].items()}
+        assert abs(v["crest"] - .35*(1+.5*math.sin(math.tau*1e5*22.5e-9))) < 6e-6, v
+        assert abs(v["mean"] - ref["results"]["mean"]["value"]) < 3e-6, (v, ref)
+
+
 def sharp_comparator():
     # Opposing gate charges cancel near the second edge. Keep the
     # output-only run separate as extra crossings change the step grid.
@@ -544,6 +569,7 @@ mixed_bias()
 access()
 gate()
 behavioral_gate()
+ac_coupled_gate()
 sharp_comparator()
 floating_package(.4)
 floating_package(0)

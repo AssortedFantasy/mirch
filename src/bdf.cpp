@@ -2385,6 +2385,21 @@ public:
                     driven.emplace_back(p+1,n+1);
             }
             for (auto [p,n] : driven) ideal.join(p,n);
+            // A behavioral voltage whose external inputs are all
+            // prescribed is also an ideal drive. Its KCL determines
+            // source current, including displacement, even when its
+            // voltage controls another device.
+            vector<const Device*> pending;
+            for (const auto& d : c.devices)
+                if (d.physics && d.physics->behavior && d.branch>=0 && !d.physics_count)
+                    pending.push_back(&d);
+            while (std::erase_if(pending,[&](const Device* d) {
+                if (!BehaviorSlope::constrained(*d,[&](int a,int b) {
+                    return ideal.find(a+1)==ideal.find(b+1);
+                })) return false;
+                ideal.join(d->pin[0]+1,d->pin[1]+1);
+                return true;
+            })) {}
             // A series ammeter leaves the variable part of every
             // voltage on its supernode tied to the same feed current.
             vector<bool> monitored(c.nodes+1), guarded(c.nodes+1);

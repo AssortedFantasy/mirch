@@ -28,6 +28,72 @@ def close(result, key, target, budget):
         raise AssertionError(f"{key} got {got:.17g}, expected {target:.17g} ± {budget:.5g}")
 
 
+def driven_capacitors():
+    # Eliminate the upper resistor. The tap sees a ramp scaled by
+    # k - R*g*(1-k) and a single RC pole. The buffer supplies both
+    # that load and its own constant shunt charging current.
+    row = run("""Vin drive 0 pwl(0 0 150n .8)
+Rtop a b 6k
+Rbot b out 1.9k
+C1 b 0 110p
+C2 out 0 17p
+Eamp out 0 drive 0 .796
+Gload a 0 drive out 1.64m
+.tran to=180n method=sdirk2
+.measure tap v(b) at=80n
+.measure amp i(Eamp) at=80n
+""")
+    slope, gain, r, t = .8/150e-9, .796, 1900, 80e-9
+    tau = r*110e-12
+    tap = (gain-r*.00164*(1-gain))*slope*(t+tau*math.expm1(-t/tau))
+    close(row, "tap", tap, 2e-7)
+    close(row, "amp", -17e-12*gain*slope-(gain*slope*t-tap)/r, 2e-10)
+
+    # A behavioral source fixes the voltage sensed by G. The load
+    # current and the derivative of the imposed signal determine i(B).
+    for method in ("bdf", "trap"):
+        for driver in ("Bbuf out 0 V={.4*v(in)}",
+                       "Bbuf out 0 V={.8*v(midpoint)}\nBhalf midpoint 0 V={.5*v(in)}"):
+            row = run(f"""Vin in 0 sin(.3 1.2 250k)
+R1 top mid 440
+R2 mid out 5.5k
+Cpar out 0 87p
+{driver}
+Gload top 0 in out 1.8m
+.tran to=8u method={method}
+.measure driver i(Bbuf) at=100n
+.measure load v(mid) at=100n
+""")
+            w = math.tau*250e3
+            time = 100e-9
+            vin = .3 + 1.2*math.sin(w*time)
+            load = .0018*.6*vin
+            close(row, "driver", -load-.4*87e-12*1.2*w*math.cos(w*time), 3e-9)
+            close(row, "load", .4*vin-5500*load, 2e-5)
+
+
+def biased_sine():
+    # At the crest, the remaining RC drop is A*(w*RC)^2/(1+(w*RC)^2).
+    # The startup term has decayed for 250,000 time constants.
+    x = math.tau*1e3*1e-9
+    drop = .001*x*x/(1+x*x)
+    for method in ("sdirk2", "bdf", "trap"):
+        for pins, sign in (("in 0", 1), ("0 in", -1)):
+            row = run(f"""V1 {pins} sin(1Meg 1m 1k)
+R1 in out 1
+C1 out 0 1n
+.tran to=500u maxstep=1u method={method}
+.measure drop v(in,out) at=250u
+.measure drive i(V1) at=250u
+.measure supply v(in) at=250u
+.measure energy p(C1) integral from=0 to=250u
+""")
+            close(row, "drop", sign*drop, 4e-15)
+            close(row, "drive", -drop, 4e-15)
+            close(row, "supply", sign*(1e6+.001), 1e-8)
+            close(row, "energy", 1e-9*(1e6+.0005)*(.001-drop), 1e-11)
+
+
 def point_current():
     # A tiny reverse current rides on a large junction bias. Only the
     # brackets containing requested times need pointwise interpolation.
@@ -981,6 +1047,8 @@ if __name__ == "__main__":
         polynomial_events()
         saturating_flux()
         moving_storage()
+        driven_capacitors()
+        biased_sine()
         point_current()
         static_stage_agreement()
         differential()

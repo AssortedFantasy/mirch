@@ -649,16 +649,27 @@ class Integrator {
                 ((d.pin[0] < 0) != (d.pin[1] < 0))) current_test[d.branch] = DifferentialPort;
         }
         if (!charge && !current_switch) prepare_gate_tests(sampled);
+        // A fixed coupling capacitor can put the behavioral drive
+        // one node away from the compact gate. The branch then carries
+        // displacement too. Test its charge in coulombs and keep the
+        // independent ampere test on conduction. A sampled or sensed
+        // drive still needs instantaneous current interpolation.
+        vector<bool> coupled, intrinsic, contacted;
+        if (!charge && !current_switch && floating_cap) {
+            coupled.resize(c.nodes);
+            for (const auto& d : c.devices) if (d.kind == Kind::C && d.value &&
+                d.pin[0]>=0 && d.pin[1]>=0 && d.pin[0]!=d.pin[1] && !driven_storage(d))
+                coupled[d.pin[0]] = coupled[d.pin[1]] = true;
+        }
 #ifdef MIRCH_BSIM4
         auto start = contact_charges.size();
-        vector<bool> intrinsic;
         for (const auto& d : c.devices) if (d.model.level == 54) {
             auto pins = bsim_intrinsic_pins(d, &contact_charges);
             if (intrinsic.empty()) intrinsic.resize(c.nodes);
             for (int k=0; k<4; ++k)
                 if (pins[k] >= 0 && pins[k] == d.pin[k]) intrinsic[pins[k]] = true;
         }
-        if (intrinsic.empty()) return;
+        if (intrinsic.empty() && coupled.empty()) return;
         // A BSIM4 gate resistance can give the external source a fast
         // continuous current transient. Keep its original interpolation
         // test when sampled or sensed. Otherwise use the charge behind
@@ -673,16 +684,19 @@ class Integrator {
         // stage displacement. Use the summed charge there too. Never
         // extend the allowance to a measured or sensed driver.
         if (charge || current_switch) return;
-        vector<bool> contacted(c.nodes);
+        if (contact_charges.size() > start) contacted.resize(c.nodes);
         for (size_t j=start; j<contact_charges.size(); ++j)
             contacted[contact_charges[j].first] = true;
+#else
+        if (coupled.empty()) return;
+#endif
         for (const auto& d : c.devices) {
             if (!d.physics || !d.physics->behavior || d.branch < 0 || sampled[d.branch]) continue;
             int p = d.pin[0], n = d.pin[1];
             if ((p<0) == (n<0)) continue;
             int pin = std::max(p,n);
-            if (contacted[pin]) compact_driver = true;
-            else if (intrinsic[pin]) {
+            if (!contacted.empty() && contacted[pin]) compact_driver = true;
+            else if ((!intrinsic.empty() && intrinsic[pin]) || (!coupled.empty() && coupled[pin])) {
                 // With no series resistance the source carries the
                 // intrinsic displacement current directly. Retain an
                 // independent check on channel conduction.
@@ -695,7 +709,6 @@ class Integrator {
             } else continue;
             charge_ports.push_back({d.branch,{p,n}});
         }
-#endif
     }
 
     // A rounded G+C/h can lose a nearly cancelled return. Recheck the
@@ -1020,6 +1033,16 @@ class Integrator {
             rhs[i] = (get(dx,p)-dx[n])-dx[i]-accepted.f[i];
 #endif
         for (auto d : voltage_branches) {
+            // A linear dependent source has homogeneous KVL in the
+            // increments. Feeding back the last voltage rounding error
+            // would inject C*ulp/h on each correction. Preserve larger
+            // misses and check the absolute residual on every candidate.
+            if (d->kind == Kind::E && !check && !nonlinear) {
+                double correction = -vcvs_error(*d,dx);
+                if (std::abs(rhs[d->branch]-correction) <= .01*c.opt.atol)
+                    rhs[d->branch] = correction;
+                continue;
+            }
             if (d->kind != Kind::R && (d->kind != Kind::V || d->source.wave == Wave::Sin)) continue;
             int i = d->branch;
             if (check) {
@@ -1556,6 +1579,14 @@ public:
         } else if (nonlinear || controlled) {
             feedback.emplace(c, linear_charge, !quadrature && !projects);
             if (!feedback->active() || driven.stable(c,stats)) feedback.reset();
+        } else if (!projects && !iterate_stages() &&
+                   std::ranges::any_of(stimuli,[](const Stimulus& drive) {
+                       return drive.device->source.wave == Wave::Sin;
+                   })) {
+            // A stiff passive pole also benefits from the known SIN
+            // derivative. Near a crest the true lag can be much smaller
+            // than the stage error from differencing the excitation.
+            driven.stable(c,stats);
         }
         // Projection needs both stage states and their static residuals.
         nonlinear |= !diodes.empty() || projects;
