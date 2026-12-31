@@ -252,6 +252,43 @@ assert r["width"]["at_hz"] == r["upper"]["value"]
 assert abs(r["width"]["value"] * math.tau / 1000 - 1) < 3e-5
 close(r["spread"]["value"], r["high"]["value"]-r["low"]["value"])
 
+# Resonance at the middle sample. The parallel tank reaches unity and
+# the series trap shorts one side of a divider, leaving exactly half.
+for network, level, near in [
+    ("L1 b 0 {x}\nC1 b 0 {x}", 1, .99),
+    ("R2 b c 10\nL1 c d {x}\nC1 d 0 {x}", .5, .5001),
+]:
+    tuned = "V1 a 0 ac 1\nR1 a b 10\n" + network.format(x=1/(1000*math.tau))
+    [row] = run(["-"], tuned + f"""
+.ac lin 3 500 1500
+.meas ac up when vm(b)={level} rise=1
+.meas ac down when vm(b)={level} fall=1
+.meas ac last when vm(b)={level} cross=last
+.meas ac first when vm(b)={near} cross=1
+.meas ac second when vm(b)={near} cross=last
+""", ok=False)
+    r = row["results"]
+    for name in ("up", "down", "last"):
+        assert r[name] == {"unit": "Hz", "status": "no_crossing_in_window", "crossings": 0}
+    assert r["first"]["crossings"] == r["second"]["crossings"] == 2
+    assert r["first"]["value"] < 1000 < r["second"]["value"]
+
+# A high-pass has a genuine crossing at an exact sample. Retain its
+# arriving interval, including when the window stops at that sample.
+cutoff = """V1 a 0 ac 1
+C1 a b 0.00015915494309189535
+R1 b 0 1
+.ac lin 3 500 1500
+.meas ac edge when vr(b)=.5 rise=1
+.meas ac end when vr(b)=.5 cross=last to=1000
+.meas ac start when vr(b)=.5 from=1000
+"""
+[row] = run(["-"], cutoff, ok=False)
+r = row["results"]
+assert r["edge"] == r["end"] and r["edge"]["crossings"] == 1
+assert r["edge"]["value"] == 1000 and r["edge"]["bracket_hz"] == [500, 1000]
+assert r["start"]["status"] == "no_crossing_in_window"
+
 # A delay wraps the principal angle. Interpolating straight through zero
 # would invent a crossing. Also check clipped endpoints and the Hz mean.
 line = """V1 d 0 ac 1

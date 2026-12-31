@@ -32,7 +32,9 @@ use `--ask 'peak max vdb(out)'` on that deck.
   earliest frequency in a tie. FIND AT samples the same curve.
 - WHEN returns Hz. Choose `rise=N`, `fall=N` or `cross=N`. Default is
   the first crossing in either direction. N may be `last`. An exact hit
-  counts on arrival, excluding the start of the window. A flat segment
+  inside the window counts on arrival only if the next segment continues
+  through the level. Touching a peak or notch does not count. A hit at
+  the window end counts, one at the start does not. A flat segment
   on the threshold within projection roundoff gives `ambiguous_crossing`.
   A missing event gives
   `no_crossing_in_window`. FIND WHEN reports the crossing as `name.when`.

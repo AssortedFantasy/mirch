@@ -123,9 +123,9 @@ struct Curve {
         auto low = a, high = a;
         long double mean = 0;
         BandObservation crossing{"no_crossing_in_window"};
-        // Clip both ends to the requested window. An exact hit at a
-        // shared endpoint belongs only to the arriving interval.
-        for (const auto& point : points) {
+        // Clip both ends to the requested window.
+        for (size_t i=0; i<points.size(); ++i) {
+            const auto& point = points[i];
             if (a.hz >= end) break;
             if (point.value <= q.from) continue;
             const auto& raw = point.results[column];
@@ -146,8 +146,14 @@ struct Curve {
                     scale = std::max(scale,180/std::numbers::pi);
                 if (std::abs(a.value-q.level) <= tolerance*scale &&
                     std::abs(b.value-q.level) <= tolerance*scale) return {"ambiguous_crossing"};
-                bool rise = a.value < q.level && b.value >= q.level;
-                bool fall = a.value > q.level && b.value <= q.level;
+                // Count exact hits on arrival. At an interior knot the
+                // next segment must continue through the level. Reversing
+                // there merely touches it, even for CROSS=last.
+                double side = b.value;
+                if (side == q.level && b.hz < end)
+                    side = points[i+1].results[column].value;
+                bool rise = a.value < q.level && side >= q.level;
+                bool fall = a.value > q.level && side <= q.level;
                 if ((rise && q.band != Metric::Fall) || (fall && q.band != Metric::Rise)) {
                     ++crossing.count;
                     if (q.count < 0 || q.count == crossing.count) {
