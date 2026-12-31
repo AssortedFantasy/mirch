@@ -501,6 +501,14 @@ Each request carries its own `--seed N` and a recorded run includes
 `record.request.seed`. Calling `base.seed(None)` restores unseeded
 evaluation, which rejects active statistical functions.
 
+For a library that [expands distribution parameters](native.md#choosing-the-sampling-scope),
+open `study(path, seed=42, sampling="ngspice47", record=True)`.
+Compare with `base.sampling("native").ask()` on the same frozen files.
+A stream accepts `--sampling native` or `--sampling ngspice47` alongside
+`--seed` before the analysis selector. Changing either rebinds the
+captured inputs, including model cards, and invalidates the prior
+linearization. Keep the policy and seed together for replay.
+
 ### Measure loop stability
 
 On an AC experiment with a static series 0 V source named `Vloop`,
@@ -894,7 +902,8 @@ record. The 3 nF example exits 1 and preserves the measurements it did find.
 - `record.request` gives the path as requested, dialect, experiment selector,
   overrides, extra observations, strategy preference, reuse, race and trace
   options. A seeded binding also records `request.seed` as an unsigned
-  integer. Preserve all 64 bits when reading JSON.
+  integer and `request.sampling` as `native` or `ngspice47`. An explicit
+  policy is recorded even without a seed. Preserve all 64 bits when reading JSON.
   `record.experiment` reports bound settings and measurements in SI
   units except temperature (`temp`, °C). Compare `stats.method` and any
   individual result's `method` for the actual solver. A rerun with `--trace`

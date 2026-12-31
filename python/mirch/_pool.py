@@ -76,8 +76,9 @@ class Pool:
             edits = list(takewhile(lambda arg: "=" in arg, args))
             if experiment:
                 edits.extend(["--experiment", experiment])
-            if "--seed" in args:
-                edits.extend(["--seed", args[args.index("--seed")+1]])
+            for flag in ("--sampling", "--seed"):
+                if flag in args:
+                    edits.extend([flag, args[args.index(flag)+1]])
             self.first = request("snapshot", deck, ["--snapshot", *edits])
         env = None
         original = None

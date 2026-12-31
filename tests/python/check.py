@@ -314,6 +314,19 @@ Vloop out fb 0
                 with self.assertRaises(WorkerError):
                     validate_reply(broken, broken["case"], str(path), case._analysis, "", True)
 
+    def test_sampling_policy(self):
+        path = Path("scope.cir")
+        path.write_text(".param z=agauss(0,1,1)\nV1 x 0 {z-z}\n.op\n.measure diff v(x)\n")
+        with study(path, mirch=MIRCH, record=True, seed=2, sampling="ngspice47") as sample:
+            native = sample.sampling("native")
+            with self.assertRaises(ValueError):
+                sample.sampling("guess")
+            a,b,c = ask_many([sample, native, sample],jobs=2)
+            self.assertEqual(b.value("diff","V"), 0)
+            self.assertNotEqual(a.value("diff","V"), 0)
+            self.assertEqual(a.value("diff","V"), c.value("diff","V"))
+            self.assertEqual(a.row["record"]["request"]["sampling"], "ngspice47")
+
     def test_seed(self):
         from copy import deepcopy
         from mirch._worker import validate_reply

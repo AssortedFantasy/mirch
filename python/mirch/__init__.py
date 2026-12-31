@@ -119,6 +119,13 @@ class Design:
     _experiment: str = ""
     _analysis: tuple[str, ...] = ()
     _seed: int | None = None
+    _sampling: str = "native"
+
+    def sampling(self, policy: str) -> "Design":
+        """Choose how imported and native SPICE distribution parameters bind."""
+        if policy not in ("native", "ngspice47"):
+            raise ValueError("Expected sampling policy native or ngspice47")
+        return replace(self, _sampling=policy)
 
     def seed(self, value: int | None) -> "Design":
         """Sample statistical expressions with this seed. None restores unseeded evaluation."""
@@ -271,7 +278,7 @@ def study(path: str | Path | Circuit, *, mirch: str | Path | None = None, experi
           probes: Mapping[str, str] | None = None,
           osdi: str | Path | Iterable[str | Path] | None = None,
           generic: bool = False, record: bool = False, timeout: float = 120,
-          seed: int | None = None) -> Iterator[Design]:
+          seed: int | None = None, sampling: str = "native") -> Iterator[Design]:
     """Freeze a circuit on the first ask. Reopen to pick up file changes.
 
     Pass mirch=path or use find_mirch() discovery. Supply an explicit path
@@ -281,7 +288,7 @@ def study(path: str | Path | Circuit, *, mirch: str | Path | None = None, experi
     """
     if isinstance(path, Circuit):
         with path.study(mirch=mirch, experiment=experiment, probes=probes, osdi=osdi, generic=generic,
-                        record=record, timeout=timeout, seed=seed) as design:
+                        record=record, timeout=timeout, seed=seed, sampling=sampling) as design:
             yield design
         return
     if not (timeout > 0 and isfinite(timeout)):
@@ -352,6 +359,8 @@ def study(path: str | Path | Circuit, *, mirch: str | Path | None = None, experi
             args = [f"{name}={value}" for name, value in design.edits]
             if design._experiment:
                 args.extend(["--experiment", design._experiment])
+            if design._sampling != "native":
+                args.extend(["--sampling", design._sampling])
             if design._seed is not None:
                 args.extend(["--seed", str(design._seed)])
             args.extend(questions)
@@ -377,7 +386,7 @@ def study(path: str | Path | Circuit, *, mirch: str | Path | None = None, experi
             pool.close()
             raise
 
-    base = Design(submit, checked).seed(seed)
+    base = Design(submit, checked).seed(seed).sampling(sampling)
     try:
         yield base if experiment is None else base.experiment(experiment)
         if getpid() == pid and count and not closed:
