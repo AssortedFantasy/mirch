@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace mirch {
 namespace {
@@ -109,6 +110,57 @@ J depletion(J v, double cap, double potential, double grade, double knee) {
                 ". Check bipolar junction biases, area and model parameters.");
 }
 
+template<class J>
+J transit_charge(const Device& d, J bc, J forward, J storage) {
+    const auto& m = *d.model.bipolar;
+    if (!m.xtf) return J(m.tf)*storage;
+    J z = m.vtf ? bc/J(1.44*m.vtf) : J(0);
+    if (std::abs(z.v) < 700) {
+        J modulation = m.xtf;
+        if (m.vtf) {
+            double factor = std::exp(z.v);
+            modulation = modulation*compose(z,factor,factor,factor);
+        }
+        if (m.itf) {
+            J u = forward/(forward+J(m.itf));
+            modulation = modulation*u*u;
+        }
+        J q = J(m.tf)*(storage*(J(1)+modulation));
+        if (std::isfinite(q.v) && std::isfinite(q.be) && std::isfinite(q.bc)) return q;
+    }
+
+    // At extreme Vbc/VTF exp(z) alone may overflow or underflow. Factor
+    // it out of the product rule, restoring the scale of each coefficient
+    // independently. Normalize the ITF ratio before squaring it too.
+    J base = J(m.tf)*storage;
+    if (z.v == -std::numeric_limits<double>::infinity()) return base;
+    double shift = z.v + std::log(m.tf) + std::log(m.xtf);
+    J q = storage*compose(z,1,1,1);
+    if (m.itf) {
+        if (!forward.v) return base;
+        J den = forward+J(m.itf);
+        shift += 2*(std::log(forward.v)-std::log(den.v));
+        J u = (forward/J(forward.v))/(den/J(den.v));
+        q = q*u*u;
+    }
+    auto restore = [&](double a) {
+        if (!a) return 0.;
+        double magnitude = std::log(std::abs(a))+shift;
+        if (!(magnitude <= std::log(std::numeric_limits<double>::max())))
+            invalid(d, "TF diffusion charge or derivative out of range (check XTF, VTF and Vbc)");
+        return std::copysign(std::exp(magnitude),a);
+    };
+    q.v = restore(q.v);
+    q.be = restore(q.be);
+    q.bc = restore(q.bc);
+    if constexpr (requires { q.bebe; }) {
+        q.bebe = restore(q.bebe);
+        q.bebc = restore(q.bebc);
+        q.bcbc = restore(q.bcbc);
+    }
+    return base + q;
+}
+
 // On a refined DC pass, retain both reverse junction currents until
 // after subtraction. At an open emitter the transport and base flows
 // can cancel to much less than a single bit of either junction.
@@ -172,26 +224,11 @@ IntrinsicBipolar<J> eval_intrinsic(const Device& d, const Vec& x, const DCNodes*
     J transport = (forward-reverse)*inverse_charge;
     J qbe = depletion(be,m.cje,m.vje,m.mje,m.fc);
     J qbc = depletion(bc,m.cjc,m.vjc,m.mjc,m.fc) + J(m.tr)*reverse;
-    if (m.tf) {
-        J storage = forward;
-        if (be.v > 0) {
-            storage = storage*inverse_charge;
-            if (m.xtf) {
-                J modulation = m.xtf;
-                if (m.vtf) {
-                    J z = bc/J(1.44*m.vtf);
-                    double factor = std::exp(z.v);
-                    modulation = modulation*compose(z,factor,factor,factor);
-                }
-                if (m.itf) {
-                    J u = forward/(forward+J(m.itf));
-                    modulation = modulation*u*u;
-                }
-                storage = storage*(J(1)+modulation);
-            }
-        }
-        qbe = qbe + J(m.tf)*storage;
-    }
+    // SPICE applies the base-charge correction and transit modulation
+    // only for positive Vbe. At zero the Jacobian is the left derivative.
+    if (m.tf)
+        qbe = qbe + (be.v > 0 ? transit_charge(d,bc,forward,forward*inverse_charge)
+                              : J(m.tf)*forward);
     J ic = transport-ibr, ib = ibf+ibr, ie = J(0)-transport-ibf;
     if (wide && be.v <= 0 && bc.v <= 0) {
         Wide vbe = wide->wide_drop(b,e)*sign, vbc = wide->wide_drop(b,c)*sign;

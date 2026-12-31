@@ -139,6 +139,26 @@ are unsupported. Unrecognized model options are errors. See the
 [ngspice model description](https://ngspice.sourceforge.io/docs/ngspice-html-manual/manual.xhtml#magicparlabel-9009)
 for background.
 
+### Transit time at cutoff and saturation
+
+For VBE ≤ 0 the TF charge is TF × IF, with IF the signed forward junction
+current. Positive VBE also applies the inverse base charge and XTF correction.
+At zero, charge is continuous but the two slopes can differ. AC uses the
+nonpositive side at exactly zero, as does ngspice 42. A centered charge
+difference across zero averages both slopes. In Zepto Z3-09 with IS=10 fA,
+TF=1 µs, VAF=50 V, XTF=5, VTF=10 V and VC=5 V, the right slope is
+1.1 × (1 + 5 exp(−5/14.4)) times the left. At 1 MHz a 1 V AC drive gives
+−2.42923 pA imaginary base-source current at zero and −12.11352 pA at
++10 nV. [The device check](check.cpp) tests both one-sided slopes.
+
+In deep saturation exp(VBC/(1.44 VTF)) can exceed binary64. Mirch rescales
+the modulated charge and its derivatives without clipping the exponential.
+Zepto Z3-10 with VBE=0.75 V, VBC=1.5 V, IS=10 fA, TF=100 ps, XTF=10 and
+VTF=1 mV asks for about 9.62e441 C per unit area. This still fails with
+`E_DEVICE`. [The range check](check.py) also holds the biases and VTF fixed
+and reduces the prefactor. It verifies the AC current and its collector
+bias derivative against the charge law.
+
 ## What a second simulator can check
 
 ```sh

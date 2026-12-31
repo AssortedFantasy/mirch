@@ -111,7 +111,41 @@ Q1 c b 0 q
         raise ValueError(proc.stdout)
 
 
+def check_transit_range(exe):
+    # Zepto Z3-10. Keep Vbc/VTF fixed while reducing the other factors
+    # enough to bring the final charge and its derivatives back in range.
+    deck = """Vb b 0 0.75 ac 1
+Vc c 0 -0.75
+Q1 c b 0 q
+.model q npn (is=1e-14 tf=100p xtf=10 vtf=0.001)
+.ac freq=1Meg
+.measure ib i(Vb) imag
+"""
+    proc = subprocess.run([exe, "--generic", "-"], input=deck, capture_output=True,
+                          text=True, timeout=10)
+    error = json.loads(proc.stdout).get("error", {})
+    if not proc.returncode or error.get("code") != "E_DEVICE" or "VTF" not in error["message"]:
+        raise ValueError(proc.stdout)
+    deck = deck.replace("tf=100p xtf=10", "tf=1e-100 xtf=1e-190 itf=1e85")
+    proc = subprocess.run([exe, "sensitivity", "--json", "--wrt", "Vc.dc", "-"],
+                          input=deck, capture_output=True, text=True, timeout=10)
+    row = json.loads(proc.stdout)
+    if proc.returncode or row["status"] != "ok":
+        raise ValueError(f"{deck}\n{row}")
+    # Here IF/(IF+ITF) equals IF/ITF to machine precision. The modulated
+    # term dominates and scales as IF^3 exp(Vbc/s). Vc varies only Vbc.
+    f = 1e-14*math.expm1(0.75/VT)
+    s = 0.00144
+    q = 1e-100*f*math.exp(1.5/s+math.log(1e-190))*(f/1e85)**2
+    ib = -2*math.pi*1e6*q*(3*(1+1e-14/f)/VT+1/s)
+    result = row["results"]["ib"]
+    close("modulated base AC current", result["value"], ib, 2e-12*abs(ib))
+    close("collector bias derivative", result["derivatives"]["Vc.dc"],
+          -ib/s, 2e-12*abs(ib/s))
+
+
 def main(exe, report):
+    check_transit_range(exe)
     check_temperature_range(exe)
     source = (Path(__file__).parent / "cases/coupled.cir").read_text()
     check_coupling(exe, source, 1.15147)

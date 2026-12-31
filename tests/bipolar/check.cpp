@@ -56,6 +56,34 @@ double partial(const Entries& jac, int row, int col) {
     return sum;
 }
 
+void transit_knee() {
+    // At Vbe=0 the diffusion charge is continuous but has distinct
+    // one-sided slopes. Compare each to the corresponding charge step.
+    for (auto kind : {Kind::NPN,Kind::PNP}) {
+        auto c = intrinsic(kind,1,1,27);
+        auto model = std::make_shared<Bipolar>();
+        model->is = 1e-14;
+        model->tf = 1e-6;
+        model->vaf = 50;
+        model->xtf = 5;
+        model->vtf = 10;
+        c.devices.front().model.bipolar = model;
+        input::expand_bipolar(c);
+        double sign = kind == Kind::NPN ? 1 : -1;
+        double vt = c.devices.front().model.bipolar->vt;
+        double left = 1e-20/vt;
+        double right = left*1.1*(1+5*std::exp(-5./14.4));
+        constexpr double h = 1e-9;
+        for (double v : {-h,0.,h}) {
+            System s;
+            stamp(c,{sign*5,sign*v,0,0},0,s);
+            double slope = v > 0 ? right : left;
+            close("one-sided diffusion slope",partial(s.dq,1,1),slope,5e-8*slope);
+            close("one-sided diffusion charge",s.q[1],sign*v*slope,3e-8*h*slope);
+        }
+    }
+}
+
 void temperature_range() {
     // Both the common IS multiplier and beta underflow before scaling.
     // NE=NC=1 makes ISE*BF and ISC*BR follow the transport law exactly.
@@ -136,6 +164,7 @@ void check(const Circuit& c, const Vec& x) {
 
 int main() {
     temperature_range();
+    transit_knee();
     // Cutoff, active, high injection, saturation and reverse active.
     for (auto [vbe,vbc] : {std::pair{-0.12,-0.4}, {0.63,-2.7}, {0.83,-2.0},
                            {0.77,0.68}, {-0.26,0.68}, {0.15,0.1}}) {
