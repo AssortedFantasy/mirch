@@ -51,7 +51,7 @@ def notices(ng, stage):
 
 
 def build(args, scratch):
-    tag = PLATFORMS[platform.system(), platform.machine()]
+    tag = "win_amd64" if args.windows else PLATFORMS[platform.system(), platform.machine()]
     name = f"mirch-{VERSION}-{tag}"
     stage = scratch / name
     stage.mkdir()
@@ -59,8 +59,13 @@ def build(args, scratch):
     notices(args.ngspice, stage)
     for dirname in ("bin", "lib", "examples"):
         (stage / dirname).mkdir()
-    shutil.copy2(args.build / "mirch-models", stage / "bin/mirch")
-    suffix = "dylib" if sys.platform == "darwin" else "so"
+    if args.windows:
+        shutil.copy2(args.build / "mirch.exe", stage / "bin")
+        shutil.copyfile(args.mingw_notice, stage / "licenses/mingw-w64.txt")
+        suffix = "dll"
+    else:
+        shutil.copy2(args.build / "mirch-models", stage / "bin/mirch")
+        suffix = "dylib" if sys.platform == "darwin" else "so"
     shutil.copy2(args.build / ("libmirch." + suffix), stage / "lib")
     shutil.copy2(ROOT / "lib/mirch.h", stage / "lib")
     shutil.copy2(ROOT / "models/bsim4/mirror.cir", stage / "examples")
@@ -70,8 +75,11 @@ def build(args, scratch):
     shutil.copy2(ROOT / "examples/pss/track_hold.cir", stage / "examples")
     shutil.copy2(ROOT / "packaging/README.md", stage)
     args.dist.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(args.dist / (name + ".tar.gz"), "w:gz") as archive:
-        archive.add(stage, arcname=name)
+    if args.windows:
+        shutil.make_archive(str(args.dist / name), "zip", scratch, name)
+    else:
+        with tarfile.open(args.dist / (name + ".tar.gz"), "w:gz") as archive:
+            archive.add(stage, arcname=name)
 
     # Let setuptools construct the entry point and Python metadata. The
     # native payload uses ctypes and exec, with no CPython extension ABI.
@@ -92,8 +100,13 @@ def build(args, scratch):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--build", type=Path, default=ROOT / "out")
+    parser.add_argument("--windows", action="store_true")
+    parser.add_argument("--mingw-notice", type=Path, default=Path("/usr/share/doc/mingw-w64-common/copyright"))
+    parser.add_argument("--build", type=Path)
     parser.add_argument("--ngspice", type=Path, default=ROOT / "out/model-sources/ngspice")
     parser.add_argument("--dist", type=Path, default=ROOT / "dist")
     with tempfile.TemporaryDirectory(dir=ROOT / "out") as work:
-        build(parser.parse_args(), Path(work))
+        args = parser.parse_args()
+        if args.build is None:
+            args.build = ROOT / ("out/windows" if args.windows else "out")
+        build(args, Path(work))

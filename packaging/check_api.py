@@ -24,14 +24,14 @@ else:
     assert package == kit / "python/mirch", package
     runtime = kit
 assert mirch.__version__ == version
-assert mirch.find_mirch() == runtime / "bin/mirch"
+assert mirch.find_mirch() == runtime / "bin" / ("mirch.exe" if sys.platform == "win32" else "mirch")
 
 # Exercise the exact published example, including implicit library discovery.
 readme = (runtime / "README.md").read_text(encoding="utf8")
 exec(readme.split("```python\n")[1].split("```")[0])
 assert math.isclose(voltage[0], 2/3, rel_tol=1e-10)
 assert math.isclose(jacobian[0], -2/9000, rel_tol=1e-10)
-library = "libmirch.dylib" if sys.platform == "darwin" else "libmirch.so"
+library = {"win32": "libmirch.dll", "darwin": "libmirch.dylib"}.get(sys.platform, "libmirch.so")
 assert Path(sim._lib._name) == runtime / "lib" / library
 assert (runtime / "lib" / library).read_bytes() == (kit / "lib" / library).read_bytes()
 with mirch.NativeSession(runtime / "examples/mirror.cir", ["Vout.dc"], {"drain": "A"}) as mirror:

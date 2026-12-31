@@ -1,0 +1,83 @@
+name: Windows packages
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      qualified_run:
+        type: string
+        default: ""
+      publishing:
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  cross:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Select the Windows packages from the qualified release run
+        if: inputs.publishing
+        env:
+          RUN_ID: ${{ inputs.qualified_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main && "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
+            jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              .path == ".github/workflows/release.yml" and .event == "workflow_dispatch" and
+              .head_repository.full_name == $repo and .head_branch == "main" and
+              .head_sha == $sha and .conclusion == "success"'
+          gh run download "$RUN_ID" --name mirch-windows-x64 --dir dist
+      - name: Cross-build the CLI, DLL, ZIP and wheel
+        if: ${{ !inputs.publishing }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix
+          python -m pip install build wheel twine
+          for try in 1 2 3; do
+            python packaging/prepare.py --windows --fetch && break
+            test "$try" -lt 3
+            sleep 5
+          done
+          make -sj4 -f packaging/windows.mk
+          for binary in out/windows/mirch.exe out/windows/libmirch.dll; do
+            x86_64-w64-mingw32-objdump -p "$binary" | grep 'DLL Name:' | tee imports
+            if grep -Eiv ' (bcrypt|kernel32|msvcrt)\.dll$' imports; then exit 1; fi
+          done
+          python packaging/bundle.py --windows
+          python -m twine check --strict dist/*.whl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mirch-windows-x64
+          path: dist/*
+          if-no-files-found: error
+
+  verify:
+    runs-on: windows-2025
+    needs: cross
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: mirch-windows-x64
+          path: dist
+      - run: python -m pip install uv
+      - name: Test native Windows executable, Python CLI, study workers and DLL
+        run: python packaging/check.py

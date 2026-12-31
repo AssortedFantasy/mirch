@@ -39,10 +39,14 @@ For [routed wires](https://github.com/AssortedFantasy/mirch/blob/main/docs/spef.
 archive includes a pair of lines and a sampled-noise example. From its root,
 try `bin/mirch run examples/pair.cir` for the 149.13 ps crossing.
 
-Packages target Linux (glibc 2.28+, x86-64 and ARM64) and Apple Silicon
-(macOS 15+). Linux uses the OpenSSL 3 runtime for hashes including
-`--version` and `--record`. The command and shared library include BSIM4
-and support explicitly supplied native OSDI modules. Only load modules
+The command and shared library include BSIM4. On Windows x64 use
+`bin\\mirch.exe` from the ZIP or the Python wheel. The archive looks for
+`python.exe` on PATH for helper commands. Set `MIRCH_PYTHON` to an absolute
+interpreter path to choose one. The pip launcher uses its own interpreter.
+
+Linux (glibc 2.28+, x86-64 and ARM64) and Apple Silicon (macOS 15+)
+also support explicitly supplied native OSDI modules. Linux uses the
+OpenSSL 3 runtime for hashes including `--version` and `--record`. Only load modules
 you trust. PDKs and compiled Verilog-A modules are separate.
 
 [Examples and documentation](https://github.com/AssortedFantasy/mirch)

@@ -14,9 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
 DIST = Path(sys.argv[1] if len(sys.argv) > 1 else "dist").resolve()
 wheel, = DIST.glob("*.whl")
-archive, = DIST.glob("*.tar.gz")
+windows = sys.platform == "win32"
+extension = ".zip" if windows else ".tar.gz"
+archive, = DIST.glob("*" + extension)
 tag = wheel.name.removeprefix(f"mirch-{VERSION}-py3-none-").removesuffix(".whl")
-assert archive.name == f"mirch-{VERSION}-{tag}.tar.gz", (archive, wheel)
+assert archive.name == f"mirch-{VERSION}-{tag}{extension}", (archive, wheel)
+assert (tag == "win_amd64") == windows
 
 
 def check(work):
@@ -32,26 +35,29 @@ def check(work):
             raise RuntimeError(f"{args} exited {p.returncode}, expected {status}\n{p.stderr}\n{p.stdout[:1000]}")
         return p.stdout
 
-    run("tar", "-xzf", archive)
-    kit = work / archive.name.removesuffix(".tar.gz")
+    shutil.unpack_archive(archive, work)
+    kit = work / archive.name.removesuffix(extension)
+    binary = kit / "bin" / ("mirch.exe" if windows else "mirch")
+    if windows:
+        assert (kit / "licenses/mingw-w64.txt").is_file()
     mirror = kit / "examples/mirror.cir"
     rc = kit / "examples/filter.mi"
     sensor = work / "sensor input.cir"
     shutil.copyfile(ROOT / "examples/import_spice/sensor.cir", sensor)
     readme = (kit / "README.md").read_text(encoding="utf8")
     divider = readme.split("<<'EOF'\n")[1].split("EOF\n")[0]
-    digest = hashlib.sha256((kit / "bin/mirch").read_bytes()).hexdigest()
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
     run(sys.executable, "-I", "-m", "venv", "pip-env")
-    python = work / "pip-env/bin/python"
+    python = work / ("pip-env/Scripts/python.exe" if windows else "pip-env/bin/python")
     run(python, "-I", "-m", "pip", "install", "--no-index", "--no-cache-dir", wheel)
     run(python, "-I", "-m", "pip", "check")
-    cli = python.with_name("mirch")
+    cli = python.with_name("mirch.exe" if windows else "mirch")
     assert "_runtime" not in run(cli, "--help")
     assert "sky130" in run(cli, "pdk", "list", PATH=str(work))
-    for command in ((kit / "bin/mirch",), (cli,),
+    for command in ((binary,), (cli,),
                     ("uvx", "--isolated", "--no-config", "--offline", "--no-index", "--find-links", DIST, "mirch")):
         info = json.loads(run(*command, "--version", "--json"))
-        assert info["version"] == VERSION and info["models"]["bsim4"] and info["models"]["osdi"], info
+        assert info["version"] == VERSION and info["models"]["bsim4"] and info["models"]["osdi"] == (not windows), info
         assert info["sha256"] == digest, (command, info)
         result = json.loads(run(*command, "run", mirror, "--json"))["results"]
         assert math.isclose(result["drain"]["value"], -95.85622e-6, rel_tol=1e-5)
@@ -60,7 +66,16 @@ def check(work):
         assert math.isclose(data["results"]["rise"]["value"], math.log(9)*1e-6, rel_tol=1e-4)
         run(*command, "plot", "charge.npy", "-o", "plot.html")
         assert (work / "plot.html").stat().st_size > 1000
-        for file in ("charge.npy", "plot.html"):
+        # Reusing the same trace path must preserve the first result.
+        for ext in ("npy", "raw", "csv"):
+            name = "charge." + ext
+            command_args = (*command, "run", rc, "--experiment", "charge", "--json", "--trace", name)
+            if ext != "npy":
+                run(*command_args)
+            first = (work / name).read_bytes()
+            assert first and json.loads(run(*command_args, status=1))["error"]["code"] == "E_IO"
+            assert (work / name).read_bytes() == first
+        for file in ("charge.npy", "charge.raw", "charge.csv", "plot.html"):
             (work / file).unlink()
         assert "sky130" in run(*command, "pdk", "list")
         answer = json.loads(run(*command, "run", "-", "--json", stdin=divider))
@@ -78,7 +93,7 @@ def check(work):
 
     # Exercise the installed SPEF helper and its private Python imports.
     pair = kit / "examples"
-    for binary in (cli, kit / "bin/mirch"):
+    for binary in (cli, binary):
         wires = run(binary, "spef", pair / "pair.spef", "--emit", "pair")
         deck = (pair / "pair.cir").read_text().replace('.include "pair.inc"', wires)
         edge = json.loads(run(binary, "run", "-", "--json", stdin=deck))["results"]["edge"]

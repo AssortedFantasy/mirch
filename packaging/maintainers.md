@@ -7,7 +7,7 @@
 2. Run [Release](../.github/workflows/release.yml) with **publish_version**
    blank for a dry run. Each runner builds one solver and shared library,
    packs both formats, checks the wheel metadata, and exercises the archive,
-   pip and uvx from outside the checkout. The three jobs upload artifacts
+   pip and uvx from outside the checkout. The four targets upload artifacts
    for inspection. The build scripts use Python 3.12.
    Download the artifacts with `gh run download RUN_ID --dir candidate`.
    Use [the release checks](../bench/qualification/README.md) to compare
@@ -28,3 +28,22 @@ If a job fails after staging, inspect both the draft and the PyPI files
 before retrying. Re-run only failed jobs when possible so each published
 wheel matches the staged bytes. PyPI filenames cannot be reused. A changed
 build after a successful upload requires a new version.
+
+## Windows x64
+
+Run [Windows packages](../.github/workflows/windows.yml) on its own for a
+non-publishing rehearsal. Release requires the same checks on the exact
+wheel and ZIP that will ship. The Linux builder needs Python 3.12 with
+build and wheel, GNU Make and Ubuntu's g++-mingw-w64-x86-64-posix package.
+
+```sh
+python3 packaging/prepare.py --windows --fetch
+make -j4 -f packaging/windows.mk
+python3 packaging/bundle.py --windows
+```
+
+Transfer the two files in dist to a Windows x64 machine with Python 3.12
+and uv. From the same source revision run `python packaging/check.py`.
+Keep dist free of other packages during this test. The ZIP and wheel
+include BSIM4. Windows OSDI support requires a separate loader and native
+model builds.
