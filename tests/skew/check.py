@@ -1,4 +1,4 @@
-"""Analytic continuous RC and exact rational PWL checks for --skew."""
+"""Analytic continuous RC/RLC and exact rational PWL checks for --skew."""
 
 from fractions import Fraction as Q
 import cmath
@@ -87,13 +87,10 @@ C1 out 0 1p
     assert data["lower"]-1e-14 <= exact <= data["upper"]+1e-14, (data, exact)
 
 
-def ringing(binary):
-    # Two opposed ramps at the ends of a series RLC network. Delaying
-    # one by half the damped period aligns its crest with the first trough.
-    deck = Path(__file__).with_name("ringing.cir").read_text()
-    fixed = run(binary, deck, "--gap", "1u")
-    assert fixed["lower"] <= 0 <= fixed["upper"] < 1e-6, fixed
-    damp, d = .1, .1  # time in ns
+def damped_ramp(damp, d):
+    # Average the series RLC step response over a unit ramp of duration
+    # d in units of sqrt(LC). After the ramp, the derivative vanishes
+    # when the averaged exponential is real.
     omega = math.sqrt(1-damp*damp)
     pole = complex(-damp,omega)
     average = (cmath.exp(pole*d)-1)/(pole*d)
@@ -102,6 +99,43 @@ def ringing(binary):
 
     def response(t):
         return 1 - (complex(1,-damp/omega)*cmath.exp(pole*(t-d))*average).real
+
+    return crest, lag, response
+
+
+def long_ringdown(binary):
+    # sqrt(LC) = 100 ps, sqrt(L/C) = 100 ohms. In the late window the
+    # eighth crest precedes the start unless the ramp is delayed.
+    for resistance, start, cycles in [(10, 0, 0), (50, 0, 0), (10, 4.8, 7)]:
+        deck = f"""V1 a 0 pwl(0 0 100p 1)
+R1 a x {resistance}
+L1 x out 10n
+C1 out 0 1p
+.tran to=5n
+.measure peak v(out) max from={start}n to=5n
+"""
+        crest, lag, response = damped_ramp(resistance/200, 1)
+        expected = response(crest+2*cycles*lag)
+        options = ["--delay", "V1=0:100p"] if cycles else []
+        got = run(binary, deck, "--gap", "1n", *options)
+        assert got["lower"] <= expected <= got["upper"], (expected, got)
+        assert got["upper"]-got["lower"] <= 1e-9, got
+        w = got["witness"]
+        delay, = w["delays"].values()
+        assert start*1e-9 <= w["time"] <= 5e-9 and 0 <= delay <= 1e-10, w
+        if not cycles:
+            assert delay == 0, w
+        replay = response((w["time"]-delay)*1e10)
+        assert w["lower"]-1e-14 <= replay <= w["upper"]+1e-14, (w, replay)
+
+
+def ringing(binary):
+    # Two opposed ramps at the ends of a series RLC network. Delaying
+    # one by half the damped period aligns its crest with the first trough.
+    deck = Path(__file__).with_name("ringing.cir").read_text()
+    fixed = run(binary, deck, "--gap", "1u")
+    assert fixed["lower"] <= 0 <= fixed["upper"] < 1e-6, fixed
+    crest, lag, response = damped_ramp(.1, .1)  # time in ns
 
     for port, expected in [("Va", response(crest)-response(crest+lag)),
                            ("Vb", response(crest))]:
@@ -227,6 +261,7 @@ R2 x 0 1
 if __name__ == "__main__":
     rc(sys.argv[1])
     ringing(sys.argv[1])
+    long_ringdown(sys.argv[1])
     correlated(sys.argv[1])
     rational(sys.argv[1])
     adverse(sys.argv[1])

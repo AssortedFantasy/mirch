@@ -78,7 +78,12 @@ input failed. A successful solve can therefore have decision `fail`.
    widens outwards and the global voltage gap applies at either precision.
    On a slab with `‖H Δt‖∞ ≤ 1/4`, Taylor degree 18 has
    omitted row norm at most `2 (1/4)^19 / 19!` times the initial row norm.
-   Matrix propagation and integration include this tail.
+   Matrix propagation and integration include this tail. Repeatedly
+   enclosing a rotating row in an axis-aligned box can make the box
+   grow even as the circuit rings down. Square the enclosed transition
+   matrix to cover 2, 4, 8, … slabs. To reach slab j, advance from
+   slab j − 2ᵏ where 2ᵏ is the largest power of two dividing j. This
+   limits the depth of successive interval products to O(log j).
 3. For observation time t and independent delay windows [Lᵢ,Uᵢ],
    group the responses sharing a launch first. Then the maximum
    deviation is the **sum** of group maxima over ages
@@ -112,6 +117,13 @@ python3 tests/skew/scale.py out/mirch --repeat 5 --output out/skew-results.json
 
 [Checks](check.py) include the analytic case, current injection, minima,
 bad inputs and exact rational randomized PWL envelopes and witnesses.
+The `long_ringdown` check drives a 10 Ω, 10 nH, 1 pF series circuit
+with a 100 ps ramp. At d643c49 the 5 ns window failed even at a 1 V
+gap. Averaging the damped step over the ramp predicts a first crest of
+1.8193104447002 V. With squared transitions a 1 nV request enclosed
+that crest within 74 pV and the eighth crest within 53 pV when a delay
+of up to 100 ps could shift it into the 4.8–5 ns window.
+
 The [script](scale.py) splits the direct coupling into independently
 timed aggressors. For 129 drivers it varies each ramp duration. For
 16,385 drivers it repeats a shape. Every optimum in this table required

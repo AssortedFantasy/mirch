@@ -1,6 +1,7 @@
 #include "skew/response.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <functional>
 #include <map>
 
@@ -319,15 +320,30 @@ Impulse::Impulse(const Network& net,double stop) {
             transition[i][j]=value;
         }
     }
+    // Boxing a rotating row at every step can amplify interval widths
+    // exponentially even for a decaying mode. Enclose T^(2^k) by squaring
+    // and reach slab j from j with its low bit cleared. This gives a
+    // logarithmic depth of interval products for each row.
+    vector<Matrix> powers;
+    powers.push_back(std::move(transition));
     Row v=net.probe, integral(n);
-    for (int j=0; dt*j<stop; ++j) {
+    for (unsigned j=0; dt*j<stop; ++j) {
+        if (j) {
+            size_t k=std::countr_zero(j);
+            if (k==powers.size()) {
+                Matrix square;
+                for (const Row& row : powers.back())
+                    square.push_back(multiply(row,powers.back()));
+                powers.push_back(std::move(square));
+            }
+            v=multiply(slabs[j & (j-1)].coefficients[0],powers[k]);
+        }
         Slab s{integral,coefficients(v,a),up(norm(v)*remainder)};
         for (int i=0; i<n; ++i) {
             Box u(-s.tail,s.tail);
             for (int k=0;k<=order;++k) u+=s.coefficients[k][i]/(k+1);
             integral[i]+=dt*u;
         }
-        v=multiply(v,transition);
         slabs.push_back(std::move(s));
     }
 }
