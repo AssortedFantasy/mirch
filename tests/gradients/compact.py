@@ -197,22 +197,48 @@ M1 d g 0 0 core w=600n l=180n
 .tran to=500p maxstep=.25p rtol=2e-4 atol=1e-7
 .measure gate i(Vg) integral
 """
-    probe = gradient(gate,geometry=True)
-    # Stage quadrature and the discrete adjoint need the SDIRK2 mesh.
+    # With no leakage the integral into the source equals Qg(0)-Qg(T).
+    # Obtain both endpoints from static bias, independent of any time grid.
+    def stored(*edit, start=.25, end=.85):
+        def charge(v):
+            text = gate.split(".tran")[0].replace(gate.splitlines()[1], f"Vg g 0 {v}") + ".op\n"
+            bias = run(args,text,"bias","--json",edit=edit)
+            return bias["devices"]["M1"]["terminals"]["g"]["q"]
+        return charge(start)-charge(end)
+
+    expected = stored()
+    assert expected < -1e-15
     forward = run(args,gate,"--generic",edit=("tran.method=sdirk2",))
-    assert forward["stats"]["jump_quadratures"] == {"gate":2}
-    assert probe["results"]["gate"]["value"] == forward["results"]["gate"]["value"]
-    assert run(args,gate)["stats"]["method"] == "sdirk2"
-    projected = run(args,gate,edit=("tran.method=bdf",))
-    assert math.isclose(probe["results"]["gate"]["value"],
-                        projected["results"]["gate"]["value"], rel_tol=2e-4)
-    assert set(probe["parameters"]) == {"M1.w","M1.l"}
-    for field, value in probe["parameters"].items():
-        actual = probe["results"]["gate"]["derivatives"][field]*value
-        a,b = [run(args,gate,"--generic",edit=(f"{field}={value*(1+z*STEP):.17g}",))
-               for z in (-1,1)]
-        ref = (b["results"]["gate"]["value"]-a["results"]["gate"]["value"])/(2*STEP)
-        assert abs(ref) > 1e-16 and math.isclose(actual,ref,rel_tol=.001), (actual,ref)
+    assert forward["stats"]["method"] == run(args,gate)["stats"]["method"] == "sdirk2"
+    assert math.isclose(forward["results"]["gate"]["value"], expected, rel_tol=2e-7)
+    for flags, edit in [(("--stage-charge",), ()), ((), ("tran.method=bdf",))]:
+        projected = run(args,gate,*flags,edit=edit)
+        assert math.isclose(projected["results"]["gate"]["value"], expected, rel_tol=2e-7)
+    reverse = gate.replace("maxstep=.25p", "maxstep=20p").replace(
+        "Vg g 0 pwl(0 .25 50p .25 300p .85 500p .85)", "Vg 0 g pwl(0 -.25 50p -.25 300p -.85 500p -.85)")
+    for sign, text in [(1,gate), (-1,reverse)]:
+        probe = gradient(text,geometry=True)
+        result = probe["results"]["gate"]
+        assert math.isclose(result["value"], sign*expected, rel_tol=1e-9), result
+        assert set(probe["parameters"]) == {"M1.w","M1.l"}
+        for field, value in probe["parameters"].items():
+            actual = result["derivatives"][field]*value
+            a,b = [stored(f"{field}={value*(1+z*STEP):.17g}") for z in (-1,1)]
+            ref = sign*(b-a)/(2*STEP)
+            assert abs(ref) > 1e-16 and math.isclose(actual,ref,rel_tol=1e-5), (actual,ref)
+
+    # Clip both ends inside the ramp. Only complete steps get both stage
+    # weights. A second observation must leave the full integral unchanged.
+    window = gate + ".measure part i(Vg) integral from=125.111p to=256.222p\n"
+    both = gradient(window,geometry=True)["results"]
+    assert math.isclose(both["gate"]["value"], expected, rel_tol=1e-9)
+    for field, value in (("M1.w",600e-9), ("M1.l",180e-9)):
+        def part(z):
+            return stored(f"{field}={value*(1+z*STEP):.17g}",
+                          start=.25+.6*(125.111-50)/250, end=.25+.6*(256.222-50)/250)
+        assert math.isclose(both["part"]["value"],part(0),rel_tol=1e-6)
+        assert math.isclose(both["part"]["derivatives"][field]*value,
+                            (part(1)-part(-1))/(2*STEP),rel_tol=2e-5)
 
     # Typed requests can combine events and charge from a different
     # hierarchy without reconstructing the derivative in the caller.

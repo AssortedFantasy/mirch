@@ -81,7 +81,7 @@ private:
         bool factored = false;
     };
     std::unique_ptr<AffineAdjoint> adjoint;
-    bool prescribed_terminals(const Circuit&);
+    void terminal_projection(const Circuit&);
     bool affine(const Circuit&, vector<int>* mapping, Use);
     bool controlled(const Circuit&, vector<int>* mapping);
     bool voltage_jumps(const Circuit&);
@@ -90,6 +90,7 @@ public:
     explicit SlopeCorners(const Circuit& c, Use use = Use::Transient)
         : SlopeCorners(c,nullptr,use) {}
     ~SlopeCorners();
+    static bool prescribed_terminals(const Circuit&);
     bool update(double t, Vec&, Stats&);
     bool fixes_current() const { return !currents.ramps.empty(); }
     void current_constraints(Vec& rhs, const Vec* dx, double dt) const;

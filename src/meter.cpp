@@ -849,9 +849,7 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
                 a == begin && b == t && b > a) {
                 mean = mos->mean(circuit.devices[q.device_current])/q.current_copies;
                 if (gap) ++r.jump_quadratures;
-            } else if (mean_currents && q.current && !q.power && b > a) {
-                if (a != begin || b != t)
-                    throw Error("E_TRACE", "Cannot clip a stage current average for " + q.name);
+            } else if (mean_currents && b > a && stage_segment(q,begin,t)) {
                 mean = read(*mean_currents,q);
             } else if (gap) {
                 mean = arrivals[j].stage_mean;

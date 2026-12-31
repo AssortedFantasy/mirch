@@ -386,8 +386,10 @@ struct Point {
 
 // A successful affected integral used both SDIRK stages on this complete
 // interval. Clipped unresolved intervals have no value to differentiate.
-bool stage_integral(const Point& p, const Query& q) {
-    return q.metric == Metric::Integral && !p.jumps.empty() && read(p.jumps,q) != 0;
+bool stage_integral(const Point& start, const Point& end, const Query& q, bool prescribed) {
+    return q.metric == Metric::Integral &&
+           ((prescribed && Meter::stage_segment(q,start.t,end.t)) ||
+            (!end.jumps.empty() && read(end.jumps,q) != 0));
 }
 
 // Meter chooses a knot on a piecewise linear trace. For a unique interior
@@ -458,7 +460,7 @@ std::optional<size_t> extremum_index(const Circuit& c, const vector<Point>& poin
 
 // Differentiate Meter's observation on the frozen accepted time grid.
 // Sign and selection were resolved in the forward run.
-Vec weights(const Circuit& c, const vector<Point>& points, const Query& q, Result& r) {
+Vec weights(const Circuit& c, const vector<Point>& points, const Query& q, Result& r, bool prescribed) {
     if (r.status != "ok") return {};
     Vec w(points.size());
     if (q.metric == Metric::Min || q.metric == Metric::Max) {
@@ -507,7 +509,7 @@ Vec weights(const Circuit& c, const vector<Point>& points, const Query& q, Resul
         if (q.metric == Metric::Integral) {
             double lo = std::max(a.t, q.from), hi = std::min(b.t, q.to);
             if (hi <= lo) continue;
-            if (stage_integral(b,q)) {
+            if (stage_integral(a,b,q,prescribed)) {
                 w[i] += gamma*h;
                 continue;
             }
@@ -557,6 +559,7 @@ Vec weights(const Circuit& c, const vector<Point>& points, const Query& q, Resul
 class Reverse {
     const Circuit& c;
     Design& design;
+    const bool prescribed;
     DevicePlan plan{c};
     System sys, single;
     Linear linear;
@@ -719,7 +722,8 @@ class Reverse {
                     if (q.negative >= 0) adj[q.negative] -= r.weights[j];
                 }
                 double gain = r.active ? next_alpha : 0;
-                r.stage_weight = winding < 0 && j && stage_integral(end,q) && end.t > q.from && end.t <= q.to
+                r.stage_weight = winding < 0 && j && stage_integral(points[j-1],end,q,prescribed) &&
+                                 end.t > q.from && end.t <= q.to
                                ? (1-gamma)*(end.t-points[j-1].t) : 0;
                 r.active = r.stage_weight != 0 ||
                            std::any_of(adj.begin(),adj.end(),[](double v){ return v != 0; });
@@ -784,7 +788,7 @@ class Reverse {
     }
 
 public:
-    Reverse(const Circuit& circuit, Design& vars) : c(circuit), design(vars) {
+    Reverse(const Circuit& circuit, Design& vars, bool stages) : c(circuit), design(vars), prescribed(stages) {
         channel.nodes = 4;
         channel.names.resize(4);
         channel.devices.emplace_back().pin = {0,1,2,3};
@@ -800,7 +804,7 @@ public:
         // Limit additional weight and state storage for large query lists.
         constexpr size_t batch = 16;
         for (size_t i=0; i<c.queries.size(); ++i) {
-            Vec w = weights(c,points,c.queries[i],out.values[i]);
+            Vec w = weights(c,points,c.queries[i],out.values[i],prescribed);
             if (w.empty()) continue;
             design.experiment.observation(i,points,c.queries[i],out.values[i]);
             out.gradients[i].assign(out.nominal.size(),0.);
@@ -1080,9 +1084,20 @@ Sensitivity sensitivity(const Circuit& c, bool directed, std::optional<bool> com
     }
     Meter meter(c);
     vector<Point> points;
-    Vec delta, charge_step, jumps;
+    // At prescribed compact terminals the forward solver can reconstruct
+    // instantaneous current from F and dQ/dt. The adjoint retains raw stage
+    // currents instead. Integrate both stages so each step contributes
+    // the actual change in Q, including the first and last ramp steps.
+    const bool prescribed = c.opt.analysis == Analysis::Tran &&
+        std::any_of(c.queries.begin(),c.queries.end(),[](const Query& q) {
+            return q.current && q.area() && q.device_current < 0;
+        }) && SlopeCorners::prescribed_terminals(c);
+    Vec delta, charge_step, jumps, mean(prescribed ? c.size() : 0);
     auto observe = [&](double t, const Vec& x) {
-        meter.sample(t,x);
+        if (prescribed && t > 0)
+            for (int i=c.nodes; i<c.size(); ++i)
+                mean[i] = std::lerp(points.back().x[i]+delta[i],x[i],gamma);
+        meter.sample(t,x,prescribed ? &mean : nullptr);
         points.push_back({t,x,std::move(delta),std::move(charge_step),std::move(jumps)});
         jumps.clear();
     };
@@ -1115,7 +1130,7 @@ Sensitivity sensitivity(const Circuit& c, bool directed, std::optional<bool> com
     detail::PhysicsPartials::Cache bindings;
     if (points.size() >= 128)
         for (auto& p : design.physics) p.bind(bindings);
-    Reverse reverse(c, design);
+    Reverse reverse(c, design, prescribed);
     reverse.solve(points,tangent);
     design.experiment.complete(out);
     out.remove_refused();

@@ -117,6 +117,11 @@ public:
                 return true;
         return false;
     }
+    // The two stage weights integrate a complete step of a solved branch.
+    // A partial window still needs interpolation or an unresolved-jump refusal.
+    static bool stage_segment(const Query& q, double begin, double end) {
+        return q.current && !q.power && q.device_current < 0 && q.from <= begin && end <= q.to;
+    }
     void sample(double t, const Vec& x, const Vec* mean_currents = nullptr);
     void jump(double t, const Vec& right);
     void unresolved(double end, const Vec& exempted, const Vec& mean = {});

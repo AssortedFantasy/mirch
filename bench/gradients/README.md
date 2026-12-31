@@ -202,6 +202,14 @@ transpose differentiates both the storage terms and the gains in
 differentiated KCL and voltage constraints. Mutual terms require a
 positive definite inductance matrix.
 
+On compact devices with all voltages prescribed by independent sources
+and fixed drain-to-source bias, the adjoint integrates source current
+using both SDIRK stages on complete steps. The displacement current then
+telescopes to the change in charge. A clipped step still requires resolved
+interpolation. The [gate ramp](../../tests/gradients/compact.py) checks
+−1.078254944 fC and its width and length derivatives against separate DC
+bias evaluations, then reverses the source and changes the step cap.
+
 Run `python3 tools/test.py cli/gradients` for the winding and amplifier checks.
 
 The adjoint computes a whole row of the objective Jacobian at once. After one forward simulation, the general solver traverses the trajectory in reverse for up to 16 measurements at a time. Each active measurement has its own right hand side. They share stage evaluations and matrix factors. The reported partials treat each resolved R, C, L, channel W and channel L as independent, even if a common name supplied the values. For a shared checked parameter, `--wrt` applies the chain rule to these independent partials. A fixed input voltage and fixed lumped capacitors stay fixed when W changes.
