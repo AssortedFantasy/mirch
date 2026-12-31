@@ -204,6 +204,9 @@ void explain(const Circuit& c, const RunStats& s, const Request& request, std::o
         for (const auto& [method,n] : s.regions)
             out << "  " << n << " x " << method << "  " << reason(method) << '\n';
     }
+    if (!s.hb_order_probe.empty() && s.hb_order_probe != "compared")
+        out << "Higher-order comparison unavailable (" << s.hb_order_probe
+            << "). Check these finite-order results against a settled transient.\n";
     if (!c.nodeset.empty())
         out << "Nodeset voltages only guide the DC search. Check the solved state and try opposite hints.\n";
     if (c.has_parallel) out << "Replicas follow the same history within each synchronized group.\n";

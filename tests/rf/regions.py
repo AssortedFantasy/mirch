@@ -110,7 +110,9 @@ M1 d g 0 0 n w=1u l=1u
     close(third(16384), target, 1e-12)
     loaded = deck.replace('Vd d 0 tone(.599 -.4 1Meg 5.625)', 'Vd s 0 .45\nR1 s d 5')
     loaded = loaded.replace('Vg g 0 .65', 'Vg g 0 tone(.75 .4 1Meg 0)')
-    coarse = phasor(run(loaded), 'third')
+    message = run(loaded, 'E_HB_ORDER')
+    assert 'third_real (k=3, l=0)' in message and 'harmonics=5' in message, message
+    coarse = complex(*map(float, message.split('from (')[1].split(')')[0].split(',')))
     fine = phasor(run(loaded.replace('harmonics=3', 'harmonics=32')), 'third')
     assert abs(coarse) < .007 < target
     close(fine, target, 5e-8)

@@ -10,6 +10,7 @@ struct Stats {
     long long factor_columns = 0;
     double worst_backward_error = 0;
     long long underflow_rows = 0, hb_samples = 0;
+    string hb_order_probe; // nonlinear HB phasor comparison, or reason unavailable
     long long active_states = 0, device_evals = 0;
     long long logic_reused = 0, logic_computed = 0, logic_pruned = 0;
     long long feed_reused = 0, feed_computed = 0;

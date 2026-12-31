@@ -9,18 +9,21 @@ import sys
 
 from reference import diode, mixer, switch
 import regions
+import order
 import lines
 
 HERE = Path(__file__).parent
 
 
-def run(deck, fail=None, method=None):
+def run(deck, fail=None, method=None, probe=None):
     cmd = subprocess.run([sys.argv[1], '-'], input=deck, capture_output=True, text=True)
     result = json.loads(cmd.stdout)
     if fail:
         assert cmd.returncode and result['error']['code'] == fail, (deck, result)
         return result['error']['message']
     assert cmd.returncode == 0 and result['status'] == 'ok', (deck, result)
+    if probe:
+        assert result['stats']['hb_order_probe'] == probe, result
     if method:
         assert result['stats']['method'] == method, result
     return {key: value['value'] for key, value in result['results'].items()}
@@ -627,7 +630,7 @@ M1 d g 0 0 nch w=1u l=1u
     deck = '\n'.join(paths) + body
     run('Vshort d 0 2\n' + deck, 'E_SINGULAR')
     # Four retained unknowns at 23^2 fit, but 25^2 exceed the limit.
-    y = run(deck.replace('=8', '=11'), method='hb-ports')
+    y = run(deck.replace('=8', '=11'), method='hb-ports', probe='E_HB_SIZE')
     close(phasor(y, 'beat'), 1j*math.tau*3e6*100e-9*25e-6)
     run(deck.replace('=8', '=12'), 'E_HB_SIZE')
 
@@ -693,6 +696,7 @@ if __name__ == '__main__':
     coherent_null()
     cutoff()
     regions.check(run, phasor, close)
+    order.check(run, phasor, close)
     lines.check(run, phasor, close)
     current_scale()
     balanced_junction()

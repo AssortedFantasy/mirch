@@ -45,6 +45,40 @@ C1 out 0 159.15494309189535p
   last Jacobian to estimate the correction. This tests quadrature on the
   retained modes. Omitted modes can still affect a spur.
 
+### Does the requested spur move with harmonic order?
+
+Nonlinear HB with measurements repeats the solve with two more harmonics
+on each driven axis. This includes the next odd mode of a symmetric clipper.
+The larger solve starts from the requested orbit with zeros in the added
+modes. It includes charge and flux, and recovers passive nodes and branch
+currents before comparing complex peak phasors. This works even if a
+large DC term would hide changes in the total current power.
+
+A phasor shift exceeding 5% of the larger magnitude plus a numerical
+floor returns `E_HB_ORDER`. The floor is max(1e−9, 8e−4 × rtol) times
+1 V, 1 mA or 1 K according to the probe. This screens gross changes.
+It cannot bound the error of either order. Small shifts can accumulate,
+a weak spur can sit below the floor, and a real or imaginary component
+can be much smaller than the whole phasor. Refine further before making
+a close decision.
+
+The auxiliary solve allows 1,024 coupled real coefficients after port
+reduction. JSON `stats.hb_order_probe` reports `compared` or the error
+code that prevented comparison. For example, `E_HB_COLLISION` can occur
+when only the larger rectangle has coincident frequencies. In that case
+the requested projection remains available and `--explain` warns that
+the comparison was unavailable. An order failure in either solve rejects
+the result. Counters include the cost of the additional solve.
+
+In [the dual storage regression](order.py), the capacitor voltage in
+volts and inductor current in milliamps both obey
+(1 + 6x²) dx/dθ = 3 cos θ − x. Order 3 gives 129.242 − j50.582 mV
+for the third harmonic of the measured voltage. Order 5 moves it to
+143.629 − j52.347 mV. Using 128 phase samples still rejects order 3.
+Order 63 agrees with a separate RK4 integration within 1 nV at
+149.509 − j52.264 mV. A second test solves a cubic load line directly
+at each pair of phases and checks a weak signed mixing product.
+
 **Keep weak drives at a null.** With two opposed 1 A tones at ±90°
 and a 1 fA in-phase tone in parallel on 1 TΩ, the voltage is 1 mV.
 Direct sine and cosine evaluation had left 122 µV of false response.
@@ -58,8 +92,8 @@ of the network solution.
 
 Each independent phase has its own Fourier axis. Moving the RF from
 101 MHz to 100.01 MHz changes the common period from 1 µs to 100 µs.
-Both runs of the MOS example took **81,920 nonlinear phase samples** at
-orders (7, 2). The number of grid points depends on the waveform.
+The MOS example at orders (7, 2) used **81,920 nonlinear phase samples**
+for the requested solve and 237,568 including the order comparison. The number of grid points depends on the waveform.
 
 * The linear path solves G + jωC at each retained signed frequency.
   For the ideal clipped product the LO series is computed independently
@@ -122,7 +156,7 @@ port has a known voltage but an unknown current. Keep one branch current
 in Newton whenever a path of independent voltage sources and inductors
 closes between fixed nodes, including ground. Try reduction even when
 less than half the rows can be eliminated if the full system exceeds the
-2,048 coefficient limit. A real loop of ideal sources still fails.
+2,048 coefficient reduction threshold. A real loop of ideal sources still fails.
 
 Run `python3 tools/test.py rf` for a square-law check. The saturated MOS
 in [port_constraints](check.py) draws 231.25 µA DC and 25 µA peak at
@@ -323,7 +357,8 @@ threshold before switching to panels.
 
 **An accurate integral can still give the wrong decision.** With a 5 Ω
 drain load in [the same test](regions.py), order 3 gives a 6.133 mA spur,
-below a 7 mA limit. Order 32 gives 7.4664 mA, within 31 nA of a direct
+below a 7 mA limit. The order check now rejects it after observing
+7.324 mA at order 5. Order 32 gives 7.4664 mA, within 31 nA of a direct
 quadratic load-line solution at 32,768 phases. The difference comes from
 omitted voltage harmonics. Raising only the quadrature density misses it.
 

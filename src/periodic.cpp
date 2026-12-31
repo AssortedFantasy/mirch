@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <complex>
 #include <cmath>
+#include <sstream>
 
 namespace mirch {
 
@@ -37,8 +38,8 @@ Vec direct(const Circuit& c, const Basis& b, const System& s, const Vec& rhs,
     return x;
 }
 
-Results measure(const Circuit& c, const Basis& b, const Vec& x, const Vec& tail = {}) {
-    Results out;
+Spectrum phasors(const Circuit& c, const Basis& b, const Vec& x, const Vec& tail) {
+    Spectrum out;
     for (auto& q : c.queries) {
         if (std::abs(q.k) > c.opt.harmonics || std::abs(q.l) > c.opt.harmonics2)
             throw Error("E_HB_MODE", q.name + " lies outside the retained harmonic rectangle.");
@@ -53,9 +54,102 @@ Results measure(const Circuit& c, const Basis& b, const Vec& x, const Vec& tail 
         if (!tail.empty()) value += difference(tail);
         if (conjugate) value = std::conj(value);
         // Convert two-sided Fourier coefficients to peak phasors.
-        out.push_back(measure_phasor(h ? 2.*value : value,q));
+        out.push_back(h ? 2.*value : value);
     }
     return out;
+}
+
+Vec coupled(const Circuit& c, const Circuit& nonlinear, const Basis& basis, const System& s,
+            const Vec& rhs, Vec& tail, Stats& stats, Vec* seed = nullptr) {
+    constexpr int probe_limit = 1024;
+    // Even a modest reduction can bring all retained modes under the
+    // coupled solve limit. Otherwise reduce only a large linear interior.
+    const bool prefer_ports = basis.size() > (seed ? probe_limit : Balance::reduce_above);
+    if (basis.n > 16 || prefer_ports) {
+        Ports ports(c,nonlinear);
+        if (!ports.kept.empty() && (prefer_ports || ports.interior.size() > ports.kept.size())) {
+            try {
+                if (seed && ports.kept.size()*(2*basis.count()-1) > probe_limit)
+                    throw Error("E_HB_SIZE","Order probe exceeds coupled solve budget.");
+                return ports.solve(c,basis,s,rhs,tail,stats,seed);
+            } catch (const Error& e) {
+                // The passive interior can be singular even when nonlinear
+                // terminals anchor the full system. Retry it without reduction.
+                if (basis.size() > (seed ? probe_limit : Balance::max_coefficients) ||
+                    (e.code != "E_SINGULAR" && e.code != "E_HB_PORT" && e.code != "E_HB_SIZE"))
+                    throw;
+                ++stats.rejected;
+            }
+        }
+    }
+    if (seed && basis.size() > probe_limit)
+        throw Error("E_HB_SIZE","Order probe exceeds coupled solve budget.");
+    Balance equations(nonlinear,basis,rhs,stats,c);
+    if ((s.df.size()+s.dq.size()+16*basis.lines.size())*basis.count() > 1000000)
+        throw Error("E_HB_SIZE", "Reduce the number of harmonics or linear elements.");
+    for (int h = 0; h < basis.count(); ++h)
+        linear_matrix(s,basis,h,basis.start(h),equations.admittance,&equations.pole);
+    if (seed) return steady(equations,std::move(*seed),tail);
+    return gate_start(c,equations,bias(c,stats),tail);
+}
+
+// Increasing the phase grid only checks quadrature within a fixed basis.
+// Lift the orbit into a larger basis, including two additional harmonics
+// per driven axis so that a vanishing even harmonic cannot hide the next
+// odd one. Re-solve with F + jωQ and compare the actual requested phasors,
+// including differences and branch currents recovered from passive ports.
+void check_order(const Circuit& c, Circuit& nonlinear, const Basis& b, const System& s,
+                 const Vec& x, const Spectrum& coarse, Stats& stats) {
+    Circuit fine = c;
+    auto& opt = fine.opt;
+    opt.harmonics += 2;
+    if (opt.harmonics2) opt.harmonics2 += 2;
+    if (opt.samples) opt.samples = std::max(opt.samples,2*std::max(opt.harmonics,opt.harmonics2)+1);
+    nonlinear.opt = opt;
+    Spectrum check;
+    string method = stats.method;
+    try {
+        Basis expanded(fine);
+        Vec seed(expanded.size()), tail;
+        for (int h = 0; h < b.count(); ++h) {
+            auto m = b.modes[h];
+            int j = m.k*(2*opt.harmonics2+1)+m.l;
+            std::copy(x.begin()+b.start(h),x.begin()+b.start(h+1),seed.begin()+expanded.start(j));
+        }
+        auto rhs = drive(fine,expanded);
+        auto y = coupled(fine,nonlinear,expanded,s,rhs,tail,stats,&seed);
+        check = phasors(fine,expanded,y,tail);
+    } catch (const Error& e) {
+        // The comparison can exceed the coupled budget, hit a frequency
+        // collision, or fail to converge independently. Preserve the
+        // requested projection and identify the missing evidence.
+        stats.method = method;
+        if (e.code == "E_HB_ORDER")
+            throw Error(e.code,string("Increasing each harmonic order by two still leaves omitted current. ") + e.what());
+        stats.hb_order_probe = e.code;
+        return;
+    }
+    stats.method = method;
+    stats.hb_order_probe = "compared";
+    double worst = 0;
+    size_t index = 0;
+    for (size_t i = 0; i < coarse.size(); ++i) {
+        const auto& q = c.queries[i];
+        double floor = std::max(1e-9,8e-4*opt.rtol)*(q.current ? .001 : 1.);
+        double scale = std::max(std::abs(coarse[i]),std::abs(check[i]));
+        double ratio = std::abs(coarse[i]-check[i])/(floor+.05*scale);
+        if (ratio > worst) { worst = ratio; index = i; }
+    }
+    if (worst > 1) {
+        const auto& q = c.queries[index];
+        std::ostringstream out;
+        out << q.name << " (k=" << q.k << ", l=" << q.l << ") changes from "
+            << coarse[index] << " to " << check[index] << " " << q.signal_unit()
+            << " (real,imag) at harmonics=" << opt.harmonics;
+        if (opt.harmonics2) out << " harmonics2=" << opt.harmonics2;
+        out << ". Increase harmonic orders or check a settled .tran with .four.";
+        throw Error("E_HB_ORDER",out.str());
+    }
 }
 } // namespace
 } // namespace rf
@@ -98,38 +192,15 @@ Results periodic(const Circuit& c, Stats& stats) {
     }
     System s;
     stamp(linear, Vec(c.size()), 0, s);
-    if (nonlinear.devices.empty()) {
-        Vec tail;
-        auto state = rf::direct(c,basis,s,rhs,tail,stats);
-        return rf::measure(c,basis,state,tail);
-    }
-    // Even a modest reduction can bring all retained modes under the
-    // coupled solve limit. Otherwise reduce only a large linear interior.
-    const bool prefer_ports = basis.size() > rf::Balance::reduce_above;
-    if (basis.n > 16 || prefer_ports) {
-        rf::Ports ports(c,nonlinear);
-        if (!ports.kept.empty() && (prefer_ports || ports.interior.size() > ports.kept.size())) {
-            try {
-                Vec tail;
-                auto x = ports.solve(c,basis,s,rhs,tail,stats);
-                return rf::measure(c,basis,x,tail);
-            } catch (const Error& e) {
-                // The passive interior can be singular even when nonlinear
-                // terminals anchor the full system. Retry it without reduction.
-                if (basis.size() > rf::Balance::max_coefficients ||
-                    (e.code != "E_SINGULAR" && e.code != "E_HB_PORT" && e.code != "E_HB_SIZE"))
-                    throw;
-                ++stats.rejected;
-            }
-        }
-    }
-    rf::Balance equations(nonlinear,basis,rhs,stats,c);
-    if ((s.df.size()+s.dq.size()+16*basis.lines.size())*basis.count() > 1000000)
-        throw Error("E_HB_SIZE", "Reduce the number of harmonics or linear elements.");
-    for (int h = 0; h < basis.count(); ++h)
-        rf::linear_matrix(s,basis,h,basis.start(h),equations.admittance,&equations.pole);
     Vec tail;
-    auto x = rf::gate_start(c,equations,rf::bias(c,stats),tail);
-    return rf::measure(c,basis,x,tail);
+    bool active = !nonlinear.devices.empty();
+    auto state = active ? rf::coupled(c,nonlinear,basis,s,rhs,tail,stats)
+                        : rf::direct(c,basis,s,rhs,tail,stats);
+    auto values = rf::phasors(c,basis,state,tail);
+    if (active && !values.empty()) rf::check_order(c,nonlinear,basis,s,state,values,stats);
+    Results out;
+    for (size_t i = 0; i < values.size(); ++i)
+        out.push_back(measure_phasor(values[i],c.queries[i]));
+    return out;
 }
 } // namespace mirch

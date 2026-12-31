@@ -355,6 +355,7 @@ bool report(const string& id, const Results& results, const Circuit& c, const Ru
     }
     if (s.underflow_rows) out << ",\"underflow_rows\":" << s.underflow_rows;
     if (s.hb_samples) out << ",\"hb_samples\":" << s.hb_samples;
+    if (!s.hb_order_probe.empty()) out << ",\"hb_order_probe\":" << json(s.hb_order_probe);
     if (s.active_states) out << ",\"active_states\":" << s.active_states;
     if (s.device_evals) out << ",\"device_evals\":" << s.device_evals;
     if (s.logic_pruned) out << ",\"logic_pruned\":" << s.logic_pruned;

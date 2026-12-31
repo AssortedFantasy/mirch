@@ -91,7 +91,7 @@ struct Ports {
     // and b - B y0. Each complex port takes one RHS, even at nonzero
     // frequency. The response to j times that port is j times the response.
     Vec solve(const Circuit& c, const Basis& full, const System& s, const Vec& rhs,
-              Vec& tail, Stats& stats) const {
+              Vec& tail, Stats& stats, const Vec* seed = nullptr) const {
         Basis small(circuit);
         int p = small.n;
         if (1LL*(p+1)*full.size() > 12000000)
@@ -158,10 +158,17 @@ struct Ports {
                     throw Error("E_HB_SIZE", "Excessive coupling between passive and HB ports.");
             }
         }
-        Vec op = bias(c,stats), initial;
-        for (int i : kept) initial.push_back(op[i]);
-        Vec low;
-        Vec x = gate_start(c,equations,std::move(initial),low,kept);
+        Vec low, x;
+        if (seed) {
+            Vec initial(small.size());
+            for (int h = 0; h < full.count(); ++h)
+                for (int i : kept) small.add(initial,h,port[i],full.get(*seed,h,i));
+            x = steady(equations,std::move(initial),low);
+        } else {
+            Vec op = bias(c,stats), initial;
+            for (int i : kept) initial.push_back(op[i]);
+            x = gate_start(c,equations,std::move(initial),low,kept);
+        }
         Vec y = std::move(response[p]);
         tail.assign(y.size(),0);
         for (int h = 0; h < full.count(); ++h)
