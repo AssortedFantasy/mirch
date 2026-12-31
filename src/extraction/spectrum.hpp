@@ -41,7 +41,7 @@ class Spectrum {
     std::map<int,Octave> bins;
     vector<Pole> poles;
     Real norm = 0;
-    Real guard = 0, slope_guard = 0;
+    Real guard = 0, slope_guard = 0, peak_limit = infinity;
     Real shortest = 0, duration = 0, rise = 0;
 
     static Real phi(Real x) { return x ? -std::expm1(-x)/x : 1; }
@@ -52,6 +52,13 @@ class Spectrum {
 
 public:
     Real constant = 0;
+
+    // Limit the trajectory error separately from the error allowed
+    // while searching for a peak on that trajectory.
+    bool within(Real tolerance) {
+        peak_limit=tolerance/4;
+        return guard<=tolerance/4;
+    }
 
     void add(Real rate, Real weight) {
         if (weight == 0) return;
@@ -214,8 +221,9 @@ public:
                 Real swing = r-l;
                 bool monotone = std::abs(swing) > 4*error + 2*guard + h*slope_guard;
                 if (!edge) {
-                    if (monotone || high <= peak + 32*guard) continue;
-                    if (std::max(l,r)+peak_bow(a,h)<=peak+32*guard) continue;
+                    Real allowance=std::min(peak_limit,32*guard);
+                    if (monotone || high <= peak + allowance) continue;
+                    if (std::max(l,r)+peak_bow(a,h)<=peak+allowance) continue;
                 } else {
                     if (high < level-guard || low > level+guard) continue;
                     if (monotone && swing < 0) continue;

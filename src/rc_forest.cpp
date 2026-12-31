@@ -58,6 +58,15 @@ struct Forest {
                 if (std::min(d.pin[0],d.pin[1])>=0 ||
                     (d.source.wave!=Wave::Pulse && d.source.wave!=Wave::PWL && d.source.wave!=Wave::DC))
                     return false;
+                // Even an unobserved rail must have representable
+                // corners. Keep long schedules on their existing path.
+                if (d.source.wave==Wave::Pulse) {
+                    double t=0;
+                    for (int k=0; t<c.opt.stop; ++k) {
+                        if (k>=256) return false;
+                        t=d.source.next(t);
+                    }
+                }
                 int i=std::max(d.pin[0],d.pin[1]);
                 if (tree[i].drive) return false;
                 tree[i]={i,i,-1,0,&d};
@@ -229,13 +238,14 @@ struct Modes {
         auto local=[&](int i) { return i<0 ? -1 : tree[i].local; };
         auto read=[&](const Row& x,int i) { return i<0 ? Real(0) : x[i]; };
         double start=0;
-        Real bound=0;
         for (int piece=0; start<c.opt.stop; ++piece) {
             if (piece>=256) return false;
             double end=c.opt.stop;
             for (int s : sources) end=std::min(end,tree[s].drive->source.next(start));
             if (!(end>start)) return false;
-            Real width=Real(end)-start;
+            // Spectrum::advance accumulates the guards across ramps.
+            // Estimate only this increment, never the running sum.
+            Real width=Real(end)-start, bound=0;
             Row drive(n), step(n), amplitude(n);
             for (int i=0; i<n; ++i) {
                 step[i]=dc(i,end)-dc(i,start);
@@ -259,17 +269,17 @@ struct Modes {
                 Spectrum change;
                 if (changed) {
                     change.constant=step[a]-read(step,b);
-                    Real initial=change.constant, total=std::abs(initial);
+                    Real initial=change.constant;
                     for (int k=0; k<n; ++k) if (tau[k]>0) {
                         Real v=-amplitude[k]*(volts[k][a]-read(volts[k],b));
                         initial+=v;
-                        total+=std::abs(v);
                         change.add(1/tau[k],v);
                     }
-                    Real error=bound*(std::sqrt(path[a])+std::sqrt(read(path,b)))+2e-13L*total;
-                    if (!(error<c.opt.atol/8) || !change.finish(initial,error)) return false;
+                    Real error=bound*(std::sqrt(path[a])+std::sqrt(read(path,b)));
+                    if (!change.finish(initial,error)) return false;
                 }
                 response.advance(changed ? &change : nullptr,1,width);
+                if (!response.within(c.opt.atol)) return false;
                 for (size_t j : indices)
                     if (!timeline.record(j,response,start,end)) return false;
             }

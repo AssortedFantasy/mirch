@@ -94,3 +94,42 @@ def forest(binary, check):
     # A supply-current measurement spans all branches on the shared rail.
     load = solve(deck.replace(".end", ".measure rail i(Va) at=15p\n.end"))
     assert load["stats"]["method"] != "rc-forest"
+
+    # A guard charged on every later ramp once allowed max < level <
+    # v(at) on this one-pole response. Use the actual stationary point
+    # during the final falling ramp for an independent peak prediction.
+    pulses = """V1 a 0 pulse(-0.15772565 0.84227435 0 10p 10p 30p 100p)
+R1 a tap 0.001
+R2 tap y 1k
+C1 y 0 12p
+R3 a z 1000
+C2 z 0 1f
+.tran to=6000p
+.measure peak v(y) max from=5900p
+.measure here v(y) at=5948.4p
+.measure edge v(y) rise=1 from=5900p level=0
+"""
+    tau = 1000.001*12  # ps
+    decay = math.exp(-10/tau)
+    phi = -math.expm1(-10/tau)*tau/10
+    v = 0.
+    for _ in range(60):
+        v = 1 + (v*decay-phi)*math.exp(-30/tau)
+        delay = tau*math.log1p((1-v)*10/tau)
+        v = ((v-1)*decay+phi)*math.exp(-50/tau)
+    row = solve(pulses)["results"]
+    check(row, "peak", "V", .84227435-delay/10, 1e-8)
+    assert row["peak"]["value"] + 1e-8 >= row["here"]["value"] > 0
+    assert row["edge"]["value"] < 5948.4e-12
+
+    invalid = """Va a 0 pwl(0 0 1m 1)
+Vb b 0 pulse(0 1 1 1e-18 1e-18 1n 10n)
+R1 a y 1k
+C1 y 0 1u
+R2 a w 10k
+R3 b z 1k
+C2 z w 1p
+.tran to=1.2
+.measure y v(y) at=1.1
+"""
+    assert solve(invalid, success=False)["error"]["code"] == "E_TIME_RESOLUTION"

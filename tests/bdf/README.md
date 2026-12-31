@@ -27,7 +27,11 @@ cannot recover this detail. Ask for the difference directly, for example
 
 The [parallel-contact test](check.py) compares the two branch currents
 with the odd-mode response of a capacitively coupled pair. It also checks
-KCL at every recorded sample and power on a reversed branch. See the
+KCL at every recorded sample and power on a reversed branch. For
+instantaneous capacitor readings the slope solve uses the low words
+too. With resistively isolated voltage drives the capacitor alone can
+control the step size. The check uses the exact tail of a one-pole ramp.
+See the
 [extracted networks](../../bench/spef/README.md) for an end-to-end replay.
 
 ### Scheduled samples
