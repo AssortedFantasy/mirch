@@ -1,5 +1,5 @@
 #pragma once
-#include "ac_stars.hpp"
+#include "extraction/rc_order.hpp"
 #include "extraction/spectrum.hpp"
 
 // A resistive mesh can use the same RC coordinates as a tree. At a
@@ -10,8 +10,7 @@
 namespace mirch::extraction::rc {
 struct Wire { int a,b,rail; double g; };
 
-struct Mesh : stars::Plan {
-    vector<int> neighbor; // slot in spokes -> remaining free node
+struct Mesh : Ordering {
     template<class T> struct Factor {
         vector<T> weight, root;
     };
@@ -54,25 +53,12 @@ struct Mesh : stars::Plan {
     }
 
     template<class Stamp> bool prepare(int n,Stamp stamp) {
-        if (!compile<512,false>(n,vector<bool>(n),0,[&](auto connect) {
-            stamp(connect);
-            original=edges.size();
-        })) return false;
-        neighbor.resize(spokes.size());
-        vector<int> rank(n);
+        if (!arrange(n,stamp)) return false;
         previous.resize(n);
-        for (int k=0; k<n; ++k) rank[spokes[order[k].first]]=k;
-        auto other=[&](int slot) {
-            auto& e=edges[stars::slot(slot)];
-            return slot<0 ? e.a : e.b;
-        };
         for (auto [first,_,count]:order) {
             const size_t end=first+count;
-            std::sort(spokes.begin()+first+1,spokes.begin()+end,[&](int a,int b) {
-                return rank[other(a)]<rank[other(b)];
-            });
             for (size_t j=first+1; j<end; ++j) {
-                int k=neighbor[j]=other(spokes[j]);
+                int k=neighbor[j];
                 previous[k].push_back({int(first),int(j),int(end)});
             }
         }

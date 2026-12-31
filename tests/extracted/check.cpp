@@ -4,6 +4,7 @@
 #include "extraction/rc_boundary.hpp"
 #include "extraction/rc_metric.hpp"
 
+#include <bit>
 #include <cassert>
 
 #include <cstdio>
@@ -115,15 +116,57 @@ static void boundary(unsigned seed) {
     }
 }
 
+// Compare the implicit cliques against literal elimination, including
+// ties, parallel and reversed edges. A missing fill edge would corrupt
+// both the proposal and the check of its full equations.
+static void ordering(unsigned seed) {
+    std::mt19937 rng(seed);
+    int n=1+rng()%32;
+    std::vector<unsigned> row(n);
+    rc::Ordering plan;
+    bool ok=plan.arrange(n,[&](auto add) {
+        for (int i=0;i<n;++i) for (int j=0;j<i;++j) if (rng()%7<seed%5) {
+            int id=add(i,j);
+            assert(id==add(j,i));
+            row[i]|=1u<<j;
+            row[j]|=1u<<i;
+        }
+    });
+    assert(ok);
+    unsigned live=~0u>>(32-n);
+    for (auto [first,_,count]:plan.order) {
+        int i=plan.neighbor[first];
+        assert(live>>i&1);
+        live^=1u<<i;
+        unsigned neighbors=0;
+        for (int j=1;j<count;++j) neighbors|=1u<<plan.neighbor[first+j];
+        assert(row[i]==neighbors && std::popcount(neighbors)==count-1);
+        for (int j=0;j<n;++j) if (live>>j&1) {
+            assert(std::popcount(row[j])>=count-1);
+            if (neighbors>>j&1) row[j]=(row[j]|neighbors)&live&~(1u<<j);
+        }
+    }
+    assert(!live);
+}
+
 int main(int argc,char** argv) {
     int trials=argc==2 ? std::atoi(argv[1]):64;
     for (int seed=0; seed<trials; ++seed) {
         boundary(seed);
+        ordering(seed);
         if (!compare(seed)) {
             std::fprintf(stderr,"replay seed %d with out/check-extracted %d\n",seed,seed+1);
             return 1;
         }
     }
+    // A hub starts above the bucket cutoff. It must become eligible
+    // again as the leaves disappear.
+    rc::Ordering fan;
+    assert(fan.arrange(4096,[](auto add) {
+        for (int i=1;i<4096;++i) add(0,i);
+    }));
+    assert(fan.spokes.size()==8191);
+
     // A transient has no compression error left at infinite age.
     // Do not forget an independent uncertainty passed to finish().
     for (double error:{0.,1e-12,1e-30}) {

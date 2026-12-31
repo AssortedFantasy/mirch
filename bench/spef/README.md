@@ -420,8 +420,14 @@ have different pulse durations.
 Mesh coordinates replace a single parent by the conductance-weighted
 average of the remaining neighbors. Each star contributes a square in
 the resistive energy and positive pairwise conductances. Reconstruct
-updates from earlier rows, without storing all neighbor pairs. Capacitors
-retain both plates in the original network. Shifted solves use the same
+updates from earlier rows, without storing all neighbor pairs. The
+[symbolic pass](../../src/extraction/rc_order.hpp) also keeps one
+clique per eliminated row. A bucket queue tracks lower bounds on
+degree. Count distinct live neighbors only when the vertex is a
+candidate, then eliminate a vertex of minimum degree. A literal
+[clique expansion](../../tests/extracted/check.cpp) checks every
+intermediate neighborhood on small random graphs. Capacitors retain
+both plates in the original network. Shifted solves use the same
 order for the capacitive-diagonal preconditioner. The AC path retains
 its pair table. Excessive fill or a failed projection returns the
 transient to time integration.
