@@ -439,12 +439,14 @@ bool valid_junction(const Vec& p, double temp) {
         const auto& e = g.edge;
         return positive(g.temp) && positive(g.area) && std::isfinite(g.perimeter) && g.perimeter>=0 &&
             (!p[W] || (positive(p[W]+p[Xw]) && positive(p[L]+p[Xw]))) &&
-            valid_diode(b.forward) && positive(e.forward.scale) && std::isfinite(e.forward.is*g.perimeter) &&
+            valid_diode(b.forward) && positive(e.forward.scale) && positive(1/e.forward.scale) &&
+            scaled(e.forward.is*g.perimeter,p[Jsw] && g.perimeter) &&
             p[M]<=.95 && p[Fc]<=.95 && p[Mjsw]<=.95 && p[Fcs]<=.95 &&
             positive(b.phi0) && positive(b.phi) && positive(e.phi0) && positive(e.phi) &&
-            scaled(b.cap,p[Cjo]) && scaled(e.cap,p[Cjsw]*g.perimeter) &&
+            scaled(b.cap,p[Cjo]) && scaled(e.cap,p[Cjsw] && g.perimeter) &&
             scaled(b.series,p[Rs]) && scaled(b.transit,p[Tt]) &&
-            std::isfinite(g.tunnel) && std::isfinite(g.tunnel_edge*g.perimeter) && std::isfinite(g.overlap) &&
+            scaled(g.tunnel,p[Jtun]) && scaled(g.tunnel_edge*g.perimeter,p[Jtunsw] && g.perimeter) &&
+            std::isfinite(g.overlap) &&
             (!p[Bv] || (positive(b.breakdown) && positive(g.ibv) &&
                 (p[Density] || g.ibv > -b.forward.is*std::expm1(-b.breakdown/b.forward.scale)))) &&
             std::isfinite(p[Ikf]*g.area) && std::isfinite(p[Ikr]*g.area) && std::isfinite(p[Ikp]*g.perimeter);

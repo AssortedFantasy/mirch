@@ -153,6 +153,11 @@ def check(run):
     storage(run)
     noise(run)
     imports(run)
+    # At 15 K the sidewall saturation can underflow while the bottom
+    # law is finite. The forward exponential could restore ~197 nA.
+    for field in ("jsw=1m ns=1", "jtun=1m ntun=1", "jtunsw=1m ntun=1"):
+        src = ".model pn d level=3 is=1p n=2 "+field+"\n"+DC.format(shape=SHAPE+" temp=-258.15")
+        run("-",text=src.replace(".5\n","1.07\n"),error="E_RANGE")
     for field, shape, error in [("tlev=2",SHAPE,"E_RANGE"), ("cta=.1",SHAPE,"E_MODEL"),
                                 ("bv=0",SHAPE,"E_RANGE"), ("pb=1 vj=1",SHAPE,"E_DUPLICATE"),
                                 ("","w=2u","E_MODEL"), ("","area=5p w=3u l=4u","E_MODEL"),
