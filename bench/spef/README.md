@@ -326,3 +326,26 @@ An independent ARM64 execution of the indexed checks covered 1, 7, 12,
 24, 96, 512, 1,024, 2,048, 4,096 and 8,192 segments at each of min, typ
 and max. Across 90 transients the largest difference was 1.78e-14 V.
 All are linear resistor and capacitor tests with prescribed drives.
+
+### Driven capacitor plates
+
+```sh
+OPENBLAS_NUM_THREADS=1 python3 bench/spef/modes.py out/mirch --jobs 8 --nodes 3 140 --plates --methods extract sdirk2 --count 256
+```
+
+A prescribed plate contributes both to the diagonal capacitance of
+its free neighbor and to the forcing through C dV/dt. For an unbounded
+unit ramp and DC response d in drop coordinates, write M = Bᵀ C B and
+h for the transformed injection. The lag is forced by M d − h. Resolve
+each positive mode of that vector and test its residual with the full
+terminal charges, including the prescribed plates. Zero modes need no
+inverse. If all capacitor drops stay fixed, the DC trajectory already
+solves the transient.
+
+For 128,443 samples of 256 random networks, the largest absolute
+differences against a dense capacitance factorization were 23.2 pV for
+85 direct solves, 82.9 pV for 171 projections and 3.29 µV for 256
+explicit SDIRK2 solves. This checks terminal voltage, including sign,
+during and after the ramp. The independent calculation uses binary64
+and has its own conditioning error. In particular it cannot establish
+picovolt accuracy relative to the physical layout.

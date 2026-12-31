@@ -22,10 +22,15 @@ struct Metric {
             x[i]=T(root_r[i])*y[i]+(parent[i]<0 ? T(0) : x[parent[i]]);
     }
 
-    template<bool absolute=false,class T> void mass(const vector<T>& v,vector<T>& z) const {
+    // Known far-plate voltages enter the forcing term only. Every
+    // operator application holds them fixed at zero.
+    template<bool absolute=false,class T>
+    void mass(const vector<T>& v,vector<T>& z,const T* plates=nullptr) const {
         std::fill(z.begin(),z.end(),T(0));
-        for (auto [a,b,c] : caps) {
-            T charge=c*(v[a]+(b<0 ? 0 : (absolute ? v[b] : -v[b])));
+        for (size_t k=0; k<caps.size(); ++k) {
+            auto [a,b,c]=caps[k];
+            T other=b>=0 ? v[b] : (plates ? plates[k] : T(0));
+            T charge=c*(absolute ? v[a]+other : v[a]-other);
             z[a]+=charge;
             if (b>=0) z[b]+=absolute ? charge : -charge;
         }

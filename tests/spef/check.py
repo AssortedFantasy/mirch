@@ -178,9 +178,12 @@ values, method = solve(irregular)
 assert method == "bdf", method
 reference, method = solve(irregular, "tran.method=sdirk2")
 assert method == "sdirk2" and abs(values["edge"] - reference["edge"]) < 2e-15
-for control in (irregular.replace("C39 p4 0 1e-13", ""),
-                irregular.replace("C30 p2 p4", "C30 p2 p3")):
-    assert solve(control)[1] == "sdirk2"
+assert solve(irregular.replace("C39 p4 0 1e-13", ""))[1] == "sdirk2"
+plate = irregular.replace("C30 p2 p4", "C30 p2 p3")
+prescribed, method = solve(plate)
+assert method == "rc-forest"
+control, method = solve(plate, "tran.method=sdirk2")
+assert method == "sdirk2" and abs(control["edge"] - prescribed["edge"]) < 2e-15
 
 # A declaration in the host must never turn a private via into a rail.
 ladder = parse("""*SPEF "IEEE 1481-1998"
@@ -227,11 +230,12 @@ for network in (w, exposed, parse(parallel).extract("lane[0]", boundary="ports")
     wiring = {"A": "0", "top/rx:D0": "y", "top/rx:D1": "z"}
     if network is w:
         wiring["B"] = "0"
-    result, _ = solve(network.subckt() + network.instance(wiring) + """V1 z 0 pulse(0 1 10p 10p 10p 2n 5n)
+    result, method = solve(network.subckt() + network.instance(wiring) + """V1 z 0 pulse(0 1 10p 10p 10p 2n 5n)
 .tran to=250p rtol=1e-7 atol=1e-10
 .measure peak v(y) at=20p
 .measure tail v(y) at=170p
 """)
+    assert method == "rc-forest", method
     peak = -5*math.expm1(-10/150)
     assert abs(result["peak"]-peak) < 2e-6, result
     assert abs(result["tail"]-peak/math.e) < 2e-6, result

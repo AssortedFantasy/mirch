@@ -206,7 +206,9 @@ The third pin is the far plate of the 50 fF capacitor, `top/rx:D1`.
 Run this circuit beside the include. The ramp injects 5 mA for 10 ps
 into the parallel combination of 1 kΩ and 150 fF. Expect
 5 V × (1 − exp(−10/150)) = **322.47 mV** at the end of the ramp.
-Grounding the omitted endpoint would give zero.
+Grounding the omitted endpoint would give zero. Mirch can evaluate
+this example directly, including the current injected at both changes
+of slope. Asking for the source current as well selects time integration.
 
 ```spice
 .include "victim.inc"
@@ -230,7 +232,8 @@ Check `stats.method` to see which calculation ran.
 
 - `rc-forest` diagonalizes up to 48 nodes per measured component.
   Automatic selection requires an unobserved region on these small
-  trees, except for settling queries. Use `--extract` to try it on fully observed ones.
+  trees, except for settling queries and capacitors tied directly to
+  prescribed drives. Use `--extract` to try it on fully observed ones.
 - `rc-krylov` handles larger components, including many nets joined
   by mutual capacitance. It [checks the projected response](../bench/spef/README.md#project-a-coupled-network)
   against the original network. Opposite and repeated ramps reuse a

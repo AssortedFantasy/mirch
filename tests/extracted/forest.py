@@ -202,6 +202,37 @@ Cx x 0 1f
             terms.append(factor*math.exp(-rate*(t-1.01))*(-math.expm1(-rate*.01))/(rate*.01))
         check(row["results"], name, "V", 1-math.fsum(terms), 2e-10)
 
+    # A prescribed far plate injects C*dV/dt. The taps make C
+    # singular without changing the analytic one-pole response. Include
+    # a separate fixed-to-fixed capacitor that draws source current.
+    for count, method in ((1, "rc-forest"), (57, "rc-krylov")):
+        for drive in ("0", "ag"):
+            deck = ["Va 0 ag pwl(0 0 10p 0 20p -1)", "Cs 0 ag 2p",
+                    f"R1 {drive} y 1k", "Cx ag y 50f"]
+            deck += [f"Rtap{j} tap{j} y 1k" for j in range(count)]
+            if drive == "0":
+                deck.append("Cy 0 y 100f")
+            deck += [".tran to=400p", ".measure early v(y) at=15p",
+                     ".measure high v(tap0) at=20p", ".measure late v(y) at=170p"]
+            body = "\n".join(deck)+"\n"
+            row = solve(body)
+            if drive == "0":
+                assert row["stats"]["method"] == method, row["stats"]
+                sample = -5*math.expm1(-5/150)
+                peak = -5*math.expm1(-10/150)
+                tail = peak/math.e
+            else:
+                # Common drive follows exactly, including algebraic taps.
+                assert row["stats"]["steps"] == 0
+                sample, peak, tail = .5, 1, 1
+            for key, value in (("early", sample), ("high", peak), ("late", tail)):
+                check(row["results"], key, "V", value, 1e-10)
+            if count==1:
+                current = solve(body+".measure src i(Va) at=15p\n")
+                assert current["stats"]["method"] not in ("rc-forest", "rc-krylov")
+                # The 2 pF fixed capacitor alone draws 200 mA.
+                assert abs(current["results"]["src"]["value"]) >= .2-1e-9
+
     # A 191-pin bus with independently timed launches at opposite ends.
     # Grounded conductances are identical (some split between two vias).
     # The path Laplacian of the mutual plates has known cosine modes.
