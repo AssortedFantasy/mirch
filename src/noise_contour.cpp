@@ -1,6 +1,7 @@
 #include "noise_contour.hpp"
 #include "error.hpp"
 #include "magnetics.hpp"
+#include "wide_float.hpp"
 #include "node_groups.hpp"
 #include "ac_ports.hpp"
 
@@ -204,6 +205,26 @@ struct Response {
     Response(const Circuit& c,const System& s,const Query& q,const Port& port,Stats& stats)
         : c(c), system(s), q(q), port(port), stats(stats) {}
 
+    // Opposing winding fluxes can cancel nearly all the terminal
+    // response. Correct the unit-current solve against dF + s dQ before
+    // rounding each self and mutual impedance to binary64.
+    void refine_voltage(Vec& x,double real,double omega) {
+        using Wide=detail::DoubleDouble;
+        vector<Wide> residual(x.size());
+        if (q.index>=0) residual[2*q.index]=1;
+        if (q.negative>=0) residual[2*q.negative]+=-1;
+        auto subtract=[&](int i,int j,Wide g,Wide b) {
+            residual[2*i]+=b*x[2*j+1]-g*x[2*j];
+            residual[2*i+1]+=-b*x[2*j]-g*x[2*j+1];
+        };
+        for (auto [i,j,g]:system.df) subtract(i,j,g,0);
+        for (auto [i,j,h]:system.dq) subtract(i,j,Wide(h)*real,Wide(h)*omega);
+        Vec dx(x.size());
+        for (size_t k=0;k<dx.size();++k) dx[k]=double(residual[k]);
+        solve.resolve(dx,stats);
+        for (size_t k=0;k<x.size();++k) x[k]+=dx[k];
+    }
+
     Complex operator()(long double sigma,long double freq) {
         ++stats.steps;
         matrix.clear();
@@ -239,6 +260,13 @@ struct Response {
             if (q.negative>=0) x[2*q.negative]-=1;
         }
         solve.solve(matrix,x,stats);
+        if (auto z=checked(x,real,omega,norton,y)) return *z;
+        refine_voltage(x,real,omega);
+        if (auto z=checked(x,real,omega,norton,y)) return *z;
+        throw Error("E_RESIDUAL","Noise contour power balance failed for "+q.name);
+    }
+
+    std::optional<Complex> checked(const Vec& x,double real,double omega,bool norton,Complex y) const {
         auto read=[&](int i) {
             return i<0 ? Complex{} : Complex{x[2*i],x[2*i+1]};
         };
@@ -277,9 +305,10 @@ struct Response {
                 throw Error("E_RESIDUAL","Noise contour complex power balance failed for "+q.name);
             return work;
         }
-        if (!(std::abs(power-z.real()) <= 1e-8L*power + 1e-14L*std::abs(z)))
-            throw Error("E_RESIDUAL","Noise contour power balance failed for "+q.name);
-        return z;
+        if (!(std::abs(power-z.real()) <= 1e-8L*power + 1e-14L*std::abs(z))) return {};
+        // A direct imaginary-axis integral uses the dissipated power.
+        // Nearly identical windings can lose bits in the voltage difference.
+        return real ? z : Complex{power,z.imag()};
     }
 };
 
@@ -319,9 +348,9 @@ void band(Response& response,NoiseTrace& trace,const NoiseReport& data,long doub
             long double a=std::exp(-h*std::abs(k)), r=2*a/(1+a*a);
             long double x=radius*r, y=k<0 ? lo+x*a : hi-x*a;
             long double t=(k<0?-1:1)*(1-a*a)/(1+a*a);
-            // A pure RC or RL admittance has only real poles. Stay on
-            // the imaginary axis and integrate its loss directly when
-            // recovering a small current dominated by susceptance.
+            // Pure RC and RL networks have only real poles. Stay on the
+            // imaginary axis for a small loss under a large reactive
+            // current or opposing winding voltages.
             Complex weight=h*x*Complex(r,direct ? 0 : t);
             auto z=response(direct ? 0 : x,y);
             out.add(direct ? z.real() : z,weight);
@@ -378,10 +407,11 @@ long double collocated(const Circuit& c,const Device& input,const Query& q) {
 void noise_contour(const Circuit& c,const System& system,const Device& input,
                    const vector<Query>& probes,NoiseReport& data,Stats& stats) {
     if (system.dq.empty() || !equal_potentials(c)) return;
-    bool inductive=false,capacitive=false;
+    bool inductive=false,capacitive=false,coupled=false;
     for (const auto& d:c.devices) {
         inductive|=d.kind==Kind::L;
         capacitive|=d.kind==Kind::C;
+        coupled|=d.kind==Kind::K && d.value;
     }
     std::optional<NodeGroups> paths;
     const NoiseTrace* drive_trace=nullptr;
@@ -436,7 +466,8 @@ void noise_contour(const Circuit& c,const System& system,const Device& input,
             input_scale=0;
         }
         Response z(c,system,q,port,stats);
-        band(z,trace,data,input_scale,q.current && !(inductive && capacitive));
+        bool direct=(q.current || coupled) && !(inductive && capacitive);
+        band(z,trace,data,input_scale,direct);
     }
 }
 } // namespace mirch

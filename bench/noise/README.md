@@ -401,9 +401,12 @@ the drop across the observed part after subtracting the test voltage.
 This includes the resistor's own generator. Check against the current
 at the test port. A series ammeter carries the same noise as the
 voltage drive, so both can reuse one integral. Stop reusing it at a
-current split. For RC or RL currents, all poles are real and the
-contour can follow the imaginary axis directly. Integrating dissipated
-power there avoids cancellation when the current is almost reactive.
+current split. For RC or RL currents and coupled RL voltages, all poles
+are real and the contour can follow the imaginary axis directly.
+Integrating dissipated power there avoids cancellation when the current
+is almost reactive or two induced voltages nearly cancel. A failed voltage
+power check triggers one correction using the unrounded products of
+frequency and storage, followed by the same check.
 
 Check `output_integration` and `input_integration` separately.
 `passive_contour` uses numerical convergence tests. `trapezoidal_psd_hz`

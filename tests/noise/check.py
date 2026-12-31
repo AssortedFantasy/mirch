@@ -147,6 +147,23 @@ K1 Lp Ls .5
     diff = run("--input", "Itest", "--band", 100, "10G", 3, "-", deck=hidden)["results"]["diff"]
     assert diff["output_integration"] == "trapezoidal_psd_hz"
 
+    # The open secondary sees k times the primary voltage. Subtracting
+    # the two leaves only one millionth of the primary RL high-pass.
+    k = .999999
+    near = f"""Vin in 0 ac 1
+Rp in p {resistance}
+Lp p 0 1u
+Ls s 0 1u
+K1 Lp Ls {k}
+.ac freq=1Meg
+.measure diff v(p,s) mag
+"""
+    diff = run(*args, deck=near)["results"]["diff"]
+    assert diff["output_integration"] == "passive_contour"
+    a = math.tau*1e-6/resistance
+    bw = 1e10-100 - (math.atan(a*1e10)-math.atan(a*100))/a
+    close(diff["output_rms"]**2, 4*K*T*resistance*bw*(1-k)**2, 2e-8)
+
     # Series-connected windings reduce to L=sum(Li)+2 sum(Mij).
     # Integrate the real part of 1/(R+jwL) over the actual finite band.
     for mutual in (.25, -.25):
