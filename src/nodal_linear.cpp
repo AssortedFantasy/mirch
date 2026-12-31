@@ -2,6 +2,7 @@
 #include "junction_diode.hpp"
 #include "nodal_linear.hpp"
 #include "wide_float.hpp"
+#include "linear_rounding.hpp"
 #include "csc.hpp"
 #include "stamp.hpp"
 #include "storage.hpp"
@@ -283,6 +284,21 @@ struct NodalLinear::Transform {
                 if (!std::isfinite(scale) || !std::isfinite(r))
                     throw LinearFailure("E_BACKWARD", "Unresolved original balance after changing voltage coordinates", i);
                 if (std::abs(r) > decltype(scale)(1e-10L)*scale) {
+                    // Reverse-biased junction conductance times its voltage
+                    // increment can be less than a single current quantum.
+                    // Audit the original coefficients with Linear's bound.
+                    auto terms = [&](auto add) {
+                        for (size_t p=starts[i]; p<starts[i+1]; ++p) {
+                            auto [col,c] = products[p];
+                            add(static_cast<long double>(c.hi)+c.lo,solution[col]);
+                        }
+                    };
+                    long double excess = std::abs(r) - 1e-10L*scale;
+                    if (detail::subnormal_rounding(excess,std::scalbn(scale,-shift),shift,terms)) {
+                        ++stats.underflow_rows;
+                        stats.worst_backward_error = std::max(stats.worst_backward_error,double(std::abs(r)/scale));
+                        return;
+                    }
                     double delta = std::scalbn(r,-shift);
                     if (!correction || !delta || !std::isfinite(delta))
                         throw LinearFailure("E_BACKWARD", "Unresolved original balance after changing voltage coordinates", i);

@@ -106,6 +106,31 @@ def replay():
                 compare(temp, "replay", row["results"]["drop"]["value"], expected(temp)["drop"])
 
 
+def subnormal_return():
+    # A weak return and C/h force a change of voltage coordinates.
+    # The diode has reached -Is to working precision, but its derivative
+    # is still nonzero. One time step drives less than half a current ulp
+    # at the origin. KCL still fixes the full reference and load drops.
+    deck = """Vdrive supply 0 PWL(0 18.6 1n 18.602)
+Drev top supply dmod
+L1 top out 1m
+Rload out neg 100
+C1 out neg 1u
+Rref neg 0 1Meg
+.model dmod d is=1p n=1 rs=0.05
+.tran to=1n maxstep=50p rtol=1e-6
+.meas id i(Drev) at=1n
+.meas vout v(out,neg) at=1n
+.meas vref v(neg) at=1n
+"""
+    for method in ("sdirk2", "bdf", "trap"):
+        row = run("run", "-", "--json", "tran.method="+method, text=deck)
+        for key, value in {"id": -1e-12, "vout": 1e-10, "vref": 1e-6}.items():
+            compare(27, key, row["results"][key]["value"], value, rtol=1e-8)
+        assert row["stats"]["underflow_rows"] > 0, row
+        assert row["stats"]["worst_backward_error"] == 1, row
+
+
 def cold_return():
     # Through a cold diode, even 10 zA gives a readily measurable bias.
     # The thermal rise at these drives is below one ulp of ambient.
@@ -330,6 +355,7 @@ if __name__ == "__main__":
     replay()
     high_side()
     cold_return()
+    subnormal_return()
     for t in (-40, 25, 27, 85, 125):
         measured = sweep(t)
         result = dict(temperature=t, mirch=measured, analytic={k:v.real for k,v in expected(t).items()})

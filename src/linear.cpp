@@ -1,5 +1,6 @@
 #include "linear.hpp"
 #include "wide_float.hpp"
+#include "linear_rounding.hpp"
 #include "csc.hpp"
 #include "diagnose.hpp"
 #include "contact_schur.hpp"
@@ -1447,7 +1448,6 @@ struct GuardedSolver {
     // subnormal quantum in each affected unknown. Only accept rows whose
     // ENTIRE scale is below 1e-300 and preserve the measured raw error.
     bool rounded_subnormal(Stats& stats) {
-        constexpr double tiny = std::numeric_limits<double>::min();
         int affected = 0;
         size_t next = 0;
         for (int i = 0; i < a.n; ++i) {
@@ -1463,17 +1463,13 @@ struct GuardedSolver {
             }
             long double excess = std::abs(r) - error_limit * d;
             if (excess <= 0) continue;
-            if (denominator[i] > 1e-300L) return false;
-            long double allowance = 0;
-            for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
-                auto [j,k] = a.products[t];
-                if (std::abs(solution[j]) >= tiny) continue;
-                if constexpr (narrow)
-                    allowance += std::scalbn(std::abs(a.values[k]),shift-1075);
-                else
-                    allowance += 0.5L * std::numeric_limits<double>::denorm_min() * std::abs(a.values[k]);
-            }
-            if (!(excess <= allowance)) return false;
+            auto terms = [&](auto add) {
+                for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
+                    auto [j,k] = a.products[t];
+                    add(a.values[k],solution[j]);
+                }
+            };
+            if (!detail::subnormal_rounding(excess,denominator[i],shift,terms)) return false;
             ++affected;
         }
         if (affected) stats.underflow_rows += affected;

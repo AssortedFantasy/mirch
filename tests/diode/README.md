@@ -301,3 +301,19 @@ The lower source also feeds a 10 kΩ midpoint load. The linear RC
 transfer predicts −3.769315 mV at 1 µs. With either source orientation
 the internal calculation used 2,020 steps, compared with 10,233 when
 measuring both source currents. Those probes also check the 50 µA tap.
+
+### A reverse current smaller than one binary64 quantum
+
+Run `python3 tests/diode/check.py out/mirch`. The Yocto V8-10 reduction
+ramps reverse bias by 2 mV from 18.6 V. The conductance is still positive,
+but the resulting change in current rounds to zero. The total reverse
+current remains 1 pA. The test checks its sign, the 1 µV across 1 MΩ
+and the 100 pV across 100 Ω on all three integrators.
+
+On `9cc8025` a second check after restoring the capacitor plate voltages
+returned `E_BACKWARD`. Both coordinate systems now apply the same
+[half-quantum bound](../linear/README.md) to the actual row coefficients.
+The reported raw error can reach 1. Each audit counts affected rows,
+so one equation can contribute in both coordinate systems.
+The original three-phase bridge gives 163.60764 V mean load voltage on
+SDIRK2 and 163.60665 V on BDF over the final 16.67 ms.
