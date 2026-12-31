@@ -334,9 +334,22 @@ struct Modes : rc::Metric {
         vector<Segment> segments;
         vector<Block> blocks;
         std::map<Row,int> patterns;
-        for (double start=0; start<c.opt.stop;) {
+        auto horizon=[&](const vector<size_t>& indices) {
+            double end=0;
+            for (size_t j:indices) {
+                const auto& q=c.queries[j];
+                end=std::max(end,q.metric==mirch::Metric::Value ? q.at : q.to);
+            }
+            return end;
+        };
+        // No later source change can affect a completed observation.
+        // Validate the schedule through stop in bind(), but do not build
+        // projections for unused future edges.
+        double stop=0;
+        for (const auto& [_,indices]:group.probes) stop=std::max(stop,horizon(indices));
+        for (double start=0; start<stop;) {
             if (segments.size()>=256) return false;
-            double end=c.opt.stop;
+            double end=stop;
             for (int s:sources) end=std::min(end,tree[s].drive->source.next(start));
             if (!(end>start)) return false;
             // Differencing rounded absolute voltages at unrelated knots
@@ -376,6 +389,13 @@ struct Modes : rc::Metric {
             Real gain=std::sqrt(path[a])+(b<0 ? 0 : std::sqrt(path[b]));
             Spectrum state;
             state.constant=dc(a,0)-dc(b,0);
+            const double last=horizon(indices);
+            if (last==0) {
+                for (size_t j:indices)
+                    if (!timeline.record(j,state,0,0)) return false;
+                ++p;
+                continue;
+            }
             vector<Spectrum> changes(blocks.size());
             for (size_t j=0; j<blocks.size(); ++j) {
                 const auto& z=blocks[j];
@@ -390,6 +410,7 @@ struct Modes : rc::Metric {
                 if (!change.finish(initial)) return false;
             }
             for (auto [start,end,id,scale]:segments) {
+                if (start>=last) break;
                 Real width=Real(end)-start;
                 state.advance(id<0 ? nullptr : &changes[id],scale*width,width);
                 if (id>=0) {

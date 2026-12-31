@@ -173,6 +173,13 @@ Cx x 0 1f
     row = solve("\n".join(line)+"\n", "--extract")
     assert row["stats"]["method"] == "rc-krylov", row["stats"]
     check(row["results"], "start", "V", 0., 1e-12)
+    # A much sharper edge after the last sample changes neither the
+    # selected method nor any prior observation, including t=0.
+    later = "\n".join(line).replace("1.01p 1)", "1.01p 1 44.99999n 1 45n 0)")+"\n"
+    replay = solve(later, "--extract")
+    assert replay["stats"]["method"] == "rc-krylov" and replay["results"] == row["results"]
+    initial = solve("\n".join(line[:-3]+[line[-2]])+"\n", "--extract")
+    check(initial["results"], "start", "V", 0., 1e-12)
     for name, t in (("end", 40000), ("mid", 25000)):
         terms = []
         for k in range(n):
