@@ -233,6 +233,7 @@ COMPONENTS = {
     "modes": "modes smoke/modes",
     "multiplicity": "parser hierarchy mi_device",
     "nodal_linear": "dc ac switch ports cli/gradients/ac bench/weak-ac",
+    "linear_rounding": "linear diode dc ac switch ports bench/weak-ac",
     "noise noise_cli noise_contour noise_devices compact_noise noise_gain noise_samples": "noise noise_samples stability noise_reference",
     "periodic rf": "rf",
     "polynomial": "transient smoke/modes",
