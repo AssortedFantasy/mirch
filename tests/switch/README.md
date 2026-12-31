@@ -444,4 +444,8 @@ the first decay constant, both winding currents and this crossing limit.
 
 The original 10 µs run now measures 5.84015181 V, 3.11170473 mV
 and 3.84052650 V on auto. With 1 GΩ leakage the first sample moves by
-13 nV. Explicit BDF and trap still stall on the 1 TΩ case.
+13 nV. Tightening both tolerances fivefold on the 1 TΩ case moves
+the last sample by 2.35 µV. Near a winding-current zero the absolute
+tolerance can demand more than 4,096 subdivisions of a single tick.
+Allow up to 65,536, keeping the original error tests. Explicit BDF and
+trap still stall on the 1 TΩ case.

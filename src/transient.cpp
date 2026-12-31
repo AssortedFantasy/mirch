@@ -2249,7 +2249,9 @@ public:
         if (solved_integrals) mean.resize(x.size());
         for (double u=0, dt=h/2; u<h;) {
             double finish = std::min(u+dt,h);
-            if (!(finish>u) || (finish-u)*4096 < h) return false;
+            // At a winding-current zero the absolute tolerance alone
+            // can require much finer steps than the neutral voltage.
+            if (!(finish>u) || (finish-u)*65536 < h) return false;
             if (inner.attempt(y,u,finish,false,false,local_limits,false,false)>1) {
                 dt *= .5;
                 continue;
