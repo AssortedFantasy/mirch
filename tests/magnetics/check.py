@@ -915,6 +915,32 @@ K12 L1 L2 {k}
 
 snubber_transient()
 
+def bare_switch():
+    # Once the diode carries only leakage, V(L) = L beta Vgs'² (t-t0).
+    # At 60 as past threshold this gives 6 V, within the 12 V supply.
+    buck = """Vrail in 0 12
+Vgate g sw pulse(0 10 0 10n 10n 5u 10u)
+M1 in g sw sw pass w=10m l=1u
+.model pass nmos level=1 vto=2 kp=1
+L1 sw out 10u
+C1 out 0 10u
+R1 out 0 5
+D1 0 sw catch
+.model catch d is=1e-14 n=1
+.tran to=20u maxstep=10n rtol=1e-5 maxsteps=50000
+.measure ramp v(sw) at=2.00000006n
+.measure late v(out) at=15u
+"""
+    reverse = buck.replace("g sw pulse(0 10", "sw g pulse(0 -10").replace("L1 sw out", "L1 out sw")
+    for deck, ramp, late in ((buck, 6, 6.146837), (reverse, 6, 6.146837),
+                             (buck.replace("kp=1", "kp=.5"), 3, 6.146793)):
+        for method in ("sdirk2", "bdf", "trap"):
+            row = run(deck, "tran.method="+method)
+            result = row["results"]
+            assert abs(result["ramp"]["value"]-ramp) < 1e-4, row
+            assert abs(result["late"]["value"]-late) < 1e-5, row
+
+
 def bare_rectifier():
     # Over one closed period the net flux and capacitor charge vanish.
     source = """Vdrive p 0 sin(0 5 1Meg)
@@ -941,4 +967,5 @@ C1 out 0 10n
     assert abs(settled["results"]["late"]["value"]-states["out"]["start"]) < 2e-6, settled
 
 
+bare_switch()
 bare_rectifier()

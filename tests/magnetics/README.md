@@ -335,10 +335,20 @@ so this checks the equations at short times without predicting a
 physical switch's bandwidth.
 
 ### Rectifier without a shunt capacitance
+### Switch and rectifier without a shunt capacitance
 
-Run `python3 tests/magnetics/check.py out/mirch-models`. Zepto Z1-18
+Run `python3 tests/magnetics/check.py out/mirch-models`. Two Zepto cases
 failed at adjacent timestamps on `d643c49`.
 
+* In Z2-04 the floating gate source fixes the square-law overdrive.
+  After the catch diode reaches reverse saturation, the winding voltage
+  rises at L β (dVgs/dt)² = 10¹⁷ V/s. At 60 as past threshold it should
+  reach 6 V. SDIRK2 removes the known quadratic term from the flux
+  difference and differentiates it exactly. BDF and trap keep the same
+  gate constraint through the knee. The three estimates of V(out) at
+  15 µs agree within 2 µV. The lift covers an ideal Level 1 follower,
+  one uncoupled winding and a bare diode. Gate overlap, body effect
+  and channel-length modulation remain outside this case.
 * In Z1-18 a sinusoidal transformer secondary feeds a series-contact
   diode with zero stored charge. Near reverse saturation SDIRK2 refines
   the approach within a tick, with backward Euler for the finest cells.
@@ -351,4 +361,5 @@ failed at adjacent timestamps on `d643c49`.
 The rectifier mean is 5.95976116 V. The mean secondary current cancels
 the load current of 11.9195223 mA, and both winding voltages integrate
 to zero within 10 nV of mean voltage. After 40 µs, a separate BDF
-transient gives 5.68981352 V, within 30 nV of the orbit start. The check cannot resolve the physical switching time within one clock increment.
+transient gives 5.68981352 V, within 30 nV of the orbit start. Neither
+test resolves the physical switching time within one clock increment.

@@ -20,6 +20,10 @@ class DrivenOverdrive {
     };
     vector<Control> controls;
     bool charged=false, unshunted=false;
+    struct ClampedWinding {
+        const Device *mos, *gate, *coil;
+    };
+    vector<ClampedWinding> clamped;
     struct Correction {
         const Device* mos;
         double gain, offset;
@@ -75,9 +79,69 @@ public:
             return !x.mos->model.lambda;
         })) && std::any_of(c.devices.begin(),c.devices.end(),
             [](const Device& d){ return junction_diode(d) && junction_storage(d); });
+        // In a floating gate loop with a bare catch diode, reverse
+        // saturation leaves the channel as the only winding drive.
+        // Keep the ordinary path for a shunt or a second winding.
+        for (auto [d,v,sign] : controls) {
+            int g=d->pin[1], b=d->pin[2];
+            if (d->model.lambda || g<0 || b<0 || d->pin[0]==b) continue;
+            const Device* coil=nullptr;
+            bool diode=false, eligible=true;
+            for (const auto& part : c.devices) {
+                if (&part==d || &part==v) continue;
+                if (part.kind==Kind::K || part.physics) { eligible=false; break; }
+                if (std::find(part.pin.begin(),part.pin.end(),g)!=part.pin.end()) { eligible=false; break; }
+                if (std::find(part.pin.begin(),part.pin.end(),b)==part.pin.end()) continue;
+                if (part.kind==Kind::L && !coil && part.source.wave==Wave::DC) coil=&part;
+                else if (part.kind==Kind::D) diode=true;
+                else { eligible=false; break; }
+            }
+            if (eligible && coil && diode) clamped.push_back({d,v,coil});
+        }
+        charged |= !clamped.empty();
     }
     bool charged_winding() const { return charged; }
     bool unshunted_winding() const { return charged && unshunted; }
+    bool clamped_winding() const { return !clamped.empty(); }
+
+    // A terminal residual well below the current tolerance can
+    // become a large L*residual/h voltage on the following tick.
+    // Project the winding current through its algebraic KCL row.
+    // The caller re-evaluates every residual before accepting.
+    bool project(const Vec& base, Vec& x, Vec& dx, const Vec& flow, double t) const {
+        bool changed=false;
+        for (auto [d,v,l] : clamped) {
+            auto bias=level1_bias(*d,x);
+            if (bias.vds<=bias.over || bias.over<=0) continue;
+            // Only on the rising overdrive ramp near the supply rail.
+            // The turn-off arc has an active diode, and projecting
+            // its current separately from the voltage is ill conditioned.
+            double polarity=(d->kind==Kind::NMOS ? 1 : -1)*(v->pin[0]==d->pin[1] ? 1 : -1);
+            if (polarity*v->source.right_slope(t)<=0 ||
+                bias.vds>std::abs(get(x,l->pin[0])-get(x,l->pin[1]))) continue;
+            int b=d->pin[2], i=l->branch;
+            double correction=(l->pin[0]==b ? -1 : 1)*flow[b];
+            dx[i]+=correction;
+            x[i]=base[i]+dx[i];
+            changed=true;
+        }
+        return changed;
+    }
+
+    // SDIRK differentiates a prescribed quadratic current with a
+    // first-order error at each stage. Lift its known quadratic part
+    // P = beta * Vgs'(t)^2 * dt^2 / 2 out of the flux and supply dP/dt
+    // exactly. The two voltage corrections have zero weighted mean.
+    // All other current, including the diode, still enters the solve.
+    void lift(const Vec& x, Vec& rhs, double t, double h, double weight) const {
+        for (auto [d,v,l] : clamped) {
+            auto bias=level1_bias(*d,x);
+            if (bias.vds<=bias.over || bias.over<=0) continue;
+            double slope=v->source.right_slope(t);
+            double sign=(l->pin[0]==d->pin[2] ? 1 : -1)*(d->kind==Kind::NMOS ? 1 : -1);
+            rhs[l->branch]+=sign*weight*h*.5*l->value*d->model.kp*(d->w/d->l)*slope*slope;
+        }
+    }
 
     // Restart the history at the change in slope of the winding
     // voltage. Trap also carries the arriving voltage into the next step.

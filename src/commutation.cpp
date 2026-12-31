@@ -189,7 +189,7 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                     }
                     if (adapt && balanced && prior<.1) break;
                     try {
-                        if (storage && constrained) {
+                        if (gate_bias.charged_winding() && constrained) {
                             System reduced=s;
                             gate_bias.eliminate(reduced,rhs);
                             linear.solve(c,reduced,alpha,rhs,stats,x,end);
@@ -216,7 +216,13 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                     for (int i : contacts) {
                         rhs[i]=std::min(rhs[i],std::max(.1,-x[i]));
                     }
-                    for (int i=0;i<c.size();++i) dx[i]+=rhs[i];
+                    double gain=1;
+                    if (gate_bias.clamped_winding())
+                        for (const auto& d:c.devices) if (d.kind==Kind::D) {
+                            auto drop=[&](const Vec& y){return get(y,d.pin[0])-get(y,d.pin[1]);};
+                            if (drop(rhs)>0) gain=std::min(gain,std::max(.1,-drop(x))/drop(rhs));
+                        }
+                    for (int i=0;i<c.size();++i) dx[i]+=gain*rhs[i];
                 }
                 return true;
             };

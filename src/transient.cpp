@@ -3,6 +3,7 @@
 #include "winding_kcl.hpp"
 #include "junction_diode.hpp"
 #include "commutation.hpp"
+#include "driven_overdrive.hpp"
 #include "bias_hold.hpp"
 #include "stack_charge.hpp"
 #include "shooting.hpp"
@@ -125,6 +126,7 @@ class Integrator {
     const SlopeCorners* cutset = nullptr;
     WindingKCL branch_kcl = winding_branch_kcl(c);
     DrivenWindingKCL driven_kcl{c};
+    DrivenOverdrive gate_bias{c};
     // An RC filter with a weak neutral return can carry large winding
     // currents. KCL summed over the filter cancels every internal branch.
     // Correct its sum using changes from the accepted point, so one ulp
@@ -1185,6 +1187,7 @@ class Integrator {
                 rhs[i] += weight * (current_defect_history[i] + alpha * charge_defect_history[i]);
         }
         if (!second) correct(rhs);
+        if (gate_bias.clamped_winding()) gate_bias.lift(x,rhs,t,end-t,second ? gamma-1 : gamma);
         voltage_constraints(dx,second,false);
         double update = infinity;
         constexpr int iterations = 24;
@@ -1269,6 +1272,13 @@ class Integrator {
             evaluate(state, end, eval_t, sys, second && check ? &currents : nullptr,
                      predict ? (second ? &sys : &accepted) : nullptr);
             add_linear_tail(sys,trial_tail);
+            if (gate_bias.clamped_winding()) {
+                gate_bias.correct(state,sys.f,second && check ? &currents : nullptr,t,(second ? 1 : gamma)*(end-t));
+                if (check && second && gate_bias.project(x,state,dx,sys.f,t)) {
+                    evaluate(state,end,eval_t,sys,&currents);
+                    gate_bias.correct(state,sys.f,&currents,t,end-t);
+                }
+            }
             for (int i = 0; i < c.size(); ++i) {
                 rhs[i] = -sys.f[i] - (second ? 0 : (1 - gamma) * forcing[i]);
                 if (check) scale[i] = std::abs(sys.f[i]);
@@ -1298,6 +1308,7 @@ class Integrator {
                         scale[i] += alpha * (std::abs(sys.q[i]) + std::abs(accepted.q[i]));
                 }
             }
+            if (gate_bias.clamped_winding()) gate_bias.lift(x,rhs,t,end-t,second ? gamma-1 : gamma);
             if (!check) {
                 voltage_constraints(dx,second,false);
                 continue;
