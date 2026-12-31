@@ -383,6 +383,31 @@ even in a time-invariant RC network. Consequently a sampled resistor
 with no filtering has **no finite white-noise limit** as K increases.
 Include the sampling circuit's actual bandwidth and check convergence.
 
+Try the [10 MHz track and hold](../examples/pss/track_hold.cir).
+
+```sh
+out/mirch pss examples/pss/track_hold.cir --period 100n --probe out \
+  --pnoise @all 10k 1024 --sample-at 90n
+```
+
+The 1 pF capacitor tracks for more than 200 time constants through
+200 Ω. Successive held voltages are effectively independent with
+variance kBT/C. Dividing by the 5 MHz Nyquist bandwidth predicts a
+one-sided density of 8.2880 × 10⁻¹⁶ V²/Hz at 300.15 K. At 10 kHz,
+K = 120, 512, 1024 and 4096 recover 67.3%, 95.3%, 99.1% and 99.999%
+respectively. At K = 4096 the **continuous** output gives 2.2125 × 10⁻¹⁶
+V²/Hz. It averages over the tracking interval too.
+
+Driven `--pnoise` accepts K up to 4096 without `--frozen-compact-noise`.
+PAC, frozen compact noise and oscillator projections accept K up to 32.
+Above 32, Mirch accumulates nonuniform Fourier sums on an oversampled
+grid and uses an FFT. It interpolates the complex exponentials only,
+keeping the device physics at the accepted integration stages. The
+time grid resolves the fastest requested band with at least 64 steps
+per cycle. Refine `maxstep` to check time resolution separately. Both
+the orbit tape and the wide noise grid have an eight-million-entry limit.
+Select one device to reduce the grid size.
+
 Each entry of `pnoise.contributors` gives a source name, noise law,
 power density and signed sideband amplitudes in V/√Hz. Sum squared
 magnitudes across bands and independent sources to recover

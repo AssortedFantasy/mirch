@@ -38,7 +38,9 @@ at a positive offset in Hz. Use --crossing-noise instead for the phase
 sampled at the rising threshold. Both assume small perturbations.
 For BSIM4 or CMG noise, --frozen-compact-noise assumes instantaneous
 stationary spectra modulate the same independent processes along the orbit.
-All use -K through K. Increase K and refine maxstep independently.
+All use -K through K. K can reach 4096 for --pnoise without
+--frozen-compact-noise and 32 otherwise. Increase K and refine maxstep
+independently.
 For --stream, put --pss and the orbit options after the deck and edits.
 Set --record on the command line to include the exact analysis arguments.
 See docs/shooting.md for restrictions and convergence checks.

@@ -532,6 +532,43 @@ C1 out 0 100p
     run(*base, "--pnoise", "R1", "500k", "1", "--sample-at", "0", deck=deck, error="E_PSS")
 
 
+def wide_folding():
+    # A 41-cycle control with reversed thresholds. With only one lossy
+    # channel, its instantaneous noise voltage is -sqrt(4 kT R(t)).
+    # Integrate directly over one fast cycle and check both signed bins.
+    deck = """Vgate gate 0 sin(.5 .5 41Meg 0 0 30)
+S1 x 0 gate 0 sw
+.model sw vswitch(ron=1 roff=1Meg von=0 voff=1)
+.temp 126.85
+.tran to=2u
+"""
+    dc, first = 0, 0j
+    for i in range(512):
+        x = math.tau*(i+.5)/512
+        u = .5+.5*math.sin(x+math.pi/6)
+        v = -math.sqrt(4*1.380649e-23*400*1e6**(u*u*(3-2*u)))/512
+        dc += v
+        first += v*complex(math.cos(x),math.sin(x))
+    args = "- --period 1u --probe x --pnoise @all 183k".split()
+    noise = run(*args, "41", deck=deck)["pnoise"]
+    expected = dc**2+2*abs(first)**2
+    near(noise["contribution_v2_per_hz"], expected, expected*1e-5)
+    bands = noise["contributors"][0]["sidebands"]
+    for band, exact in [(bands[0], first.conjugate()), (bands[41], dc), (bands[82], first)]:
+        near(complex(band["re"],band["im"]), exact, abs(exact)*1e-5)
+    run(*args, "4097", deck=deck, error="E_PSS")
+    run(*args, "41", "--frozen-compact-noise", deck=deck, error="E_PSS")
+
+    # 49 ns of track time exceeds 200 time constants. Thermal equilibrium
+    # gives variance kT/C, independent samples have one-sided PSD 2T kT/C.
+    args = "examples/pss/track_hold.cir --period 100n --probe out --pnoise @all 10k".split()
+    target = 2e-7*1.380649e-23*300.15/1e-12
+    partial = run(*args, "120", "--sample-at", "90n")["pnoise"]["contribution_v2_per_hz"]
+    folded = run(*args, "1024", "--sample-at", "90n")["pnoise"]["contribution_v2_per_hz"]
+    assert .6*target < partial < .75*target
+    assert .98*target < folded < target
+
+
 def channel_transition():
     # No DC drop or charge motion anywhere on the orbit. Almost the
     # entire k=0 coefficient comes from two sub-intervals of the ramps.
@@ -851,6 +888,7 @@ def main():
     white_noise()
     channel_transition()
     sampled_voltage()
+    wide_folding()
     periodic_devices()
     flicker_noise()
     phase_noise()

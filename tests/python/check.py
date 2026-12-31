@@ -270,7 +270,7 @@ Vloop out fb 0
             power = 4*1.380649e-23*300.15*1e3*.5/1.01
             self.assertTrue(math.isclose(noise.row["pnoise"]["contribution_v2_per_hz"], power, rel_tol=1e-6))
             every = base.pss("1u", probe="out", pnoise=("@all", "100k", 2))
-            sample = base.pss("1u", probe="out", pnoise=("@all", "100k", 2), sample_at="125n")
+            sample = base.pss("1u", probe="out", pnoise=("@all", "100k", 64), sample_at="125n")
             observed = sample.ask().row
             self.assertEqual(observed["pnoise"]["sample_at_s"], 125e-9)
             self.assertIn("--sample-at", observed["record"]["request"]["analysis"])

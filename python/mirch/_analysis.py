@@ -62,8 +62,9 @@ def pss(period, rise, warmup, probe, wave, pac, pnoise, phase_noise=None, crossi
         elif period is None or probe is None:
             raise ValueError(f"{flag} needs a driven period and an output probe")
         triple = _arguments(flag, spec, 3)
-        if not triple[-1].isascii() or not triple[-1].isdigit() or int(triple[-1]) > 32:
-            raise ValueError("Expected a sideband count from 0 to 32")
+        limit = 4096 if flag == "--pnoise" and not frozen_compact_noise else 32
+        if not triple[-1].isascii() or not triple[-1].isdigit() or int(triple[-1]) > limit:
+            raise ValueError(f"Expected a sideband count from 0 to {limit}")
         args.extend(triple)
     return tuple(args)
 

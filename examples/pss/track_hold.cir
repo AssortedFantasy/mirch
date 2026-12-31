@@ -1,0 +1,7 @@
+* 10 MHz track and hold. Sample at 90 ns before the switch closes again.
+Vclk clk 0 pulse(0 1.8 0 1n 1n 48n 100n)
+S1 out 0 clk 0 sampler
+.model sampler vswitch(ron=200 roff=1e9 von=1 voff=.8)
+Ch out 0 1p
+.tran to=2u maxstep=100p
+.end

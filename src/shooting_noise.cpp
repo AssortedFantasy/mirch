@@ -8,11 +8,13 @@
 #include "junction_diode.hpp"
 #include "linear.hpp"
 #include "noise_devices.hpp"
+#include "rf/fourier.hpp"
 #include "storage.hpp"
 #include "vswitch.hpp"
 #include "transient_feedback.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -28,6 +30,58 @@ struct Group {
     bool compact;
 };
 
+// Positive-sign nonuniform Fourier sums for wide noise folding. Spread
+// only the phase factor exp(j 2π k t/T) to a regular grid by transposing
+// its local Lagrange interpolant. The circuit state, gain and quadrature
+// weight stay at the original SDIRK stages. With N >= 16 K the absolute
+// interpolation remainder per unit tone is at most
+// (π/8)^16 * (0.5 * 1.5 * ... * 7.5)^2 / 16! < 1e-12.
+// The carrier is common to every band. Compact processes instead need
+// separate weights for each input frequency and use the direct sum.
+class WideBands {
+    static constexpr int width = 16;
+    rf::Axis axis;
+    vector<rf::Spectrum> bins;
+    std::array<double,width> weights;
+    int start;
+    Complex carrier;
+public:
+    explicit WideBands(int k) : axis(rf::round_grid(16*k)) {}
+
+    void append() {
+        if ((bins.size()+1)*axis.n>commutation_limit)
+            throw Error("E_PSS","Noise grid too large. Select fewer bands or one device.");
+        bins.emplace_back(axis.n);
+    }
+    void position(double fraction, double turns) {
+        carrier = std::polar(1.,rf::turn*turns);
+        double pos = fraction*axis.n;
+        start = int(pos)-(width/2-1);
+        double x = pos-start;
+        // Products to the left and right avoid division by x-i at
+        // exactly coincident nodes, including the period boundary.
+        weights[0] = 1;
+        for (int i=1; i<width; ++i) weights[i] = weights[i-1]*(x-(i-1))/i;
+        double right = 1;
+        for (int i=width-1; i>=0; --i) {
+            weights[i] *= right;
+            right *= (i-x)/(width-i);
+        }
+    }
+    void add(size_t i, Complex gain) {
+        gain *= carrier;
+        for (int j=0; j<width; ++j)
+            bins[i][(start+j)&(axis.n-1)] += gain*weights[j];
+    }
+    void finish(vector<PeriodicNoise>& output, int k) {
+        for (size_t i=0; i<bins.size(); ++i) {
+            axis.apply(bins[i].data(),false);
+            for (int j=-k; j<=k; ++j)
+                output[i].amplitudes[j+k] = bins[i][j&(axis.n-1)];
+        }
+    }
+};
+
 // Integrate each independent process with its signed 1 Hz amplitude.
 // Its spectral weight is constant over a cycle at a fixed *input* band.
 // Apply that weight once after summing the complex stage contributions.
@@ -37,6 +91,7 @@ class PeriodicSources {
     Orbit& o;
     vector<Group> groups;
     vector<Complex> tones;
+    std::optional<WideBands> wide;
 
     template<class Emit>
     void sources(const Device& d, const Vec& x, Emit emit) const {
@@ -93,6 +148,7 @@ class PeriodicSources {
 public:
     PeriodicSources(const Circuit& c, const Shooting& p, Orbit& o)
         : c(c), p(p), o(o), tones(2*p.sidebands+1) {
+        if (p.sidebands>32) wide.emplace(p.sidebands);
         for (int j=0; j<int(c.devices.size()); ++j) {
             if (p.source>=0 && j!=p.source) continue;
             const auto& d = c.devices[j];
@@ -133,6 +189,7 @@ public:
             }
             size_t first = o.contributors.size();
             sources(d,o.start,[&](const string& name,const string& law,int,int,double,NoiseModulation mod) {
+                if (wide) wide->append();
                 o.contributors.push_back({name,law,vector<Complex>(tones.size()),0,mod.exponent});
             });
             groups.push_back({d,first,o.contributors.size()-first,false});
@@ -145,7 +202,8 @@ public:
         // periodic phase sensitivity itself. The offset carrier cancels
         // between the incident noise and the observed phase rate.
         double turns = (p.phase<0 || p.crossing_noise) ? p.frequency*t : 0;
-        for (int k=-p.sidebands; k<=p.sidebands; ++k)
+        if (wide) wide->position(t/o.period,turns);
+        else for (int k=-p.sidebands; k<=p.sidebands; ++k)
             tones[k+p.sidebands] = std::polar(1.,2*std::numbers::pi*(turns+k*(t/o.period)));
         auto at = [&](int j) {
             return j<0 ? Complex{} : Complex(adjoint[j],adjoint[c.size()+j]);
@@ -160,16 +218,21 @@ public:
                 if (count>=g.count || o.contributors[g.first+count].name!=name ||
                     !(psd>=0 && std::isfinite(psd)))
                     throw Error("E_PSS","Invalid periodic noise process for " + name);
-                auto& source = o.contributors[g.first+count++];
+                size_t index = g.first+count++;
+                auto& source = o.contributors[index];
                 if (source.exponent!=mod.exponent)
                     throw Error("E_PSS","Periodic noise exponent changed for " + name);
                 auto& gains = source.amplitudes;
                 Complex gain = (at(b)-at(a))*(mod.polarity*std::sqrt(psd));
                 if (mod.exponent) source.coherent_bound += std::abs(gain);
-                for (size_t j=0; j<gains.size(); ++j) gains[j] += gain*tones[j];
+                if (wide) wide->add(index,gain);
+                else for (size_t j=0; j<gains.size(); ++j) gains[j] += gain*tones[j];
             });
             if (count!=g.count) throw Error("E_PSS","Periodic noise source count changed.");
         }
+    }
+    void finish() {
+        if (wide) wide->finish(o.contributors,p.sidebands);
     }
 };
 
@@ -253,6 +316,7 @@ void fold_periodic_noise(const Circuit& c, const Shooting& p, Orbit& o, Vec term
         terminal = shooting_detail::gmres(std::move(a),scale,apply,o.krylov_products,o.krylov_residual);
     }
     reverse(c,p,o,std::move(terminal),p.phase<0,&sources);
+    sources.finish();
     // The terminal projection gives cycles per cycle. Divide by T for
     // cycles/s, multiply by 2π for rad/s and integrate at the offset.
     Complex scale = (p.phase<0 || p.crossing_noise) ? Complex(1) : Complex(0,-1/(o.period*p.frequency));

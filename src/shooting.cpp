@@ -98,8 +98,11 @@ void validate(const Circuit& c, const Shooting& p) {
         if (p.noise) require(!c.has_parallel, "Periodic noise requires explicit independent instances.");
         else require(c.devices[p.source].kind==Kind::V || c.devices[p.source].kind==Kind::I,
                      "Specify an independent voltage or current source for periodic AC.");
-        require(p.frequency>0 && p.frequency*p.period<=64 && p.sidebands>=0 && p.sidebands<=32,
-                "Use a positive frequency up to 64 times the drive and 0 to 32 sidebands.");
+        require(p.frequency>0 && p.frequency*p.period<=64,
+                "Use a positive frequency up to 64 times the drive.");
+        int limit = p.noise && p.phase<0 && !p.frozen_compact ? 4096 : 32;
+        require(p.sidebands>=0 && p.sidebands<=limit,
+                "Use 0 to " + std::to_string(limit) + " sidebands for this analysis.");
     }
     bool driven = false;
     for (const auto& d : c.devices) {
@@ -988,7 +991,11 @@ Orbit shoot(Circuit c, const Shooting& p) {
             // Resolve that entire range on one grid so changing the
             // observation frequency cannot perturb a shooting trial.
             double cycles = p.phase>=0 ? .5 : p.frequency*o.period;
-            c.opt.maxstep = std::min(c.opt.maxstep,o.period/(256*(1+p.sidebands+cycles)));
+            // Retain the low-band grid. For wide folding resolve the
+            // fastest signed input with at least 64 steps per cycle.
+            double points = std::max(256*(1+std::min(32,p.sidebands)+cycles),
+                                     64*(p.sidebands+cycles));
+            c.opt.maxstep = std::min(c.opt.maxstep,o.period/points);
         }
         Vec dx;
         bool can_retry = startup && retry_time>p.warmup && iteration<12 && !o.noise_refinements;
