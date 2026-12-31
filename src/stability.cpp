@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <tuple>
@@ -365,6 +366,20 @@ struct Coefficient {
     }
 };
 struct StampPair { Coefficient g,c; };
+bool zero(Coefficient a) { return !a.bound; }
+
+void add_minor(Coefficient& out,Coefficient scale,Coefficient term,bool subtract) {
+    if (subtract) term.value=-term.value;
+    out.add(scale,term);
+}
+void add_minor(Band& out,Band scale,Band term,bool subtract) {
+    if (subtract) term={-term.hi,-term.lo};
+    out=out+scale*term;
+}
+Band enclose(Coefficient c,long double error) {
+    return c.bound ? Band(c.value).widen(enclosure::up(c.bound*error)) : Band{};
+}
+Band enclose(Band b,long double) { return b; }
 
 // A small number of capacitors can hide behind many algebraic equations.
 // Extend the minor recurrence to sparse blocks. Process rows introducing
@@ -373,14 +388,14 @@ struct StampPair { Coefficient g,c; };
 // branch constraints without inverting the (usually singular) dQ matrix.
 constexpr int sparse_limit=64;
 using Mask=std::uint64_t;
-template<int Max>
-Stability sparse_determinant(const vector<StampPair>& matrix, vector<Mask>& rows,
+template<int Max,class Pair>
+Stability sparse_determinant(const vector<Pair>& matrix, vector<Mask>& rows,
                              int rank, int& budget, long double error) {
     int n=int(rows.size());
     vector<int> remaining(n);
     for (auto row:rows) for (;row;row&=row-1) ++remaining[std::countr_zero(row)];
     Mask seen=0;
-    using Minor=std::array<Coefficient,Max+1>;
+    using Minor=std::array<decltype(Pair::g),Max+1>;
     std::unordered_map<Mask,Minor> current,next;
     current[0][0]={1,1};
     int degree=0;
@@ -401,7 +416,7 @@ Stability sparse_determinant(const vector<StampPair>& matrix, vector<Mask>& rows
         for (Mask m=row;m;m&=m-1) {
             int j=std::countr_zero(m);
             --remaining[j];
-            storage|=matrix[i*n+j].c.bound!=0;
+            storage|=!zero(matrix[i*n+j].c);
         }
         next.clear();
         for (const auto& [mask,poly]:current) {
@@ -416,10 +431,8 @@ Stability sparse_determinant(const vector<StampPair>& matrix, vector<Mask>& rows
                 auto& dst=next[mask|bit];
                 bool subtract=std::popcount(mask&~(bit-1))&1;
                 for (int d=0;d<=degree;++d) {
-                    auto t=poly[d];
-                    if (subtract) t.value=-t.value;
-                    if (g.bound) dst[d].add(g,t);
-                    if (c.bound && d<rank) dst[d+1].add(c,t);
+                    if (!zero(g)) add_minor(dst[d],g,poly[d],subtract);
+                    if (!zero(c) && d<rank) add_minor(dst[d+1],c,poly[d],subtract);
                 }
             }
         }
@@ -428,11 +441,38 @@ Stability sparse_determinant(const vector<StampPair>& matrix, vector<Mask>& rows
         if (storage && degree<rank) ++degree;
     }
     std::array<Band,Max+1> p{};
-    for (int d=0;d<=degree;++d) {
-        auto [x,m]=current.begin()->second[d];
-        if (m) p[d]=Band(x).widen(enclosure::up(m*error));
-    }
+    for (int d=0;d<=degree;++d) p[d]=enclose(current.begin()->second[d],error);
     return classify(p,degree);
+}
+
+// On binary64 the common least-bit grid of even ordinary 64-row
+// products can exceed the exponent range. Change time units by a
+// power of two, normalize each equation and propagate intervals at
+// every operation instead. Outward rounding encloses gradual underflow.
+Stability scaled_block(const Block& b,vector<Mask>& rows,int rank,int& budget) {
+    const int n=b.size;
+    vector<int> g(n,INT_MIN), c(n,INT_MIN), shifts;
+    vector<unsigned> count(n);
+    for (auto [i,j,x]:b.df) { g[i]=std::max(g[i],std::ilogb(x)); ++count[i]; }
+    for (auto [i,j,x]:b.dq) { c[i]=std::max(c[i],std::ilogb(x)); ++count[i]; }
+    for (int i=0;i<n;++i)
+        if (g[i]!=INT_MIN && c[i]!=INT_MIN) shifts.push_back(g[i]-c[i]);
+    std::sort(shifts.begin(),shifts.end());
+    int time=shifts.empty() ? 0 : shifts[shifts.size()/2];
+    vector<EntryPair> matrix(n*n);
+    for (auto entries:{&b.df,&b.dq}) for (auto [i,j,x]:*entries) {
+        bool storage=entries==&b.dq;
+        int peak=c[i]==INT_MIN ? g[i] : std::max(g[i],c[i]+time);
+        // Leave room for the absolute sum of every term in the row.
+        // Products of those sums bound all partial minors.
+        int scale=peak+1+int(std::bit_width(count[i]));
+        auto a=std::ldexp(static_cast<long double>(x),(storage ? time : 0)-scale);
+        if (!std::isnormal(a)) return {"unknown","routh","arithmetic"};
+        auto& part=storage ? matrix[i*n+j].c : matrix[i*n+j].g;
+        part=part+Band(a).widen(enclosure::up(std::abs(a)*std::numeric_limits<double>::epsilon()));
+    }
+    if (rank<=limit) return sparse_determinant<limit>(matrix,rows,rank,budget,0);
+    return sparse_determinant<sparse_limit>(matrix,rows,rank,budget,0);
 }
 
 Stability linearized_block(Block& b,int& budget) {
@@ -466,8 +506,9 @@ Stability linearized_block(Block& b,int& budget) {
         lo+=std::min(0,low[i]+shift[i]);
         hi+=std::max(0,high[i]+shift[i]);
     }
+    int rank=storage_bound(b.dq,n);
     if (lo < Range::min_exponent-1 || hi >= Range::max_exponent)
-        return {"unknown","routh","arithmetic"};
+        return scaled_block(b,rows,rank,budget);
     for (auto entries:{&b.df,&b.dq}) for (auto [i,j,x]:*entries) {
         auto& element=matrix[i*n+j];
         auto& part=entries==&b.df ? element.g : element.c;
@@ -482,7 +523,6 @@ Stability linearized_block(Block& b,int& budget) {
     // factor of two for rounding the absolute sum and the error bound.
     long double error=4*(n*std::numeric_limits<double>::epsilon()+
         (terms+n*(2*n+1))*std::numeric_limits<long double>::epsilon());
-    int rank=storage_bound(b.dq,n);
     if (rank<=limit) return sparse_determinant<limit>(matrix,rows,rank,budget,error);
     return sparse_determinant<sparse_limit>(matrix,rows,rank,budget,error);
 }

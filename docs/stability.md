@@ -17,7 +17,10 @@ CASES
 
 For linear feedback blocks with algebraic constraints or coupled storage,
 the stability check can use the sparse determinant through 64 unknowns
-when a diagonal feedback bound does not apply. Work and rounding limits
+when a diagonal feedback bound does not apply. When coefficient products
+span more exponents than the host can represent on a common scale, Mirch
+rescales time and individual rows by powers of two and bounds each minor
+with outward interval arithmetic. Work and rounding limits
 can still leave the result `unknown`. The [buffered RC ring](../tests/stability/check.py)
 checks a change from zero to two growing modes.
 

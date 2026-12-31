@@ -153,6 +153,11 @@ def blocks():
     # is (1+z)^64 + 1e-6 z (2(1+z)^63 - 2^63). Positive at zero, negative
     # at z=.01, hence at least one positive root.
     check("Cfb x0 x63 1f", "unstable", 64, None)
+    # The same dimensionless polynomial. Force an exponent span outside
+    # even the extended-range common grid, as on binary64 at normal units.
+    scaled = chain("Cfb x0 x63 1e-206").replace(" 1n", " 1e-200")
+    verdict = solve("-", deck=scaled)["stability"]
+    assert verdict["status"] == "unstable" and verdict["finite_modes"] == 64, verdict
 
     # Six buffered RC stages retain the algebraic voltage-gain rows.
     # (1+s us)^6 = -gain. Only the pair at angles +/- pi/6 can grow.
