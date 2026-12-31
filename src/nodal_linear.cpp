@@ -49,6 +49,9 @@ vector<int> contact_groups(const Circuit& c, bool floating_only, ContactMode mod
     };
     for (const auto& d : c.devices) {
         if (mode == ContactMode::Flying && d.kind != Kind::C && d.kind != Kind::V) continue;
+        // A winding carries current across a bus boundary. On a short
+        // step even tightly coupled terminals can be far apart in voltage.
+        if (mode == ContactMode::Winding && d.kind == Kind::L) continue;
         switch (d.kind) {
         case Kind::E: {
             if (!separated) return {};
@@ -508,7 +511,7 @@ void NodalLinear::prepare_floating(const Circuit& c, bool linear_sdirk) {
     if (winding_storage_only(c) && weak_winding_return(c)) {
         // Sum KCL across each floating bus before eliminating its
         // contacts. Only a winding branch row has a dynamic term.
-        root = contact_groups(c,false,ContactMode::AC);
+        root = contact_groups(c,false,ContactMode::Winding);
         sum_flying = !root.empty();
         return;
     }

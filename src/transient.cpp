@@ -139,11 +139,15 @@ class Integrator {
     vector<int> filter_variables;
 
     void prepare_filters(bool switched = false) {
+        const bool winding = switched && winding_storage_only(c);
         NodeGroups groups(c.nodes+1);
         for (const auto& d : c.devices) {
             int p = d.pin[0], n = d.pin[1];
             if (d.kind == Kind::L) continue;
-            if (d.kind == Kind::R && d.branch < 0 && !d.model.relay) {
+            // A grounded relay acts as a fixed shunt between events.
+            // The next edge projects the current and rebuilds the filter.
+            if (d.kind == Kind::R && d.branch < 0 &&
+                (!d.model.relay || (winding && (p < 0 || n < 0)))) {
                 if (p >= 0 && n >= 0) groups.join(p+1,n+1);
                 continue;
             }
@@ -2204,6 +2208,81 @@ public:
         return error;
     }
 
+    // A held-current event can satisfy the DC convergence test yet
+    // leave a neutral imbalance larger than the first stage's budget.
+    // The single-node filter contains only shunts and held windings.
+    // Recover the unique neutral voltage before publishing the jump.
+    void project_neutral(Vec& x) const {
+        for (const auto& f : filters) if (f.rows.size()==1) {
+            detail::ProductSum current{0}, g{0};
+            for (auto [j,v] : f.boundary) {
+                if (j<c.nodes) g.add(v);
+                else current.add(-v*x[j]);
+            }
+            if (!(g.value()>0)) continue;
+            double voltage = current.value()/g.value();
+            if (std::isfinite(voltage)) x[f.rows.front()] = voltage;
+        }
+    }
+
+    // Opening a neutral can leave a differential L/R decay shorter
+    // than the absolute clock permits at the requested tolerance.
+    // Apply the same SDIRK stages, error tests and endpoint checks in
+    // elapsed time. Only prescribed relays inside an affine segment are
+    // eligible. Refuse an interior excursion invisible at the two ends.
+    bool winding_tick(const Vec& x, double t, double end, Vec& y, Vec& changes, Vec& mean) {
+        if (filters.empty()) return false;
+        Circuit local = c;
+        const double h = end-t;
+        for (auto& d : local.devices) if (d.source.wave != Wave::DC) {
+            if ((d.kind != Kind::V && d.kind != Kind::I) ||
+                (d.source.wave != Wave::PWL && d.source.wave != Wave::Pulse)) return false;
+            double a = d.source.at(t,d.value), b = d.source.at(end,d.value);
+            d.source = {Wave::PWL,{0,a,h,b}};
+        }
+        SlopeCorners local_limits(local);
+        if (local_limits.projects()) return false;
+        Integrator inner(local,stats,false,nullptr,nullptr,rates);
+        inner.filter_tail = filter_tail;
+        y = x;
+        Vec lo = x, hi = x;
+        if (solved_integrals) mean.resize(x.size());
+        for (double u=0, dt=h/2; u<h;) {
+            double finish = std::min(u+dt,h);
+            if (!(finish>u) || (finish-u)*4096 < h) return false;
+            if (inner.attempt(y,u,finish,false,false,local_limits,false,false)>1) {
+                dt *= .5;
+                continue;
+            }
+            // Keep the SDIRK quadrature for complete voltage/current
+            // integrals. Do not interpolate an unresolvable crossing.
+            for (int i=0; i<c.size(); ++i) {
+                double stage = y[i]+inner.first[i];
+                lo[i] = std::min(lo[i],stage);
+                hi[i] = std::max(hi[i],stage);
+                if (solved_integrals)
+                    mean[i] += ((finish-u)/h)*std::lerp(stage,y[i]+inner.last[i],gamma);
+            }
+            inner.commit(y,u,finish,false);
+            for (int i=0; i<c.size(); ++i) {
+                lo[i] = std::min(lo[i],y[i]);
+                hi[i] = std::max(hi[i],y[i]);
+            }
+            u = finish;
+        }
+        changes.resize(x.size());
+        for (int i=0; i<c.size(); ++i) {
+            double tol = tolerance(i,std::max(std::abs(x[i]),std::abs(y[i])));
+            if (std::min(x[i],y[i])-lo[i] > tol || hi[i]-std::max(x[i],y[i]) > tol)
+                return false;
+            if (std::abs(y[i]-x[i])>tol) changes[i] = y[i]-x[i];
+        }
+        filter_tail.swap(inner.filter_tail);
+        const char* note = " Refined switched winding decay inside one time tick with SDIRK2.";
+        if (stats.dispatch.find(note)==string::npos) stats.dispatch += note;
+        return true;
+    }
+
     void commit(Vec& x, double t, double end, bool at_corner) {
         // A tiny voltage difference across a large conductance can round
         // to zero even when the linear solve has small backward error.
@@ -2425,6 +2504,8 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
 #endif
     };
     auto project = [&] { return project_event(c,x,t,stats,rates); };
+    const bool prescribed_windings = switches && winding_storage_only(c) && weak_winding_return(c)
+                                    && switches->affine_controls();
     auto transition = [&](bool knot = false) {
         if (++events > 64)
             throw Error("E_SWITCH", "Repeated switching at " + number(t) + " s. Check hysteresis.");
@@ -2436,6 +2517,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         solver.emplace(c,stats,limits.projects(),charge,profile,rates,t,
                        knot ? solver->take_feedback() : std::nullopt);
         prepare_endpoint();
+        if (prescribed_windings) solver->project_neutral(x);
         if (jump) right_pending = true;
         else marker = true;
         predicted_error = 0;
@@ -2500,21 +2582,32 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                 break;
             }
         h = end - t;
-        if (std::nextafter(t,end)==end && end<corner && !switches && !observer && !charge &&
-            !tangent && !restart_state && !holding && unresolved && !right_pending && histories.empty()) {
+        const bool one_tick = std::nextafter(t,end)==end && end<corner && !observer &&
+            !charge && !tangent && !restart_state && !holding && unresolved && histories.empty();
+        auto accept_tick = [&](Vec& trial, const Vec& changes, const Vec& mean) {
+            if (right_pending) {
+                jump(t,x);
+                right_pending = false;
+            }
+            marker = false;
+            unresolved(end,changes,mean);
+            x.swap(trial);
+            step.invalidate_limit();
+            if (verify) verify(end,x);
+            sample(end,x);
+            if (StepBudget::near_limit(c,stats)) budget.accept(end-t,Profile::Zero);
+            t = end;
+            ++stats.steps;
+            retries = 0;
+            restart = false;
+            predicted_error = 0;
+            events = 0;
+        };
+        if (one_tick && !switches && !right_pending) {
             Vec trial,changes;
             if (commutation_tick(c,x,t,end,stats,trial,changes)) {
-                unresolved(end,changes,{});
-                x.swap(trial);
-                step.invalidate_limit();
-                if (verify) verify(end,x);
-                sample(end,x);
-                if (StepBudget::near_limit(c,stats)) budget.accept(end-t,Profile::Zero);
-                t=end;
-                ++stats.steps;
-                retries=0;
-                restart=false;
-                h*=2;
+                accept_tick(trial,changes,{});
+                h *= 2;
                 continue;
             }
         }
@@ -2591,6 +2684,14 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             if (!retries && step.has_feedback() && step.retry_storage(x)) {
                 ++retries;
                 continue;
+            }
+            if (one_tick && prescribed_windings && !mos && !limits.projects() &&
+                step.switch_boundary(*switches,x,t,end)==end) {
+                Vec trial,changes,mean;
+                if (step.winding_tick(x,t,end,trial,changes,mean)) {
+                    accept_tick(trial,changes,mean);
+                    continue;
+                }
             }
             if (std::nextafter(t,end) == end)
                 throw Error("E_TIME_RESOLUTION", "Transient error test needs a time between " +

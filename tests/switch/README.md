@@ -416,3 +416,32 @@ ramp over 100 ps increases it by 3.71 nA. The check covers both cases
 across three methods. The original SDIRK2 run took 691,637 steps,
 averaging 450.44010 W delivered over 30–50 µs. BDF and trap agreed
 within 30 µW. The 454.10 W control uses a later window, 150–200 µs.
+
+### Opening the neutral during a winding transient
+
+Run `python3 tests/switch/check.py out/mirch`. In the Yocto V8-03
+reduction both 10 µH coils have 10 mΩ terminations. Mutual inductance is
+9.9 µH. The mean current starts at 0.6 A and sees 19.9 µH regardless of
+the switch position. The half-difference starts at 0.4 A and sees
+0.1 µH in series with 10 mΩ plus twice the neutral resistance. Opening
+the switch at 4 µs changes that resistance from about 1 mΩ to 500 GΩ.
+The resulting 0.1 as decay predicts a 247.51336 GV peak and 24.75134 nV s
+of area. Mirch gives 247.51333 GV and 24.75133 nV s. These are ideal
+circuit values. Real switch capacitance and breakdown would dominate.
+
+At `9cc8025` the original relay failed the backward check. Grouping
+voltages across a coil couples the tiny load update to the full neutral
+excursion. Keep separate buses on opposite sides of a winding, recover
+the neutral voltage from the held currents at the relay edge, and balance
+the changes in winding and shunt currents between events.
+
+For prescribed relays in a winding-only network, SDIRK2 can subdivide
+one clock tick inside an affine drive segment. Each substep retains
+the stage and endpoint checks. A resolved interior excursion outside
+the endpoint range blocks this recovery. A threshold arrival inside
+one tick remains uncertain. The test checks the integrated voltage,
+the first decay constant, both winding currents and this crossing limit.
+
+The original 10 µs run now measures 5.84015181 V, 3.11170473 mV
+and 3.84052650 V on auto. With 1 GΩ leakage the first sample moves by
+13 nV. Explicit BDF and trap still stall on the 1 TΩ case.

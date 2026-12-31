@@ -8,7 +8,7 @@ namespace mirch {
 // Representative per electrical node, or empty for ineligible circuits.
 // By default keep groups with an R, V or L path to ground unchanged.
 // AC can group contacts in a mixed network and recheck every raw stamp.
-enum class ContactMode { Bias, AC, ACWithCapacitors, DCCut, Flying };
+enum class ContactMode { Bias, AC, ACWithCapacitors, DCCut, Flying, Winding };
 vector<int> contact_groups(const Circuit&, bool floating_only = true, ContactMode = ContactMode::Bias);
 
 void select_weak_contacts(vector<int>&, const System&, double alpha);

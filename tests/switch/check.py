@@ -709,3 +709,42 @@ for circuit, extra in ((series, 0), (split.replace("-4.15", "-4.30"), .15)):
         close(row, "i", final, 1e-10)
         close(row, "x", -4 - .05*final - 20e-6*slope, 1e-10)
         close(row, "drop", .004*final, 1e-12)
+
+# Yocto V8-03. The sum and difference of the two currents decay
+# independently. Only the difference sees the switched return.
+neutral = """Rin a 0 10m
+L1 a n 10u ic=1
+L2 n b 10u ic=.2
+K1 L1 L2 .99
+Rout b 0 10m
+S1 n 0 g 0 shunt
+.model shunt sw vt=.5 vh=0 ron=1m roff=1e12
+Vg g 0 pwl(0 1 8u 0)
+Rref n 0 1e12
+.tran to=4.5u init=given rtol=1e-6 atol=1e-9
+.measure apex v(n) max from=3.99u to=4.01u
+.measure pulse v(n) integral from=4u to=4.01u
+.measure mid v(n) at=4.0000000000001u
+.measure i1 i(L1) at=4.05u
+.measure i2 i(L2) at=4.05u
+.measure tail v(n) at=4.05u
+"""
+for resistance in (1e9, 1e12):
+    row = run(neutral.replace("1e12", str(resistance)))
+    # Use the actual clock tick after checking the threshold location.
+    edge = row["stats"]["extremum_at"]["apex"]
+    assert abs(edge-4e-6) <= math.ulp(4e-6), row
+    peak = .4 * resistance * math.exp(-.012*edge/1e-7)
+    dt = 4.0000000000001e-6 - edge
+    close(row, "apex", peak, 1e-6 * peak)
+    area = peak * 1e-7 / (.01+resistance)
+    close(row, "pulse", area, 2e-6 * area)
+    close(row, "mid", peak * math.exp(-dt * (.01+resistance)/1e-7), 1e-6 * peak)
+    for label in ("i1", "i2"):
+        close(row, label, .6 * math.exp(-.01*4.05e-6/19.9e-6), 1e-8)
+    close(row, "tail", 0, 1e-9)
+    assert row["stats"]["worst_backward_error"] <= 1e-10, row
+
+# No representable arrival inside a refined tick.
+row = run(neutral + ".measure release v(n) fall=1 level=1e11\n", incomplete=True)
+assert row["results"]["release"]["status"] == "uncertain_crossing", row
