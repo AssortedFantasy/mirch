@@ -1883,8 +1883,8 @@ Check both tolerances with
 `python3 tests/consolidated/replay.py out/mirch --case 5`.
 
 Run `python3 tests/bdf/check.py out/mirch`. At 509 ns the saturation
-prediction becomes 5 A × (1 + λ (2.4 V − Vp)). BDF gives Vp = −17.7406 V
-and 5.100703 A at λ = 0.001 V⁻¹. A PMOS with its source at the rail
+prediction becomes 5 A × (1 + λ (2.4 V − Vp)). BDF gives Vp = −17.7412 V
+and 5.100706 A at λ = 0.001 V⁻¹. A PMOS with its source at the rail
 and a negative gate pulse has the same channel law. The two output
 voltages agree within 1 µV after 3 µs for λ = 0, 10⁻⁶ and 0.001 V⁻¹.
 This tests the model symmetry, not the physical validity of such
@@ -1901,12 +1901,19 @@ the first commutation. This lets the next trial differentiate the
 quadratic current with BDF2. The local refinement, unresolved event,
 Newton and projected defect checks still apply. A rounded overdrive
 just below zero can also correspond to a conducting gate on this tick.
-The exact driver determines its sign.
+A positive rounded overdrive on the preceding off tick is just as
+dangerous. The exact driver determines both signs.
 
 Run `python3 tests/bdf/check.py out/mirch`. Reversing the secondary
 swaps the two bridge legs and must preserve the output voltage. BDF
-gave 57.38319 mV at 3 µs with either orientation. Trap and the tighter
-BDF run agreed within 0.2 µV. The reported 2,000-step cap still runs
-out during the third cycle. With `tran.maxsteps=10000`, the original
-k = 0.70 case took 2,763 steps. The original k = 0.705 control also
-needed over 2,000 steps.
+gave 57.38321 mV at 3 µs with either orientation. Trap agreed within
+0.22 µV and tightening BDF rtol to 10⁻⁶ moved the result by 26 nV.
+
+A fresh trial below one tenth of its allowance can now propose up
+to a doubling of h on unshunted pulse-driven converters. It must
+still pass every check. At k = 0.70, `75d7b5a` needed 2,763 steps
+with 277 rejections. The new controller took 1,932 with 345 rejections,
+within the original 2,000-step limit. The k = 0.705 control took 1,941.
+The regression allows some platform variation. A trial allowing
+sixfold growth on shunted circuits too moved the isolated secondary
+probe comparison by 3.6 µV, exceeding the existing 3 µV limit.

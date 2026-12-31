@@ -85,6 +85,8 @@ Rbus bus 0 10
 .end
 """
     row = run(deck, "tran.maxsteps=10000", method="trap" if method == "trap" else "bdf")
+    if abs(coupling) == .7 and rtol == 1e-5 and method == "auto":
+        assert row["stats"]["steps"] < 2200, row["stats"]
     values = {k: v["value"] for k, v in row["results"].items()}
     # On the falling ramp at 509 ns Vd=2.4 V and Vgs-Vto=1 V.
     # The weaker coupling keeps the switch in triode at this time.

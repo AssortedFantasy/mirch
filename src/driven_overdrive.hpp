@@ -19,7 +19,7 @@ class DrivenOverdrive {
         double sign;
     };
     vector<Control> controls;
-    bool charged=false;
+    bool charged=false, unshunted=false;
     struct Correction {
         const Device* mos;
         double gain, offset;
@@ -53,7 +53,6 @@ public:
         // Both a source follower and a common-source switch can feed
         // an unshunted winding. The gate source fixes Vgs in either
         // case. The gate itself must be unloaded for the path count.
-        bool unshunted=false;
         for (const auto& d : c.devices) {
             if (!candidate(d)) continue;
             auto [a,g,b,bulk]=d.pin;
@@ -78,6 +77,7 @@ public:
             [](const Device& d){ return junction_diode(d) && junction_storage(d); });
     }
     bool charged_winding() const { return charged; }
+    bool unshunted_winding() const { return charged && unshunted; }
 
     // Restart the history at the change in slope of the winding
     // voltage. Trap also carries the arriving voltage into the next step.
@@ -146,7 +146,7 @@ public:
             // the prescribed Vgs throughout Newton. Switching back to
             // rounded terminals here injects L*delta(I)/h into the next
             // tick. The driver still has to pass its own KVL check.
-            bool prescribed=near_saturation && over>0 && bias.vds>=.5*over;
+            bool prescribed=near_saturation && over>=-threshold && bias.vds>=.5*over;
             if (!prescribed && std::abs(over-bias.over)>64*eps*scale) continue;
             near=true;
             bool knee=near_saturation && bias.vds<over && over-bias.vds<1e-4*scale;

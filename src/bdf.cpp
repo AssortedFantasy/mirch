@@ -2708,7 +2708,8 @@ public:
                 auto& counts = error>1 ? profile->rejected : profile->accepted;
                 ++counts[test];
             }
-            double factor=std::clamp(.85*std::pow(error,-1./(f.k+1)),.2,1.35);
+            double proposal_factor=.85*std::pow(error,-1./(f.k+1));
+            double factor=std::clamp(proposal_factor,.2,1.35);
             // The smooth error model is unreliable on a stiff contact
             // plateau. Reach the shorter time scale before exhausting
             // retries, still requiring the full defect test there.
@@ -2759,6 +2760,14 @@ public:
                 // zero and one ulp of predictor error. The PI memory of
                 // zero then repeatedly shrinks an already accurate step.
                 if (probe_limited || roundoff_limited || (trap && error<.1)) factor=std::max(factor,1.);
+                // On an unshunted drive each turn-on can start at
+                // one tick. A quadratic channel ramp can then have a
+                // tiny defect over many scales. When the first trial
+                // uses under a tenth of its allowance, let the local
+                // error estimate propose up to a doubling. Retain the
+                // ordinary controller after a rejection or near a knee.
+                if (mos_converter && gate_bias.unshunted_winding() && !retries && error<.1)
+                    factor=std::max(factor,std::min(2.,proposal_factor));
                 prior=std::max(error,1e-10);
             }
             double requested=h;
