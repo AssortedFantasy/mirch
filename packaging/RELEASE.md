@@ -1,12 +1,34 @@
-Mirch 0.2.0 improves switching transients, coupled magnetics, transmission lines, noise integration and RF analysis. It also changes how scripts receive errors and how imported wrappers interpret dimensions. Mirch remains experimental.
+A receiver crosses 0.5 V at **79.82 ps** when the next wire rises with it. Reverse the neighbor and the crossing moves to **149.13 ps**. Mirch 0.3.0 can read the [distributed RC network](https://github.com/AssortedFantasy/mirch/blob/v0.3.0/docs/spef.md) from SPEF and measure both cases. Mirch remains experimental.
 
 ```sh
-uvx mirch@0.2.0 run circuit.cir
-# For a Python project
-python -m pip install mirch==0.2.0
+uvx mirch@0.3.0 run circuit.cir
+python -m pip install mirch==0.3.0
 ```
 
-For a standalone installation, extract the matching tarball, keep its directory together and run `bin/mirch run examples/mirror.cir` from inside it. The three wheels contain the same simulator builds. SHA256SUMS covers all six files.
+For the standalone build, extract the matching archive and keep its directory together. Try these commands from its root.
+
+```sh
+bin/mirch spef examples/pair.spef --emit pair
+bin/mirch run examples/pair.cir
+bin/mirch pss examples/track_hold.cir --period 100n --probe out \
+    --pnoise @all 10k 1024 --sample-at 90n
+```
+
+## Routed circuits
+
+- Inspect a net, index a large extraction, choose a corner, keep coupling to aggressors and bind the wires to transistor pins from the CLI or [Python](https://github.com/AssortedFantasy/mirch/blob/v0.3.0/docs/spef.md#bind-by-pin-name-in-python). [Connect dies through an interposer](https://github.com/AssortedFantasy/mirch/blob/v0.3.0/docs/spef-assembly.md) with explicit pin joints.
+- Find [which quiet receiver sees the largest glitch](https://github.com/AssortedFantasy/mirch/blob/v0.3.0/bench/spef/snapshot.md). Trace charge, current and wire loss at the same instant. Export sampled RC traces to CSV or NumPy.
+- The importer supports line-oriented distributed RC. Supply device models, drivers and loads separately. Check the extractor’s pin capacitance policy before adding loads.
+
+## Other changes
+
+- [Sample periodic noise](https://github.com/AssortedFantasy/mirch/blob/v0.3.0/docs/shooting.md) at a clock phase. Continuous `VSWITCH` channels contribute thermal noise. Driven PNoise without frozen compact noise accepts up to 4,096 sidebands per side. The default remains a continuous observation.
+- Behavioral voltage controls participate in noise residual checks. Source-current sensitivities integrate both stages on prescribed compact terminals. Transmission lines preserve distinct arrivals when the time grid permits.
+- Choose [per-use statistical draws](https://github.com/AssortedFantasy/mirch/blob/v0.3.0/docs/native.md#choosing-the-sampling-scope) with `--sampling ngspice47`. Native sampling remains the default. Feedback replay flags a changing maximum step. `disturb` reports the absolute threshold, starting voltage and extremum alongside excursion.
+
+## Downloads
+
+Each wheel and its matching archive use the same solver build. SHA256SUMS covers all six files.
 
 | Target | Artifact suffix |
 |---|---|
@@ -16,15 +38,6 @@ For a standalone installation, extract the matching tarball, keep its directory 
 
 Python 3.10+ is required for Python and the CLI helpers. Linux uses the OpenSSL 3 runtime for hashes including version and record requests. macOS binaries are ad hoc signed and have no Apple notarization. PDKs, external OSDI modules and Python libraries for scientific computing are separate.
 
-## Changes to check in existing projects
-
-- SPICE wrappers in `.mi` now apply the declared geometry scale to implicit parameter units, including squared areas. Specify explicit [units](https://github.com/AssortedFantasy/mirch/blob/v0.2.0/docs/language.md) to preserve a different convention.
-- Read [JSON errors](https://github.com/AssortedFantasy/mirch/blob/v0.2.0/docs/interface.md) using `error.code` and `error.message`, including for failed `compare` requests. A completed solve may still lack the requested crossing.
-- A low-order harmonic balance run can now return `E_HB_ORDER` when a requested phasor changes materially at higher order. Check `stats.hb_order_probe` for skipped comparisons. Some regenerative startups now return `E_GROWTH` when the accepted trajectory misses the growing mode.
-- Regenerate fitted channel includes to benefit from the new treatment of dielectric relaxation and propagation delay.
-
-Release tests now check [two BSIM4 oscillator startups](https://github.com/AssortedFantasy/mirch/tree/v0.2.0/tests/ronna) on every target. A charge roundoff fix prevents a false switching error when the channel reverses near zero drain–source voltage.
-
-See the [release checks](https://github.com/AssortedFantasy/mirch/tree/v0.2.0/bench/qualification) and [Zepto cases](https://github.com/AssortedFantasy/mirch/tree/v0.2.0/tests/zepto) for electrical checks and remaining limits. Some magnetic circuits still need a larger step budget.
+See the [release checks](https://github.com/AssortedFantasy/mirch/tree/v0.3.0/bench/qualification) for electrical controls and known refusals.
 
 Mirch acknowledges the UC Berkeley BSIM Research Group for developing BSIM4. See the included notices for third-party components.

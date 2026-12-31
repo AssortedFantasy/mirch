@@ -47,7 +47,7 @@ Links on module names open their definitions and signatures.
 | [`mirch.feedback`](../python/mirch/feedback.py) | `PwlDrive` for a [sampled controller](feedback.md) |
 | [`mirch.mismatch`](../python/mirch/mismatch.py) | `project` for [local variation](../bench/gradients/README.md#how-does-threshold-mismatch-move-an-answer) |
 | [`mirch.transient_noise`](../python/mirch/transient_noise.py) | `BandNoise` for [seeded finite-band excitation](../bench/noise/transient.md) |
-| [`mirch.spef`](../python/mirch/spef.py) | `read_spef` and `Spef.stitch` for [distributed wiring](spef.md) on post-0.2.0 builds |
+| [`mirch.spef`](../python/mirch/spef.py) | `read_spef` and `Spef.stitch` for [distributed wiring](spef.md) since 0.3.0 |
 | [`mirch.channel`](../python/mirch/channel.py) | `fit_touchstone` or `rlgc` for a [transient subcircuit](ports.md#drive-a-channel-in-transient) |
 | [`mirch.line_fit`](../python/mirch/line_fit.py) | `fit_uniform_line` for a reciprocal two-port assumed to be a uniform line |
 | [`mirch.coupled`](../python/mirch/coupled.py) | `coupled_rlgc` for a symmetric pair of lines |

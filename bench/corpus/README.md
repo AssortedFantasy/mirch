@@ -92,3 +92,24 @@ the old answer +1.699039 V and the candidate −2.496229 V.
 Local tolerance still allows large accumulated phase errors. At 5 V
 the candidate missed by 374 mV at `1e-4` and 96 µV at `1e-7`.
 This check does not adjudicate the other changed cases.
+
+## Recheck before 0.3.0
+
+Compare the Linux x86-64 0.2.0 wheel to the model build at `758d3fd`
+on the same 14,356 standalone inputs. With `--jobs 16 --timeout 2.8`,
+9,446 successes repeated on the first attempt. All 12 old successes
+that hit the time limit repeated with `--jobs 7 --timeout 16`. One
+additional JFET area form parsed and solved. The screen left 311 cases
+where neither solver answered within 2.8 s. These are outside the
+initial comparison.
+
+Two of 22,180 paired readings crossed the drift threshold. Both were
+minima of a 100 Ω, 1 fF low-pass driven by a nonnegative trapezoid.
+The initial voltage is zero. The nonnegative impulse response means the
+true minimum is exactly zero. The earlier minima were −1.48 pV and
+−3.37 fV. The new values are both zero.
+
+An earlier candidate failed on a 1 fF tap between two transmission
+lines. The [arrival tests](../../tests/line/README.md) now compare
+against the analytic periodic peak and exercise an independent ramp
+where the old timing error produced a plausible voltage.

@@ -1,11 +1,15 @@
 # Simulate routed wires from SPEF
 
-Use `mirch spef` on the source build after 0.2.0. It reads distributed
-resistance and capacitance, including coupling to nearby wires. Supply
-the cell models, loads, stimulus and measurements in your circuit.
+Since 0.3.0, `mirch spef` reads distributed resistance and capacitance,
+including coupling to nearby wires. Supply the cell models, loads,
+stimulus and measurements in your circuit.
 The importer uses Python 3.10+ and the standard library.
 
 ## One pair, two arrival times
+
+In the standalone archive, run `bin/mirch run examples/pair.cir`.
+From a source checkout, regenerate the wiring first. For an installed
+wheel substitute `mirch` for `out/mirch` and skip `make`.
 
 ```sh
 make -j4
