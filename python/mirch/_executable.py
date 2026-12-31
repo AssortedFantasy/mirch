@@ -1,8 +1,10 @@
 """Locate the solver independently of the input deck's directory."""
 from os import X_OK, access, environ, get_exec_path
 from pathlib import Path
+import sys
 
-BUNDLED_ENGINE = Path(__file__).resolve().parent / "_runtime/bin/mirch"
+_BINARY = "mirch.exe" if sys.platform == "win32" else "mirch"
+BUNDLED_ENGINE = Path(__file__).resolve().parent / "_runtime/bin" / _BINARY
 
 
 def _engine(path: Path) -> bool:
@@ -34,14 +36,14 @@ def find_mirch(mirch: str | Path | None = None) -> Path:
     package = Path(__file__).resolve().parent
     if _engine(BUNDLED_ENGINE):
         return BUNDLED_ENGINE
-    local = package.parents[1] / "out/mirch"
+    local = package.parents[1] / "out" / _BINARY
     if package.parent.name == "python" and _engine(local):
         return local
-    portable = package.parents[1] / "bin/mirch"
+    portable = package.parents[1] / "bin" / _BINARY
     if package.parent.name == "python" and _engine(portable):
         return portable
     for directory in get_exec_path():
-        if directory and _engine(candidate := Path(directory) / "mirch"):
+        if directory and _engine(candidate := Path(directory) / _BINARY):
             return candidate.absolute()
     raise FileNotFoundError("Mirch executable missing. Run make in the Mirch checkout, then "
                             'export MIRCH_BIN="$PWD/out/mirch" or put the native executable on PATH.')

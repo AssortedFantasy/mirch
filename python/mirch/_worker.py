@@ -1,4 +1,4 @@
-"""Pipe transport for Mirch studies and comparison rounds (POSIX)."""
+"""Pipe transport for Mirch studies and comparison rounds."""
 from collections import Counter
 from copy import deepcopy
 from fractions import Fraction
@@ -423,6 +423,10 @@ class Worker:
         self.stderr = bytearray()
         self.exit_code = 0
         self.decoder = _decoder()
+        if os.name == "nt":
+            from ._win_pipes import WindowsPipes
+            self.ready = WindowsPipes(self.proc)
+            return
         # The same two descriptors stay open across all requests. poll
         # handles high descriptor numbers and needs no per-request kernel
         # registration. Only a partial write adds a third descriptor.
@@ -448,8 +452,11 @@ class Worker:
               consume=None, startup=False):
         proc = self.proc
         ready = self.ready
+        unsent = None
         if line is None:
             proc.stdin.close()
+        elif os.name == "nt":
+            ready.send(line)
         else:
             # The usual single-line edit fits in the empty pipe. Try it
             # once before polling, while preserving full-duplex progress
@@ -464,14 +471,17 @@ class Worker:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise WorkerError("worker timed out")
-            for event, _ in ready.select(min(remaining, 86400)):
-                stream = event.fileobj
-                if stream == proc.stdin:
-                    unsent = self._send(unsent, startup)
-                    if not unsent:
-                        ready.unregister(stream)
-                    continue
-                chunk = os.read(event.fd, 65536)
+            for event, data in ready.select(min(remaining, 86400)):
+                if os.name == "nt":
+                    stream, chunk = event, data
+                else:
+                    stream = event.fileobj
+                    if stream == proc.stdin:
+                        unsent = self._send(unsent, startup)
+                        if not unsent:
+                            ready.unregister(stream)
+                        continue
+                    chunk = os.read(event.fd, 65536)
                 if not chunk:
                     ready.unregister(stream)
                     stream.close()
@@ -495,6 +505,13 @@ class Worker:
                             continue
                         if replies < 0 or not chunk.endswith(b"\n"):
                             raise WorkerError("unsolicited worker output")
+                        if os.name == "nt":
+                            # The reply may arrive before the writing thread
+                            # gets scheduled again after its final write.
+                            if not ready.sent.wait(max(0, deadline - time.monotonic())):
+                                raise WorkerError("worker timed out sending input")
+                            if ready.write_error:
+                                unsent = b""
                         if unsent is not None:
                             if not (startup and startup_error(decode(out))):
                                 raise WorkerError("unsolicited worker output")
@@ -575,7 +592,7 @@ class Worker:
     def diagnostic(self, error):
         # Poll may return a complete stdout reply ahead of ready stderr.
         # Collect the queued tail too, without waiting for another write.
-        if not self.proc.stderr.closed:
+        if os.name != "nt" and not self.proc.stderr.closed:
             try:
                 fd = self.proc.stderr.fileno()
                 os.set_blocking(fd, False)
@@ -589,7 +606,10 @@ class Worker:
     def kill(self):
         if self.proc.returncode is None:
             try:
-                os.killpg(self.proc.pid, signal.SIGKILL)
+                if os.name == "nt":
+                    self.proc.kill()
+                else:
+                    os.killpg(self.proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             except PermissionError:
@@ -600,8 +620,8 @@ class Worker:
                     raise
 
     def close(self):
-        self.ready.close()
         self.kill()
         self.proc.wait()
+        self.ready.close()
         for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
             stream.close()

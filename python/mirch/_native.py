@@ -22,7 +22,7 @@ class NativeError(RuntimeError):
 
 def _library(path):
     if path is None:
-        suffix = "dylib" if sys.platform == "darwin" else "so"
+        suffix = {"darwin": "dylib", "win32": "dll"}.get(sys.platform, "so")
         package = Path(__file__).resolve().parent
         name = f"libmirch.{suffix}"
         path = package / "_runtime/lib" / name

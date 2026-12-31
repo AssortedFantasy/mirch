@@ -2,6 +2,7 @@
 
 import os
 import sys
+import subprocess
 
 from ._executable import BUNDLED_ENGINE, find_mirch
 
@@ -14,6 +15,11 @@ def main() -> int:
         if os.path.isfile(sys.argv[0]) and os.path.samefile(engine, sys.argv[0]):
             raise FileNotFoundError("Set MIRCH_BIN to the separately built out/mirch executable.")
         # Keep the simulator's stdin, output, signals and exit status intact.
+        if os.name == "nt":
+            # Windows execv does not wait or quote arguments like POSIX exec.
+            # Give helpers the same interpreter, even outside an activated venv.
+            env = dict(os.environ, MIRCH_PYTHON=sys.executable)
+            return subprocess.call(["mirch", *sys.argv[1:]], executable=engine, env=env)
         if engine == BUNDLED_ENGINE:
             # Keep help examples pasteable and prefer this environment's
             # python3 for helpers even if the venv was never activated.
