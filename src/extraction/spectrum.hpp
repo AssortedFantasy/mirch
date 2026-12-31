@@ -192,6 +192,76 @@ public:
         return tail/8;
     }
 
+    struct Interval { Real a,b,l,r; };
+
+    // If the chord slope exceeds h sup|f''|/2, every slope
+    // has that sign. For a projection, t |e'(t)| is bounded
+    // since its last drive corner. All earlier corners are
+    // at least as old. Subdivide before asserting monotonicity.
+    bool directed(Real a,Real h,Real swing,Real bow) const {
+        Real drift=slope_guard+(slope_decay ? (a ? slope_decay/a : infinity) : 0);
+        return std::abs(swing)>4*bow+2*guard+h*drift;
+    }
+    Real split(Real a,Real b) const {
+        if (shortest && b-a>8*(a+shortest)) return std::sqrt((a+shortest)*(b+shortest))-shortest;
+        return std::midpoint(a,b);
+    }
+
+    // Find the last entry from either side of a voltage band. Scan
+    // right to left inside each source segment. A definite violation
+    // erases all earlier evidence, including a possible near touch.
+    bool held(const Query& q,Result& out,double start,Real lo,Real hi,bool prior) const {
+        const auto margin=[&](Real v) { return std::min(v-q.lower,q.upper-v); };
+        Real l=value(lo),r=value(hi);
+        if (!std::isfinite(l) || !std::isfinite(r)) return false;
+        const Real tol=guard+64*std::numeric_limits<double>::epsilon()*
+            (std::abs(constant)+std::abs(rise)+std::abs(l)+std::abs(r));
+        auto uncertain=[&]() { out={"s",0,"uncertain_settling"}; return true; };
+        if (margin(r)<-tol) {
+            out={"s",0,"not_settled"};
+            return true;
+        }
+        if (margin(r)<=tol) return uncertain();
+        vector<Interval> stack{{lo,hi,l,r}};
+        int work=0;
+        while (!stack.empty()) {
+            if (++work>8192) return false;
+            auto [a,b,x,y]=stack.back();
+            stack.pop_back();
+            Real h=b-a,bow=second(a)*h*h/8;
+            if (std::min(margin(x),margin(y))>tol+bow) continue;
+            if (margin(y)<=tol) return uncertain();
+            if (directed(a,h,y-x,bow)) {
+                if (margin(x)>tol) continue;
+                if (margin(x)>=-tol) return uncertain();
+                for (int k=0; k<80 && double(a)!=double(b); ++k) {
+                    Real mid=std::midpoint(a,b);
+                    if (margin(value(mid))<0) a=mid;
+                    else b=mid;
+                }
+                double entry=double(Real(start)+std::midpoint(a,b));
+                if (!(q.from<entry && entry<q.to)) return uncertain();
+                out={"s",entry};
+                return true;
+            }
+            if (std::abs(y-x)+2*bow<=8*tol) return uncertain();
+            Real m=split(a,b);
+            if (!(a<m && m<b)) return uncertain();
+            Real z=value(m);
+            if (std::abs(margin(z))<=tol) {
+                m=std::midpoint(a,m);
+                z=value(m);
+            }
+            stack.push_back({a,m,x,z});
+            stack.push_back({m,b,z,y});
+        }
+        // This whole piece was clear. Keep the suffix from the
+        // preceding segment unless this is the start of the window.
+        if (!prior) out={"s",q.from};
+        else if (out.status=="not_settled") return uncertain();
+        return true;
+    }
+
     bool measure(const Query& q, Result& result, int* count=nullptr,
                  Real previous=std::numeric_limits<Real>::quiet_NaN()) const {
         result = Result{unit(q)};
@@ -203,7 +273,6 @@ public:
         } else if (edge || q.metric == Metric::Max || q.metric == Metric::Min) {
             const Real level = sign*q.level;
             auto f = [&](Real t) { return sign*value(t); };
-            struct Interval { Real a,b,l,r; };
             vector<Interval> stack{{q.from,q.to,f(q.from),f(q.to)}};
             Real peak = std::max(stack[0].l,stack[0].r);
             if (!edge && std::isfinite(previous)) peak=std::max(peak,sign*previous);
@@ -224,11 +293,7 @@ public:
                 Real error = second(a)*h*h/8;
                 Real high = std::max(l,r) + error, low = std::min(l,r) - error;
                 Real swing = r-l;
-                // A projection may only guarantee t |e'(t)| <= D
-                // since its last drive corner. All earlier corners are
-                // at least as old. Subdivide before asserting monotonicity.
-                Real drift=slope_guard+(slope_decay ? (a ? slope_decay/a : infinity) : 0);
-                bool monotone = std::abs(swing) > 4*error + 2*guard + h*drift;
+                bool monotone=directed(a,h,swing,error);
                 if (!edge) {
                     Real allowance=std::min(peak_limit,32*guard);
                     if (monotone || high <= peak + allowance) continue;
@@ -253,8 +318,7 @@ public:
                         return true;
                     }
                 }
-                Real mid = std::midpoint(a,b);
-                if (shortest && h > 8*(a+shortest)) mid = std::sqrt((a+shortest)*(b+shortest))-shortest;
+                Real mid=split(a,b);
                 if (!(a<mid && mid<b)) return false;
                 Real m = f(mid);
                 if (edge && std::abs(m-level)<=guard) {

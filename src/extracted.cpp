@@ -478,6 +478,9 @@ bool grid(const Circuit& c, Results& results, Stats& stats) {
 
 bool extracted(const Circuit& c, Results& results, Stats& stats, bool requested) {
     if (c.opt.analysis != Analysis::Tran || c.queries.empty()) return false;
+    if (std::any_of(c.queries.begin(),c.queries.end(),[](const Query& q) {
+        return q.metric==Metric::Settled;
+    })) return extraction::forest(c,results,stats,true);
     if (grid(c, results, stats)) return true;
     if (!c.opt.given) return extraction::forest(c,results,stats,requested);
     try {

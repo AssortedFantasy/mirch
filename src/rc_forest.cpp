@@ -118,7 +118,8 @@ struct Forest {
         for (const auto& q : c.queries) {
             if (q.current || q.power || q.thermal || q.index<0 || fixed(q.index) ||
                 (q.metric!=Metric::Value && q.metric!=Metric::Rise && q.metric!=Metric::Fall &&
-                 q.metric!=Metric::Integral && q.metric!=Metric::Min && q.metric!=Metric::Max))
+                 q.metric!=Metric::Integral && q.metric!=Metric::Min && q.metric!=Metric::Max &&
+                 q.metric!=Metric::Settled))
                 return false;
             if (q.negative>=0) {
                 if (fixed(q.negative)) return false;

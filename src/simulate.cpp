@@ -127,6 +127,8 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
                 return out;
         }
         if (rc_pulse(c, out, stats) || exact_rc(c, out, stats)) return out;
+        if (needs_suffix && (flags.strategy==Strategy::Auto || flags.strategy==Strategy::Extract) &&
+            extracted(c,out,stats,true)) return out;
         if (!needs_suffix && (modal(c, out, stats) || analog(c, out, stats) ||
             (flags.strategy == Strategy::Auto && trajectories(c,flags,out,stats))))
             return out;

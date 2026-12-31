@@ -200,6 +200,7 @@ Cx x 0 1f
             total += (2 if k else 1)*math.cos((node+.5)*angle)*math.cos(.5*angle)*forcing
         return total/count
 
+    bus.append(".measure ready v(n0) settled lower=.5 to=355p")
     body = "\n".join(bus)+"\n"
     row = solve(body)
     assert row["stats"]["method"] == "rc-krylov", row["stats"]
@@ -208,6 +209,7 @@ Cx x 0 1f
         check(row["results"], f"v{i}", "V", exact(node, t), 2e-10)
     t = row["results"]["fifth"]["value"]*1e12
     assert 325 < t < 355 and abs(exact(0, t)-.5) < 2e-9, t
+    check(row["results"], "ready", "s", t*1e-12, 1e-21)
     assert solve(body, "tran.method=bdf")["stats"]["method"] == "bdf"
     # A response whose compression alone exceeds the requested budget
     # must be recomputed on the sampled path, even under --extract.
@@ -248,3 +250,34 @@ Cx x 0 1f
         high = 1-lag(30)+end*math.exp(-30/5)
         end = ((high-1)*math.exp(-8/5)+5/8*(-math.expm1(-8/5)))*math.exp(-37/5)
     assert abs(sum(r["value"] for r in row["results"].values())-sample*sum(amps)) < 1e-10
+
+    # A quiet receiver leaves its band BETWEEN source corners and
+    # returns. After the 10 ps ramp, v(z) = (B*u-A*u²)/2 for
+    # u = exp(-(t-10)/200), t in ps. Both segment ends are in range.
+    a = -math.expm1(-.1)/.1
+    b = -math.expm1(-.05)/.05
+    peak = b*b/(8*a)
+    when = (10-200*math.log((b-math.sqrt(b*b-.8*a))/(2*a)))*1e-12
+    glitch = f"""Va a 0 pwl(0 0 10p 1)
+Ra a y 1k
+Rb z 0 1k
+Ca y 0 100f
+Cb z 0 100f
+Cm y z 50f
+.tran to=1n
+.measure ready v(z) settled lower=-.01 upper=.1
+.measure final v(z) settled lower=.04
+.measure before v(z) settled upper=.1 to=40p from=5p
+.measure inside v(z) settled upper=.1 from=800p
+.measure touch v(z) settled upper={peak:.17g}
+.measure recovered v(z) settled lower=.04 upper=.1 to=350p
+"""
+    row = solve(glitch, success=False)
+    assert row["stats"]["method"] == "rc-forest"
+    result = row["results"]
+    check(result, "ready", "s", when, 1e-20)
+    check(result, "recovered", "s", when, 1e-20)
+    check(result, "before", "s", 5e-12, 1e-23)
+    check(result, "inside", "s", 8e-10, 1e-22)
+    assert result["touch"]["status"] == "uncertain_settling", row
+    assert result["final"]["status"] == "not_settled", row

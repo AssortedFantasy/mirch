@@ -70,9 +70,13 @@ There is no latest arrival if some pins never settled.
 The [independent clock check](gcd_check.py) reads the pinned gzip file
 directly, stamps each net's own capacitor rows and solves the symmetric
 conductance-normalized modes. All 54 receiver comparisons (two cuts,
-three patterns, nine pins) agreed on the deadline. Maximum differences
-were 0.007 fs in crossing time and 0.012 µV at 25 ps. This is a check of
-the assumed RC network and stimulus.
+three patterns, nine pins) agreed on the deadline. With sampled integration the largest differences were 0.007 fs in
+crossing time and 0.012 µV at 25 ps. Searching the continuous RC
+response for the final in-band interval gave differences below 0.001 fs
+and 0.001 µV on the same test. This checks the assumed RC network
+and stimulus. A [quiet victim](../../tests/extracted/forest.py) tests
+what the clock case cannot catch. Its last threshold crossing occurs
+after an excursion entirely between two source breakpoints.
 
 ## Drive the entire network
 

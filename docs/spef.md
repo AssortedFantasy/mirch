@@ -124,11 +124,17 @@ Check `stats.method` to see which calculation ran.
 
 - `rc-forest` diagonalizes up to 48 nodes per measured component.
   Automatic selection requires an unobserved region on these small
-  trees. Use `--extract` to try it on fully observed ones.
+  trees, except for settling queries. Use `--extract` to try it on fully observed ones.
 - `rc-krylov` handles larger components, including many nets joined
   by mutual capacitance. It [checks the projected response](../bench/spef/README.md#project-a-coupled-network)
   against the original network. Opposite and repeated ramps reuse a
   projection. The dispatch message gives the largest order used.
+
+For receiver timing, add `.measure ready v(y) settled lower=.5`
+beside the first rise. Both methods search for the last entry that
+holds through the end of the window. A pulse entirely between input
+knots can invalidate an early arrival. A grazing contact may return
+`uncertain_settling` instead of a timestamp.
 
 The projection currently tries up to 32,768 free nodes per measured
 component and four independent input patterns. It falls back if the

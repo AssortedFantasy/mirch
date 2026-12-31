@@ -67,7 +67,10 @@ public:
         if (a>b) return true;
         const bool edge=q.metric==Metric::Rise || q.metric==Metric::Fall;
         if (edge && r.status!="no_crossing_in_window") return true;
-        if (q.metric==Metric::Integral) {
+        if (q.metric==Metric::Settled) {
+            if (a==b) return true;
+            if (!state.held(q,r,start,Real(a)-start,Real(b)-start,seen[i])) return false;
+        } else if (q.metric==Metric::Integral) {
             if (a<b) integral[i]+=state.value(Real(a)-start,Real(b)-a);
         } else {
             q.from=a-start;
