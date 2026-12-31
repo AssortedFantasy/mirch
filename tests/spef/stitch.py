@@ -53,8 +53,28 @@ Xtop a b receiver
     bad(".global A\n"+deck, "global node")
     bad(deck.replace(".op", "Xextra b a sink\n.op"), "unlisted connection")
     bad(deck.replace("Xrx y x sink", "Xrx y x sink\nRtap y 0 3k"), "unlisted connection")
-    # Multiple loads intentionally on the same logical wire must split
-    # into distinct physical terminals, even if on the same instance.
+    # A generated wire terminal isn't an original net. Reaching into a
+    # cell after splitting its parent cannot validate a second cut.
+    bad("""Vdrv in 0 1
+.subckt load A
+R1 A 0 1k
+.ends
+.subckt wrapper T
+R1 T 0 1k
+Xrx T load
+Xtx T load
+.ends
+Xtop in wrapper
+.subckt wires p1 p2 p3 p4
+R1 p1 p2 1k
+R2 p3 p4 1k
+.ends
+.stitch Xroute wires in p1=port p2=Xtop.T
+.stitch Xroute wires Xroute.p2 p3=Xtop.Xrx.A p4=Xtop.Xtx.A
+.op
+""", "already split")
+    bad(deck.replace("wire A p1=port", "wire Xtop.A p1=port"), "top-level node")
+    # Distinct logical wires must not alias after native case folding.
     rejects("multiple nets", lambda: w.stitch(bindings={"nets": {"lane[1]": "a"}}))
     rejects("unused", lambda: w.stitch(bindings={"instances": {"typo": "Xrx"}}))
     rejects("invalid native", lambda: w.stitch(bindings={"pins": {"top/rx:D0": "Xrx.D\n.end"}}))

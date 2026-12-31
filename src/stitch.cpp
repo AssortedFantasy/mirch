@@ -43,6 +43,8 @@ Stitch::Stitch(const vector<Line>& lines,const std::unordered_set<string>& roots
             auto target=string(in.name());
             if (lower(target)=="port") {
                 if (!first) reject("a testbench port must be the first terminal on "+net);
+                if (logical.find('.')!=string::npos)
+                    reject("a testbench port needs a top-level node, got "+net);
                 entry->second=true;
                 use.cell=true;
             } else {
@@ -102,6 +104,8 @@ void Stitch::connect(View path,View cell,const Map<size_t>& ports,vector<string>
         auto p=ports.find(lower(t.formal));
         if (p==ports.end()) reject(origin+" is absent from .subckt "+string(cell));
         auto& actual=nets[p->second];
+        if (used.contains(lower(actual)))
+            reject(origin+" is already split at an enclosing terminal ("+actual+")");
         if (lower(actual)!=lower(t.expected))
             reject(origin+" expected net "+t.expected+", got "+actual);
         actual=t.replacement;
