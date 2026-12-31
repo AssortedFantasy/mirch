@@ -387,7 +387,28 @@ bool tie_responses(const Entries& matrix, const Vec& drive, Vec& x, Vec& low,
             if (rows[i].empty()) return false;
             rows[i][{-1,drive[i]}] = 1;
         }
-        if (!rows[i].empty()) distinct.insert(std::move(rows[i]));
+        // Equal responses can leave a weighted sum of taps, e.g.
+        // v - v/2 = w and v/2 = w. Merge only exact binary64
+        // coefficients. Two opposing rows give the same constraint.
+        Row merged;
+        for (auto j = rows[i].begin(); j != rows[i].end();) {
+            int index = j->first.first;
+            double sum = 0;
+            auto start = j;
+            bool exact = true;
+            do {
+                auto [key,count] = *j++;
+                double value = key.second*count, next = sum+value;
+                exact &= std::isfinite(next) && !std::fma(key.second,count,-value) &&
+                         !detail::add_tail(sum,value,next);
+                sum = next;
+            } while (j != rows[i].end() && j->first.first == index);
+            if (!exact) merged.insert(start,j);
+            else if (sum) merged[{index,std::abs(sum)}] = sum > 0 ? 1 : -1;
+        }
+        if (merged.empty()) continue;
+        if (merged.begin()->second < 0) for (auto& entry : merged) entry.second = -entry.second;
+        distinct.insert(std::move(merged));
     }
     if (distinct.size() != columns) return false;
     for (int i=0; i<n; ++i) if (ref[i] >= 0) {

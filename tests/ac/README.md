@@ -229,6 +229,17 @@ under the proposed ties has only one term, also propose its unknown
 as zero **before** counting rows and columns. The solver rechecks
 every original equation at the unchanged tolerance.
 
+At `d643c49` two half-gain stages in a common-mode feedback path
+left `v − v/2 = w` and `v/2 = w` as separate rows. The DC check gave
+`E_RESIDUAL` with a 4 kΩ bridge between the two 1 kΩ arms. Combining
+coefficients only when every operation is exact, and comparing rows
+up to sign, proves the shared constraint. The [loop tests](../stb/check.py)
+now give DC return ratios 0.5 in common mode and 20/1.5 in differential
+mode. They also check a 3.5× ideal voltage amplifier driving a Wien
+bridge. The [dense retry](../linear/README.md) recovers the ideal
+159.154943 Hz crossover and −1.338936 dB gain margin in both probe
+orientations. A 1 Ω series resistor moves the crossover to 159.075425 Hz.
+
 Yocto V8-05 exposed the importance of this order at `9cc8025`. For
 two matched stages with a 500 Ω bridge between feedback inputs,
 equal series drives imply zero bridge and probe currents. Retaining

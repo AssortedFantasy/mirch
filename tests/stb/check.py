@@ -246,6 +246,54 @@ Vloop out fb 0
             assert abs(complex(point["real"], point["imag"]) - expected) < 1e-12, point
 
 
+def voltage_feedback():
+    # An ideal output absorbs the shunt injection without developing
+    # voltage. Reversing the probe moves that current through the probe.
+    for ends in ("out fb", "fb out"):
+        for series in (0, 1):
+            source = "Rser amp out 1\nEamp amp" if series else "Eamp out"
+            deck = f"""Vloop {ends} 0
+R1 fb mid 1k
+C1 mid tap 1u
+R2 tap 0 1k
+C2 tap 0 1u
+{source} 0 tap 0 3.5
+.ac dec 40 1 100k
+"""
+            result = run(deck, "--probe", "Vloop", deck_grid=True)
+            d = series/1000
+            for point in result["points"]:
+                q = 1j*math.tau*point["hz"]*1e-3
+                expected = -3.5*q/(1+(3+d)*q+(1+d)*q*q)
+                assert abs(complex(point["real"], point["imag"])-expected) < 1e-12, point
+            assert math.isclose(result["phase_crossover_hz"], 1e3/math.tau/math.sqrt(1+d))
+            assert math.isclose(result["gain_margin_db"], 20*math.log10((3+d)/3.5))
+
+    # At DC the common gain is independent of the bridge. In differential
+    # mode each side sees the bridge's half resistance to virtual ground.
+    # Unequal capacitors break the equality at nonzero frequencies.
+    pair = """Ed vd 0 nn np .5
+Ec vc 0 np 0 .5
+Ec2 vc2 vc nn 0 .5
+Ediff dop 0 vd 0 20
+Ecommon cop 0 vc2 0 -.5
+Ep op cop dop 0 1
+En on cop dop 0 -1
+Rp op fp 1k
+Cp fp 0 16n
+Rn on fn 1k
+Cn fn 0 21n
+Rcc fp fn 4k
+Vp fp np 0
+Vn fn nn 0
+.ac dec 10 100 1Meg
+"""
+    for flags, gain in ((["--common-mode"], .5), ([], 20/1.5)):
+        result = run(pair, "--diff-probe", "Vp,Vn", *flags, deck_grid=True)
+        assert result["dc_status"] == "ok" and result["polarity"] == "negative", result
+        assert math.isclose(result["dc_return_ratio"], gain, rel_tol=1e-14), result
+
+
 def coupled_and_delayed():
     transformer = """V1 in 0 0
 E1 out 0 in fb 50
@@ -311,6 +359,7 @@ def test():
     coupled_and_delayed()
     recording()
     equal_responses()
+    voltage_feedback()
     cross_coupled()
     subprocess.run([sys.executable, ROOT / "bench/stb/check.py", "--mirch", MIRCH], check=True)
     probe = ("--probe", "Vloop")
