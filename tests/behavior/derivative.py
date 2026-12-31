@@ -4,6 +4,38 @@ import math
 
 
 def derivative(solve):
+    # Differentiate a 1 V/us ramp through a continuous kink. Its slope
+    # jumps, and the integral must recover the change of the argument.
+    for law, before, after in [
+            ("abs(v(in))", -1, 1), ("min(v(in),0)", 1, 0),
+            ("max(0,v(in))", 0, 1), ("uramp(v(in))", 0, 1),
+            ("limit(v(in),2,0)", 0, 1), ("clamp(v(in),-2,0)", 1, 0)]:
+        for driver in ("B1 out 0 V", "B1 0 out I", "E1 out 0 VALUE", "G1 0 out VALUE"):
+            got = solve(f"""V1 in 0 PWL(0 -1 2u 1)
+{driver}={{1u*ddt({law})}}
+R1 out 0 1
+.tran to=2u maxstep=130n
+.measure before v(out) at=.9u
+.measure after v(out) at=1.1u
+.measure area v(out) integral
+""")
+            assert abs(got["before"]-before) < 1e-10, (driver, law, got)
+            assert abs(got["after"]-after) < 1e-10, (driver, law, got)
+            assert abs(got["area"]-1e-6*(before+after)) < 1e-15, (driver, law, got)
+
+    # A sine changes direction at the second crossing. Offsetting it
+    # by 2 V keeps the derivative on the original branch.
+    for offset in (0, 2):
+        got = solve(f"""V1 in 0 SIN({offset} 1 1k)
+B1 out 0 V=ddt(abs(v(in)))
+.tran 1u 1m
+.measure before v(out) at=.49m
+.measure after v(out) at=.51m
+""")
+        rate = 1e3*math.tau*math.cos(.49*math.tau)
+        assert math.isclose(got["before"], rate, rel_tol=1e-5), got
+        assert math.isclose(got["after"], rate if offset else -rate, rel_tol=1e-5), got
+
     # Yocto 42. Integrating factor exp(u+.1t) with u = 5*Vin.
     # Midpoint quadrature avoids stepping through the unstable solution.
     def integrand(t):

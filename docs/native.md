@@ -320,7 +320,11 @@ integration use `idt(if(v(enable)>0, v(in), 0))`. There is no implicit
 reset. A source can have up to 32 integral states and distinct rates
 combined. Use smooth inputs for differentiation. An ideal step would
 require an impulse. Comparisons and staircase operations inside `ddt`
-are rejected. SDIRK2, BDF and trapezoidal integration use one-sided
+are rejected. In SDIRK2, `ddt` of a continuous `abs`, `min`, `max`,
+`uramp`, `limit` or `clamp` uses the slope on each side of a corner.
+For example, `ddt(abs(v(in)))` changes sign when a ramp crosses zero.
+Its output jumps, so driving a capacitor directly can require an impulse.
+SDIRK2, BDF and trapezoidal integration use one-sided
 slopes for a directly sensed PWL, PULSE or SIN voltage. At a break
 measure just before or just after it to select the desired side.
 PSS and transient sensitivity cannot replay these prescribed rates.

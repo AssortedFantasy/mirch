@@ -56,7 +56,7 @@ struct Expression {
     vector<std::pair<ExprId,int>> comparisons;
     bool syntax_only = false;
     char storage = 0;
-    bool pi_declared = false, voltage_output = false;
+    bool pi_declared = false, voltage_output = false, differentiating = false;
 
     Expression(Cursor& in, const std::function<string(View)>& node,
                const std::function<double(View)>& value) : in(in), node(node), value(value) {}
@@ -278,12 +278,14 @@ struct Expression {
         if (graph.node(x.id()).stage < Stage::Time && graph.node(y.id()).stage < Stage::Time)
             return raw;
         boundaries.push_back({x.id(),y.id()});
-        if (!voltage_output) return raw;
+        // A continuous kink inside ddt becomes a jump in the output,
+        // even for a current law without a capacitive load.
+        if (!voltage_output && !differentiating) return raw;
         auto& g = boundaries.back();
         g.slot = int(values.size());
         g.inclusive = inclusive;
-        g.surface = BehaviorLaw::Surface::Knot;
-        auto active = latch(false);
+        if (!differentiating) g.surface = BehaviorLaw::Surface::Knot;
+        auto active = latch(differentiating);
         return ir_select(active,ir_select(active > 0.,positive,negative),raw);
     }
 
@@ -402,7 +404,10 @@ struct Expression {
             fail("Q and Flux use x for the branch voltage or current", "E_STORAGE");
         if (name == "v") return control();
         if (name == "i") return current();
+        bool outer = differentiating;
+        if (name == "ddt" || name == "idt") differentiating = name == "ddt";
         Expr a = expression(depth);
+        differentiating = outer;
         if (name == "idt" || name == "ddt") {
             bool derivative = name == "ddt";
             Expr initial = graph.constant(0.);
@@ -481,7 +486,7 @@ struct Expression {
         Expr c = expression(depth);
         if (name == "if") return choose(a,b,c);
         // Bounds can themselves be rails that exchange order at startup.
-        if (!voltage_output) {
+        if (!voltage_output && !differentiating) {
             knot(a,b);
             knot(a,c);
             knot(b,c);
