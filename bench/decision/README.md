@@ -360,7 +360,10 @@ Add `--json` to inspect the following evidence.
 * The tool retains the last use of each reported feed grid. The analytical
   single-pole `exact-rc` and `pulse-rc` formulas have no time grid. Their
   repeated evaluations check consistency across requested controls and
-  carry a floating-point floor. Older SDIRK2 builds without local sampling
+  carry a floating-point floor. If tighter controls force a switch to
+  sampled integration, the adjacent analytical levels still count. The
+  allowance includes the change across that switch like any other change.
+  Older SDIRK2 builds without local sampling
   data need a change of value. Other methods without explicit grids use
   method, step count and the individual goal value as a heuristic.
 

@@ -22,6 +22,7 @@ from mirch._worker import Worker, WorkerError, arguments, decode
 
 
 CONTROLS = {"rtol": "", "atol": "V", "maxstep": "s"}
+ANALYTIC = ("exact-rc", "pulse-rc")
 
 
 def require(ok, message):
@@ -305,12 +306,19 @@ def effective_levels(samples, goal=None):
                     require(0 <= number(begin) <= number(end), "invalid interpolation bracket")
                     used[i if begin == end else (begin, end)] = i
             levels.append(sorted(used.values()))
-        return min(levels, key=len)
+        # A tighter tolerance can force a grid-free RC formula to defer
+        # to a sampled solver. The formula had no bracket to refine on
+        # any input. Keep those adjacent levels and the drift across the
+        # switch, without merging unlike sampled inputs or unknown grids.
+        first = start
+        while first and not intervals[first-1] and samples[first-1].get("method") in ANALYTIC:
+            first -= 1
+        return [*range(first, start), *min(levels, key=len)]
 
     used = {}
     for i, item in enumerate(samples):
         method = item["method"]
-        if method in ("exact-rc", "pulse-rc"):
+        if method in ANALYTIC:
             key = i
         elif "feed_ramps" in item:
             key = method, item["feed_ramps"], item["feed_step"]
@@ -336,7 +344,7 @@ def estimate(samples, goals):
         changes = []
         for a, b in zip(samples, samples[1:]):
             step = abs(b["values"][key] - a["values"][key])
-            if step or "feed_ramps" in b or b["method"] in ("exact-rc", "pulse-rc"):
+            if step or "feed_ramps" in b or b["method"] in ANALYTIC:
                 changes.append(step)
         drift = number(2 * max(changes[-2:], default=0) + 16 * math.ulp(c))
         radius = number(drift + (goal.model or 0))

@@ -139,6 +139,38 @@ R1 n 0 1k
     history = [dict(sampling=dict(delay=[[0, 1], [2, 2 + 1/n]])) for n in (1, 2, 3)]
     assert decision.effective_levels(history, "delay") == [2]
 
+    # An analytic result has no interpolation on either input. A generic
+    # result with missing metadata cannot make the same claim.
+    for method in ("exact-rc", "pulse-rc"):
+        prefix = [dict(method=method)] * 2
+        assert decision.effective_levels(prefix + history, "delay") == [0, 1, 4]
+        unknown = [dict(method="sdirk2")]
+        assert decision.effective_levels(prefix + unknown + history, "delay") == [5]
+
+
+def test_pulse_refinement(exe, root):
+    # A 1 ps ramp adds half a ramp to both midpoints, up to O(rise²/RC).
+    # Their difference is ln(2) us to within 0.1 as. Tight controls can
+    # switch from analytic RC evaluation to sampled integration near the end.
+    deck = root / "loads.cir"
+    deck.write_text("""V1 in 0 pulse(0 1 0 1p 1p 10u 20u)
+R1 in a 1k
+C1 a 0 1n
+R2 in b 1k
+C2 b 0 2n
+.tran to=3u maxstep=50n
+.measure ta v(a) rise=1 level=0.5
+.measure tb v(b) rise=1 level=0.5
+""")
+    for args, winner, other, goal in (
+            (["--earlier", "ta", "tb", "100ns"], "ta", "tb", "arrival"),
+            (["--vary", "C1.c", "1n", "2n", "--minimize", "ta", "100ns"], "C1.c=1n", "C1.c=2n", "ta")):
+        row = json.loads(subprocess.check_output([exe, "compare", deck, *args, "--all", "--json"], timeout=15))
+        assert row["winner"] == winner and row["solves"] == row["full_solves"], row
+        result = row["comparisons"][other]["goals"][goal]
+        assert abs(result["gain"] - math.log(2)*1e-6) < 1e-14, result
+        assert abs(result["gain"] - result["initial_gain"]) <= result["numerical"], result
+
 
 def test_monitor(exe):
     # The first half-ramp deposits 800 pA * 0.5 us / 2 = 0.2 fC.
@@ -637,6 +669,7 @@ if __name__ == "__main__":
     assert abs(gap - 1e-15) < 1e-17, gap
     with tempfile.TemporaryDirectory() as tmp:
         test_sampling(Path(sys.argv[1]).absolute(), Path(tmp))
+        test_pulse_refinement(Path(sys.argv[1]).absolute(), Path(tmp))
         test_monitor(Path(sys.argv[1]).absolute())
         test_cli(Path(sys.argv[1]).absolute(), Path(tmp), levels)
         test_direct(Path(sys.argv[1]).absolute(), Path(tmp))
