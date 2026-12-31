@@ -264,6 +264,24 @@ Cy y 0 200f
         check(row["results"], "branch", "V", 1-.5*deficit*math.exp(-.6), 1e-10)
         check(row["results"], "edge", "s", (10+100*math.log(2*deficit))*1e-12, 1e-20)
 
+    # Both endpoints of an independent load see equal and opposite
+    # current. Dropping the unobserved side must leave the other side
+    # unchanged. Include bias and exercise orientation and signs.
+    pair = """Ra a 0 10
+Rb b 0 20
+Ca a 0 1p
+Cb b 0 500f
+Iload a b pulse(1m 11m 10p 1p 1p 100p 1n)
+.tran to=200p
+.measure a v(a) at=11p
+"""
+    delta=.01+.1*(1+10*math.expm1(-.1))
+    check(solve(pair, "--extract")["results"], "a", "V", -delta, 1e-11)
+    pair += ".measure b v(b) at=11p\n.measure ba v(b,a) at=11p\n"
+    joined = solve(pair, "--extract")
+    check(joined["results"], "b", "V", 2*delta, 1e-11)
+    check(joined["results"], "ba", "V", 3*delta, 1e-11)
+
     # A 191-pin bus with independently timed launches at opposite ends.
     # Grounded conductances are identical (some split between two vias).
     # The path Laplacian of the mutual plates has known cosine modes.
