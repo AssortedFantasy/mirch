@@ -1,8 +1,10 @@
-"""Smoke-test both archives outside the checkout, with fresh pip and uv environments."""
+"""Exercise both archives outside the checkout, with fresh offline pip and uv environments."""
 from pathlib import Path
+import hashlib
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,30 +18,39 @@ archive, = DIST.glob("*.tar.gz")
 
 
 def check(work):
-    env = {k: v for k, v in os.environ.items() if k not in
-           ("MIRCH_BIN", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "LD_LIBRARY_PATH")}
-    env["UV_CACHE_DIR"] = str(work / "uv-cache")
-    env["UV_PYTHON"] = sys.executable
+    env = {k: v for k, v in os.environ.items() if not k.startswith(
+        ("MIRCH_", "PYTHON", "PIP_", "UV_", "LD_", "DYLD_", "XDG_")) and k != "VIRTUAL_ENV"}
+    env.update(HOME=str(work), UV_CACHE_DIR=str(work / "uv-cache"), UV_PYTHON=sys.executable,
+               PIP_CONFIG_FILE=os.devnull, PIP_NO_INDEX="1")
 
-    def run(*args, **overrides):
-        return subprocess.check_output(args, cwd=work, env={**env, **overrides}, text=True, timeout=90)
+    def run(*args, stdin=None, status=0, **overrides):
+        p = subprocess.run(args, cwd=work, env={**env, **overrides}, input=stdin,
+                           capture_output=True, text=True, timeout=90)
+        if p.returncode != status:
+            raise RuntimeError(f"{args} exited {p.returncode}, expected {status}\n{p.stderr}\n{p.stdout[:1000]}")
+        return p.stdout
 
     run("tar", "-xzf", archive)
     kit = work / archive.name.removesuffix(".tar.gz")
     mirror = kit / "examples/mirror.cir"
     rc = kit / "examples/filter.mi"
-    run(sys.executable, "-m", "venv", "pip-env")
+    sensor = work / "sensor input.cir"
+    shutil.copyfile(ROOT / "examples/import_spice/sensor.cir", sensor)
+    readme = (kit / "README.md").read_text(encoding="utf8")
+    divider = readme.split("<<'EOF'\n")[1].split("EOF\n")[0]
+    digest = hashlib.sha256((kit / "bin/mirch").read_bytes()).hexdigest()
+    run(sys.executable, "-I", "-m", "venv", "pip-env")
     python = work / "pip-env/bin/python"
-    run(python, "-m", "pip", "install", "--no-index", wheel)
+    run(python, "-I", "-m", "pip", "install", "--no-index", "--no-cache-dir", wheel)
+    run(python, "-I", "-m", "pip", "check")
     cli = python.with_name("mirch")
     assert "_runtime" not in run(cli, "--help")
-    run(cli, "pdk", "list", PATH=str(work))
-    digests = set()
+    assert "sky130" in run(cli, "pdk", "list", PATH=str(work))
     for command in ((kit / "bin/mirch",), (cli,),
-                    ("uvx", "--offline", "--no-index", "--find-links", DIST, "mirch")):
+                    ("uvx", "--isolated", "--no-config", "--offline", "--no-index", "--find-links", DIST, "mirch")):
         info = json.loads(run(*command, "--version", "--json"))
         assert info["version"] == VERSION and info["models"]["bsim4"] and info["models"]["osdi"], info
-        digests.add(info["sha256"])
+        assert info["sha256"] == digest, (command, info)
         result = json.loads(run(*command, "run", mirror, "--json"))["results"]
         assert math.isclose(result["drain"]["value"], -95.85622e-6, rel_tol=1e-5)
         data = json.loads(run(*command, "run", rc, "--experiment", "charge", "--json",
@@ -49,22 +60,25 @@ def check(work):
         assert (work / "plot.html").stat().st_size > 1000
         for file in ("charge.npy", "plot.html"):
             (work / file).unlink()
-        run(*command, "import", ROOT / "examples/import_spice/sensor.cir")
-        run(*command, "pdk", "list")
-    assert len(digests) == 1
-    probe = (kit / "README.md").read_text().split("```python\n")[1].split("```")[0]
-    probe += """
-import mirch, math
-assert mirch.__version__ == VERSION
-assert math.isclose(voltage[0], 2/3, rel_tol=1e-10)
-assert math.isclose(jacobian[0], -2/9000, rel_tol=1e-10)
-with mirch.Differentiable(divider, ["R1.r"], {"v": "V"}) as solver:
-    assert math.isclose(solver([1000.])[0][0], 2/3)
-"""
-    probe = f"VERSION = {VERSION!r}\n" + probe
-    run(python, "-I", "-c", probe)
-    run(sys.executable, "-s", "-c", probe, PYTHONPATH=str(kit / "python"))
+        assert "sky130" in run(*command, "pdk", "list")
+        answer = json.loads(run(*command, "run", "-", "--json", stdin=divider))
+        assert math.isclose(answer["results"]["v"]["value"], 2/3), answer
+        bad = json.loads(run(*command, "run", "-", "--json", status=1,
+                             stdin=divider.replace("1k", "bad")))
+        assert bad["solve"] == "not_run" and bad["error"]["code"] == "E_NUMBER", bad
+        assert "bad" in bad["error"]["message"], bad
+        recipe = run(*command, "import", sensor, "--emit", "J1")
+        answer = json.loads(run(*command, "run", "-", "--json", stdin=recipe))
+        # The 20 ns ramp ends at 120 ns. The remaining voltage deficit
+        # is (1 - exp(-rise/tau)) / (rise/tau), with tau = 1 us.
+        half = 120e-9 + 1e-6 * math.log(-2 * math.expm1(-0.02) / 0.02)
+        assert math.isclose(answer["results"]["half"]["value"], half, rel_tol=1e-5), answer
+
+    probe = work / "check_api.py"
+    shutil.copyfile(ROOT / "packaging/check_api.py", probe)
+    run(python, "-I", probe, kit, VERSION, digest, "wheel", PATH=str(work))
+    run(sys.executable, "-I", probe, kit, VERSION, digest, "archive", PATH=str(work))
 
 
 with tempfile.TemporaryDirectory(prefix="Mirch install ") as tmp:
-    check(Path(tmp))
+    check(Path(tmp).resolve())
