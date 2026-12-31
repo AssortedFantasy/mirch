@@ -1,5 +1,6 @@
-"""Independent reference for the 873 ps launch in tests/line/billion.cir."""
+"""Independent references for periodic echoes and dispersive lines."""
 
+import cmath
 from fractions import Fraction as Q
 import math
 
@@ -52,3 +53,60 @@ def expected_detuned(count):
                 hi = mid
         expected[name] = ((count-1)*period+mid)*1e-12
     return expected
+
+
+def skin_line():
+    """Eight cells from the Zepto split-line case, with R||L skin branches."""
+    terms = (
+        (.13698297618717295, 1.0900758889813983e-9),
+        (.018987948427550014, 5.1014362725418066e-11),
+        (.13893499999789571, 1.260231625541829e-10),
+        (.19868974412290377, 6.084689839698959e-11),
+        (.3708953516531371, 3.834764265897624e-11),
+        (.6093192546813656, 2.1269460287977305e-11),
+        (.6568094295233506, 7.740610827605551e-12),
+        (5.553263828406666, 2.2095734714608598e-11),
+    )
+    z0, dc, leak = 49.99999999999999, .2500026041748048, 8000.041666623266
+    lines = ["V1 src 0 pwl(0 0 50p 0 100p 2 3n 2)", "Rs src a 50"]
+    node = "a"
+    for i in range(8):
+        lines.extend([f"T{i} {node} 0 a{i} 0 z0={z0} td={62.5 if i else 31.25}p",
+                      f"Ra{i} a{i} 0 {leak}", f"Rdc{i} a{i} r{i} {dc}"])
+        node = f"r{i}"
+        for k, (r, l) in enumerate(terms):
+            branch = f"{i}_{k} {node} b{i}_{k}"
+            lines.extend([f"Rb{branch} {r}", f"Lb{branch} {l}"])
+            node = f"b{i}_{k}"
+        lines.append(f"Rend{i} {node} 0 {leak}")
+    lines.extend([f"Tend {node} 0 b 0 z0={z0} td=31.25p", "Rl b 0 50",
+                  ".tran to=2.1n maxstep=5p rtol=1e-6",
+                  ".measure before v(b) at=540p", ".measure late v(b) at=1.5n"])
+
+    # Independent Laplace inversion. The cell is a symmetric pi section
+    # between two 31.25 ps flights. Form its ABCD matrix in units of Z0,
+    # then square three times. Time is in ns, hence L in nH.
+    def voltage(s):
+        z = (dc + sum(r*s*l*1e9/(r+s*l*1e9) for r, l in terms))/z0
+        y = z0/leak
+        c, d = cmath.cosh(s*.03125), cmath.sinh(s*.03125)
+        a, b, g = 1+z*y, z, y*(2+z*y)
+        a, b, g = (a*(c*c+d*d)+(b+g)*c*d, 2*a*c*d+b*c*c+g*d*d,
+                   2*a*c*d+g*c*c+b*d*d)
+        for _ in range(3):
+            a, b, g = a*a+b*g, 2*a*b, 2*a*g
+        drive = 2*(cmath.exp(-s*.05)-cmath.exp(-s*.1))/(.05*s*s)
+        return drive/(2*a+b*z0/50+g*50/z0)
+
+    # Fourier series of the exponentially weighted response, period
+    # 8 ns. Each later image is suppressed by exp(-24). Check cutoff
+    # sensitivity separately from the transient tolerance.
+    def harmonic(k):
+        s = (24+2j*math.pi*k)/8
+        return (voltage(s)*cmath.exp(1.5*s)).real/8
+
+    coarse = harmonic(0)+2*math.fsum(harmonic(k) for k in range(1, 65537))
+    fine = coarse+2*math.fsum(harmonic(k) for k in range(65537, 131073))
+    if abs(fine-coarse) > 1e-7:
+        raise ValueError(f"Skin-line inversion changed from {coarse} V to {fine} V")
+    return "\n".join(lines)+"\n", fine

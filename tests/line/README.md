@@ -288,8 +288,9 @@ receiving time. With no pending front, Mirch keeps the first value for
 launches within 4ε of the launch time if the difference is within both
 1% of `atol` and 4096ε on the voltage scale (at least 1 V). This can
 include one source corner in a continuous network. Two source corners
-still require agreement to arithmetic roundoff. Here ε is binary64 machine epsilon. This limits
-the additional allowance for solver noise even with loose tolerances.
+still require agreement to arithmetic roundoff. Here ε is binary64
+machine epsilon. This limits the additional allowance for solver noise
+even with loose tolerances.
 The [coincident sampling test](check.py) checks the midpoint and area
 of a 2 ps matched ramp. Turning the samples into an explicit 0.5 pV step
 still yields `E_TIME_RESOLUTION`.
@@ -301,6 +302,30 @@ first stopped at a spurious collision and the second used a million
 generic steps by 98.9 ns. With the remainder, the generic solve
 reached 300 ns in 246,479 steps. Incommensurate delays can still
 produce many distinct knots.
+
+### A dispersive line with storage
+
+The [eight-cell skin-effect case](echo_oracle.py) puts eight parallel
+R–L pairs in series per cell. On `d643c49` one forced interval of
+2.07 × 10⁻²⁵ s failed the backward-error test at 1.496 ns. Run
+`python3 tests/line/check.py out/mirch` to exercise the full circuit
+and a two-cell reduction. With compensated flight times the full case
+took 120,406 steps at `rtol=1e-6`. It gave 0 V at 540 ps, before the
+earliest arrival at 550 ps, and 0.917659645 V at 1.5 ns.
+
+An independent check cascades the cell's ABCD matrix in the Laplace
+domain and inverts the ramp response. At 1.5 ns the result changed by
+24 nV, to 0.917659806 V, when the harmonic cutoff doubled. This is a
+numerical cross-check of the specified circuit. It gives no guarantee
+about the fit of those skin branches to a physical cable.
+
+A low step budget can still stop the two-cell case. The first inductor
+sees a 4.20 ps time constant. Its early current has appreciable curvature
+even when the measured far end stays at zero. At 5,000 accepted steps
+the solver had reached 145.8 ps, with the second inductor current
+controlling the last 64 steps. With the standard budget the solve took
+17,811 steps and gave 0.491188328 V at 200 ps. The analytic ramp
+response before the first cavity return is 0.491188274 V.
 
 ### Fewer launches with bounded interpolation error
 

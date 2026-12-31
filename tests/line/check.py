@@ -9,7 +9,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from echo_oracle import expected_detuned
+from echo_oracle import expected_detuned, skin_line
 
 MIRCH = Path(sys.argv[1] if len(sys.argv) > 1 else "out/mirch").resolve()
 RAMP = """Vdrive d 0 pwl(0 0 0.5n 0 0.6n 1)
@@ -19,9 +19,9 @@ Rl b 0 100
 """
 
 
-def run(deck, *args, options=(), status="ok"):
+def run(deck, *args, options=(), status="ok", timeout=10):
     result = subprocess.run([MIRCH, *options, "-", *args], input=deck, text=True,
-                            capture_output=True, timeout=10)
+                            capture_output=True, timeout=timeout)
     if not result.stdout or (result.returncode == 0) != (status == "ok"):
         raise ValueError(f"{deck}\n{result.stderr}\n{result.stdout}")
     data = json.loads(result.stdout)
@@ -202,6 +202,11 @@ Rl b 0 50
     check(data, "before", 0)
     check(data, "ramp", expected, 1e-6)
     check(data, "late", 1, 1e-6)
+
+    deck, expected = skin_line()
+    data = run(deck, timeout=60)
+    check(data, "before", 0)
+    check(data, "late", expected, 1e-6)
 
 
 def reflections():
