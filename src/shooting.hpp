@@ -3,6 +3,7 @@
 #include "analysis.hpp"
 #include "commutation.hpp"
 #include <complex>
+#include <optional>
 
 namespace mirch {
 
@@ -10,7 +11,7 @@ namespace mirch {
 // supplies x and Q(x), including private device unknowns.
 using StageObserver = std::function<void(double,const Vec&,const Vec&)>;
 using TickObserver = std::function<void(double,CommutationTape&&)>;
-void shooting_stages(const Circuit&, const Vec&, const Sample&, const Sample&, const StageObserver&, Stats&, const Vec& grid, const TickObserver&);
+void shooting_stages(const Circuit&, const Vec&, const Sample&, const Sample&, const StageObserver&, Stats&, const Vec& grid, const TickObserver&, double strobe);
 
 void shooting_warmup(const Circuit&, const Sample&, Stats&);
 
@@ -23,6 +24,10 @@ struct Shooting {
     int source = -1, probe = -1;
     double frequency = 0;
     int sidebands = 0;
+    // Driven voltage noise may observe a single endpoint instead of
+    // integrating the demodulated voltage. Phase zero is the cycle end.
+    std::optional<double> sample_at;
+    double strobe() const { return sample_at ? (*sample_at==0 ? period : *sample_at) : 0.; }
     bool noise = false, crossing_noise = false, frozen_compact = false;
 };
 struct OrbitPoint {

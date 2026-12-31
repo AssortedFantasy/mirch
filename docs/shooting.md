@@ -373,6 +373,16 @@ It reports time-averaged one-sided voltage PSD at positive F, folding
 input bands at F + k/T including negative frequencies. In Python use
 `design.pss("1u", probe="out", pnoise=("@all", "100k", 10)).ask().row`.
 
+For a sampled output, add `--sample-at TIME` (Python `sample_at="90n"`).
+This observes voltage at that exact time once per cycle. TIME runs from
+zero to T, with both endpoints denoting the cycle boundary. Choose
+0 < F < 1/(2T). The result includes `pnoise.sample_at_s`. The shooting
+grid lands on the sample and the adjoint observes that one accepted
+voltage. A signed input band k acquires the factor exp(+j2πk TIME/T)
+even in a time-invariant RC network. Consequently a sampled resistor
+with no filtering has **no finite white-noise limit** as K increases.
+Include the sampling circuit's actual bandwidth and check convergence.
+
 Each entry of `pnoise.contributors` gives a source name, noise law,
 power density and signed sideband amplitudes in V/√Hz. Sum squared
 magnitudes across bands and independent sources to recover

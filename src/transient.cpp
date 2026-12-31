@@ -2558,7 +2558,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                       StageCharge* charge = nullptr, Profile* profile = nullptr, Switches* switches = nullptr,
                       const Vec* restart_state = nullptr, MosSamples* mos = nullptr,
                       std::span<const Device> histories = {}, std::span<const double> grid = {},
-                      const TickObserver& local = {}) {
+                      const TickObserver& local = {}, double strobe = 0) {
     if (original.opt.projected())
         throw Error("E_OPTION", "Projected methods require a direct transient run. "
                     "Use tran.method=auto for this workflow.");
@@ -2731,6 +2731,9 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         if (!grid.empty() && !retries && grid.front()<=t+step.maxstep(t))
             end = grid.front();
         end = std::min({end, corner, probe});
+        // A sampled periodic output needs a real accepted endpoint.
+        // It introduces no physical corner or derivative discontinuity.
+        if (strobe>t && end>strobe) end = strobe;
         probe = infinity;
         if (!(end > t)) {
             if (!limits.supported() && std::any_of(c.devices.begin(), c.devices.end(),
@@ -3018,8 +3021,8 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
 }
 
 void shooting_stages(const Circuit& c, const Vec& start, const Sample& sample,
-                     const Sample& jump, const StageObserver& observe, Stats& stats, const Vec& grid, const TickObserver& local) {
-    integrate(c,sample,stats,observe,jump,{},nullptr,nullptr,nullptr,nullptr,&start,nullptr,{},grid,local);
+                     const Sample& jump, const StageObserver& observe, Stats& stats, const Vec& grid, const TickObserver& local, double strobe) {
+    integrate(c,sample,stats,observe,jump,{},nullptr,nullptr,nullptr,nullptr,&start,nullptr,{},grid,local,strobe);
 }
 
 void delayed_transient(const Circuit& network, std::span<const Device> histories, Switches* switches,

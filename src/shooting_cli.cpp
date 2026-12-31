@@ -12,7 +12,7 @@ namespace mirch {
 namespace {
 constexpr auto usage = R"(mirch pss DECK [NAME=VALUE ...] [--warmup TIME] [--probe NODE] [--wave]
                 (--period TIME | --rise NODE LEVEL)
-                [--pac SOURCE HZ K | --pnoise DEVICE HZ K]
+                [--pac SOURCE HZ K | --pnoise DEVICE HZ K [--sample-at TIME]]
                 [--phase-noise DEVICE OFFSET K | --crossing-noise DEVICE OFFSET K]
                 [--frozen-compact-noise] [--record | --record-inputs]
 
@@ -31,6 +31,8 @@ within the transient window. warmup_s reports the successful seed time.
 With --period and --probe, --pac outputs complex gains to HZ + k / T.
 --pnoise folds noise sources from HZ + k / T into HZ. Give a device
 or @all for all supported thermal, shot and flicker sources.
+Use --sample-at TIME for a voltage sampled once each period at that
+time, with HZ below half the clock. The default is continuous voltage.
 With --rise, --phase-noise projects those sources onto oscillator phase
 at a positive offset in Hz. Use --crossing-noise instead for the phase
 sampled at the rising threshold. Both assume small perturbations.
@@ -100,6 +102,7 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave,
             << json(p.source<0 ? "@all" : c.devices[p.source].name)
             << (phase ? R"(,"offset_hz":)" : R"(,"frequency_hz":)") << p.frequency
             << power << o.output_psd;
+        if (p.sample_at) out << R"(,"sample_at_s":)" << *p.sample_at;
         if (p.frozen_compact) out << R"(,"compact_assumption":"frozen_bias")";
         if (phase) {
             if (p.crossing_noise)
@@ -142,7 +145,7 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave,
 // Capture raw spellings for the record. Resolve names and quantities
 // against this row's native or checked binding, including all edits.
 struct PssOptions {
-    string period, warmup, phase, level, probe, source, frequency;
+    string period, warmup, phase, level, probe, source, frequency, sample_at;
     bool wave = false, noise = false, phase_noise = false, crossing_noise = false;
     bool frozen_compact = false;
     int sidebands = 0;
@@ -156,6 +159,7 @@ struct PssOptions {
         };
         if (arg=="--period" && period.empty()) period = next();
         else if (arg=="--frozen-compact-noise" && !frozen_compact) frozen_compact = true;
+        else if (arg=="--sample-at" && sample_at.empty()) sample_at = next();
         else if (arg=="--warmup" && warmup.empty()) warmup = next();
         else if (arg=="--rise" && phase.empty()) {
             phase = next();
@@ -192,6 +196,10 @@ struct PssOptions {
             throw Error("E_OPTION","--frozen-compact-noise requires a periodic noise analysis.");
         Shooting p;
         p.frozen_compact = frozen_compact;
+        if (!sample_at.empty()) {
+            if (!noise || phase_noise) throw Error("E_OPTION","--sample-at requires --pnoise.");
+            p.sample_at = data.quantity(sample_at,mi::time_dim,"sample time");
+        }
         if (!source.empty()) {
             if (!noise || source!="@all") p.source = data.device(source);
             p.frequency = data.quantity(frequency,mi::frequency_dim,"frequency");

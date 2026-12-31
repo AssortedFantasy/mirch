@@ -185,7 +185,7 @@ Vec reverse(const Circuit& c, const Shooting& p, Orbit& o, Vec terminal,
         for (auto [i,j,v] : input) output.push_back({j,i,v});
     };
     auto solve = [&](Vec& y, const Vec& x, double t, double w, double alpha) {
-        if (observe) {
+        if (observe && w) {
             Complex probe = std::polar(w,-2*std::numbers::pi*p.frequency*t);
             y[p.probe] += probe.real();
             y[p.probe+n] += probe.imag();
@@ -215,10 +215,13 @@ Vec reverse(const Circuit& c, const Shooting& p, Orbit& o, Vec terminal,
         double left = j ? o.steps[j-1].time : 0;
         double h = step.time-left, first = left+sdirk::gamma*h;
         double alpha = 1/(sdirk::gamma*h);
-        solve(terminal,step.end,step.time,sdirk::gamma*h/o.period,alpha);
+        // The impulse for sampled voltage enters only the accepted
+        // endpoint. Apply it in both the boundary and source sweeps.
+        solve(terminal,step.end,step.time,
+              p.sample_at ? double(step.time==p.strobe()) : sdirk::gamma*h/o.period,alpha);
         plan.evaluate(step.first,first,sys);
         auto mid = charge(terminal,sdirk::ratio*alpha);
-        solve(mid,step.first,first,(1-sdirk::gamma)*h/o.period,alpha);
+        solve(mid,step.first,first,p.sample_at ? 0. : (1-sdirk::gamma)*h/o.period,alpha);
         if (!j && sources) break;
         for (int i=0; i<2*n; ++i) mid[i] += (1-sdirk::ratio)*terminal[i];
         plan.evaluate(j ? o.steps[j-1].end : o.start,left,sys);

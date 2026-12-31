@@ -81,6 +81,12 @@ void validate(const Circuit& c, const Shooting& p) {
     else
         require(p.period > 0 && std::isfinite(1/p.period), "Use a positive finite period.");
     require(p.probe<c.nodes, "Invalid voltage probe.");
+    if (p.sample_at) {
+        require(p.phase<0 && p.noise && *p.sample_at>=0 && *p.sample_at<=p.period,
+                "Use --sample-at between zero and the period with driven --pnoise.");
+        require(p.frequency*p.period<.5,
+                "Sampled noise needs a positive frequency below half the clock frequency.");
+    }
     if (p.source>=0 || p.noise) {
         if (p.phase>=0) {
             require(p.noise, "Periodic AC requires a driven orbit.");
@@ -236,7 +242,7 @@ struct Tangent {
     }
 
     template<class Excite, class Observe>
-    void replay(const Orbit& o, Excite excite, Observe observe) {
+    void replay(const Orbit& o, Excite excite, Observe observe, double strobe=0) {
         double t = 0;
         for (const auto& step : o.steps) {
             // Local cells only occur in a driven state transition.
@@ -260,15 +266,16 @@ struct Tangent {
             const double a = 1/(sdirk::gamma*h);
             double mid = t+sdirk::gamma*h;
             stage(mid,step.first,a,false,excite);
-            observe(mid,(1-sdirk::gamma)*h/o.period,state);
+            if (!strobe) observe(mid,(1-sdirk::gamma)*h/o.period,state);
             stage(step.time,step.end,a,true,excite);
-            observe(step.time,sdirk::gamma*h/o.period,state);
+            if (!strobe) observe(step.time,sdirk::gamma*h/o.period,state);
+            else if (step.time==strobe) observe(step.time,1.,state);
             t = step.time;
         }
     }
 };
 
-Vec trajectory(const Circuit& c, Orbit& o, bool check_departure, size_t previous_steps) {
+Vec trajectory(const Circuit& c, Orbit& o, bool check_departure, size_t previous_steps, double strobe) {
     // A driven Newton step larger than a whole state scale can put a
     // private contact far off its constraints. Count a stalled restart
     // only after spending the previous whole period's work to cover
@@ -380,7 +387,10 @@ Vec trajectory(const Circuit& c, Orbit& o, bool check_departure, size_t previous
         departure.clear();
         o.steps.push_back({end,{},{},std::move(tape)});
     };
-    shooting_stages(c,o.start,sample,jump,observe,o.stats,grid,local);
+    shooting_stages(c,o.start,sample,jump,observe,o.stats,grid,local,strobe);
+    require(!strobe || std::any_of(o.steps.begin(),o.steps.end(),
+                [&](const auto& step) { return step.time==strobe; }),
+            "Missing sample time on shooting grid.");
     return Vec(drift.begin(),drift.end());
 }
 
@@ -779,7 +789,7 @@ void response(const Circuit& c, const Shooting& p, Orbit& o) {
             auto u = w*phase(-p.frequency*t-k*(t/o.period));
             for (int j=0; j<n+2*inputs; ++j) integral[m][j] += u*state[j][p.probe];
         }
-    });
+    },p.strobe());
     auto z = phase(p.frequency*o.period);
     Entries matrix;
     for (int i=0; i<n; ++i) {
@@ -913,7 +923,7 @@ Vec trial(const Circuit& c, const Shooting& p, Orbit& o) {
     const size_t driven_steps = p.phase<0 ? o.steps.size() : 0;
     const double previous_first = o.steps.empty() ? 0 : o.steps.front().time;
     try {
-        return trajectory(c,o,p.phase>=0,driven_steps);
+        return trajectory(c,o,p.phase>=0,driven_steps,p.strobe());
     } catch (const Error& e) {
         if ((p.phase<0 && o.iterations==1) || !integration_failure(e)) throw;
         if (!o.steps.empty() && o.steps.back().time>=previous_first) throw;
@@ -931,7 +941,7 @@ Vec trial(const Circuit& c, const Shooting& p, Orbit& o) {
         }
         ++o.projections;
     }
-    return trajectory(c,o,false,driven_steps);
+    return trajectory(c,o,false,driven_steps,p.strobe());
 }
 
 void check_phase(const Circuit& c, const Shooting& p, const Orbit& o) {

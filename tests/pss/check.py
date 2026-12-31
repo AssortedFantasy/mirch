@@ -467,6 +467,15 @@ def large_orbits():
     equilibrium = 4*1.380649e-23*300.15*z.real
     near(folded["pnoise"]["contribution_v2_per_hz"], equilibrium, equilibrium*1e-7)
 
+    sampled = run(*options, "--pnoise", "@all", "100k", "1", "--sample-at", "343n", deck=deck)
+    total = 0
+    for hz in (-9e5, 1e5, 1.1e6):
+        z = 0
+        for _ in range(count):
+            z = 1/(1/(z+5) + 1j*math.tau*hz*5e-12)
+        total += 4*1.380649e-23*300.15*z.real
+    near(sampled["pnoise"]["contribution_v2_per_hz"], total, total*1e-4)
+
     # Keep an undriven unstable direction completely invisible to the
     # observed waveform and to the Newton RHS. The norm must still catch it.
     hidden = "Rz z 0 1k\nCz z 0 1n\nGz 0 z z 0 2m\n" + "".join(
@@ -492,6 +501,35 @@ def large_orbits():
     assert iterative["stats"]["cycle_solver"] == "gmres" and iterative["iterations"] > 1
     near(iterative["period_s"], direct["period_s"], 2e-15)
     near(iterative["ripple_pp_v"], direct["ripple_pp_v"], 3e-5)
+
+
+def sampled_voltage():
+    # The continuous RC output has no conversion gain. Sampling folds
+    # every signed input band with an independently known phase.
+    deck = """V1 in 0 sin(0 1 1Meg)
+R1 in out 1k
+C1 out 0 100p
+.tran to=5u
+"""
+    base = "- --period 1u --probe out".split()
+    args = base + "--pnoise R1 100k 2".split()
+    continuous = run(*args, deck=deck)["pnoise"]
+    assert "sample_at_s" not in continuous
+    assert abs(continuous["sidebands"][1]["re"]) < .01
+    for phase, time in [(0,"0"), (.325,"325n"), (1,"1u")]:
+        row = run(*args, "--sample-at", time, "--wave", deck=deck)
+        spec = row["pnoise"]
+        near(spec["sample_at_s"], phase*1e-6, 1e-21)
+        assert spec["sample_at_s"] in dict(row["wave_s_v"])
+        for band in spec["sidebands"]:
+            k = band["k"]
+            angle = math.tau*k*phase
+            transfer = 1e3/(1+1j*math.tau*(k+.1)*.1)
+            target = transfer*complex(math.cos(angle), math.sin(angle))
+            near(complex(band["re"],band["im"]), target, .015)
+    run(*base, "--sample-at", "1n", deck=deck, error="E_OPTION")
+    run(*args, "--sample-at", "1.1u", deck=deck, error="E_PSS")
+    run(*base, "--pnoise", "R1", "500k", "1", "--sample-at", "0", deck=deck, error="E_PSS")
 
 
 def channel_transition():
@@ -812,6 +850,7 @@ def main():
     projected_phase()
     white_noise()
     channel_transition()
+    sampled_voltage()
     periodic_devices()
     flicker_noise()
     phase_noise()

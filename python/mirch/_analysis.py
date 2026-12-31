@@ -26,7 +26,7 @@ def dc(source, start, stop, step, outer):
 
 
 def pss(period, rise, warmup, probe, wave, pac, pnoise, phase_noise=None, crossing_noise=None,
-        frozen_compact_noise=False):
+        frozen_compact_noise=False, sample_at=None):
     if (period is None) == (rise is None):
         raise ValueError("Select a drive period or a rising phase crossing")
     args = ["--pss"]
@@ -39,6 +39,10 @@ def pss(period, rise, warmup, probe, wave, pac, pnoise, phase_noise=None, crossi
         if probe is None:
             raise ValueError("Select a voltage probe for the waveform")
         args.append("--wave")
+    if sample_at is not None:
+        if pnoise is None:
+            raise ValueError("sample_at requires driven periodic noise")
+        args.extend(_arguments("--sample-at", (sample_at,), 1))
     if type(frozen_compact_noise) is not bool:
         raise ValueError("frozen_compact_noise must be a boolean")
     if frozen_compact_noise:
@@ -249,6 +253,10 @@ def _pss(row, args):
         if flag not in args:
             continue
         spec = row[key]
+        if ("--sample-at" in args) != ("sample_at_s" in spec):
+            return False
+        if "sample_at_s" in spec and not (_number(spec["sample_at_s"]) and 0 <= spec["sample_at_s"] <= period):
+            return False
         start = args.index(flag)
         count = int(args[start+3])
         carrier = spec["offset_hz" if phase else "frequency_hz"]
