@@ -490,8 +490,13 @@ class Worker:
                             continue
                         if replies < 0 or not chunk.endswith(b"\n"):
                             raise WorkerError("unsolicited worker output")
-                        if unsent is not None and not (startup and startup_error(decode(out))):
-                            raise WorkerError("unsolicited worker output")
+                        if unsent is not None:
+                            if not (startup and startup_error(decode(out))):
+                                raise WorkerError("unsolicited worker output")
+                            # A rejected partial request must not leave a write
+                            # event registered for the subsequent exit drain.
+                            if unsent:
+                                ready.unregister(proc.stdin)
                         return out
         return out
 

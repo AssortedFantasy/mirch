@@ -298,6 +298,18 @@ def closed_input():
         assert startup_error(row) and row["error"]["code"] == "E_OPTION", row
     finally:
         worker.close()
+    # Force an incomplete write, with the queued error arriving before
+    # stdin reports a broken pipe. The exit drain must be read-only.
+    worker = Worker([EXE, "--stream", "--reuse", "--json", "--threads", "0"], None)
+    try:
+        assert worker.proc.wait(timeout=5) == 2
+        worker._send = lambda data, startup: memoryview(data)[1:]
+        assert worker.start("plan - --step-plan\n", 5) == row
+        assert worker.proc.stdin not in worker.ready.get_map()
+        worker.exit_code = 2
+        worker.finish(5)
+    finally:
+        worker.close()
     plan = json.dumps(dict(case="plan", status="ok", solve="not_run"))
     worker = Worker([sys.executable, "-c", "print(" + repr(plan) + ")"], None)
     try:
