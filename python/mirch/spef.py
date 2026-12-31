@@ -159,7 +159,54 @@ class Component:
     index: int
 
 
-class Network:
+class _Ports:
+    def subckt(self, name="wires"):
+        """Return an include-ready native definition. Ports follow self.pins."""
+        _identifier(name)
+        lines = [f"* SPEF {len(self.nets)} nets, {len(self.pins)} pins, "
+                 f"{len(self.grounded)} grounded boundary capacitors"]
+        if self.grounded:
+            amount = math.fsum(row["farads"] for row in self.grounded)
+            lines.append(f"* Boundary approximation adds {amount:.12g} F to ground")
+        for pin in self.pins:
+            label = f"* {self.nodes[pin.name]} {pin.kind} {pin.direction} {ascii(pin.name)}"
+            if pin.load_f is not None:
+                label += f" (pin load {pin.load_f!r} F excluded)"
+            lines.append(label)
+        lines.append(f".subckt {name} " + " ".join(self.nodes[p.name] for p in self.pins))
+        lines.extend(self._cards())
+        lines.append(f".ends {name}")
+        return "\n".join(lines) + "\n"
+
+    def stitch(self, name="wires", *, instance=None, bindings=None):
+        """Build an include that checks and separates existing X terminals at elaboration."""
+        from ._spef_stitch import stitch
+        _identifier(name)
+        return stitch(self, name, "X"+name if instance is None else instance,
+                      {} if bindings is None else bindings)
+
+    def instance(self, bindings, *, name="wires", instance="Xwire"):
+        """Connect pins by exact SPEF spelling. Require all bindings, including open ends."""
+        _identifier(name)
+        _identifier(instance)
+        if instance[0].lower() != "x" or len(instance) < 2:
+            raise SpefError("instance name must start with X and have a suffix")
+        expected = {p.name for p in self.pins}
+        missing = expected.difference(bindings)
+        extra = set(bindings).difference(expected)
+        if missing or extra:
+            raise SpefError(f"pin bindings differ: missing {sorted(missing)}, extra {sorted(extra)}")
+        actual = [bindings[p.name] for p in self.pins]
+        spelling = {}
+        for node in actual:
+            if not isinstance(node, str) or not re.fullmatch("[a-zA-Z0-9_]+", node):
+                raise SpefError(f"invalid external node {node!r}")
+            if spelling.setdefault(node.lower(), node) != node:
+                raise SpefError(f"ambiguous case-only node difference at {node!r}")
+        return " ".join([instance, *actual, name]) + "\n"
+
+
+class Network(_Ports):
     def __init__(self, spef, selected, boundary):
         # File order without scanning an entire die to extract one net.
         rows = sorted(selected.values(), key=lambda row: row[0].line)
@@ -277,19 +324,12 @@ class Network:
                     internal={k: asdict(v) for k, v in self.internal.items()},
                     components=[asdict(c) for c in self.components])
 
-    def subckt(self, name="wires"):
-        """Return an include-ready native definition. Ports follow self.pins."""
-        _identifier(name)
-        lines = [f"* SPEF {len(self.nets)} nets, {len(self.pins)} pins, "
-                 f"{len(self.grounded)} grounded boundary capacitors"]
-        if self.grounded:
-            lines.append(f"* Boundary approximation adds {self.summary()['grounded_f']:.12g} F to ground")
-        for pin in self.pins:
-            label = f"* {self.nodes[pin.name]} {pin.kind} {pin.direction} {ascii(pin.name)}"
-            if pin.load_f is not None:
-                label += f" (pin load {pin.load_f!r} F excluded)"
-            lines.append(label)
-        lines.append(f".subckt {name} " + " ".join(self.nodes[p.name] for p in self.pins))
+    def reduce(self, band_hz, *, error_f, max_order=24):
+        """Approximate terminal admittance through band_hz, bounding ||delta Y||/omega in F."""
+        from ._spef_reduce import ReducedNetwork
+        return ReducedNetwork(self, band_hz, error_f, max_order)
+
+    def _cards(self):
         # Keep unqualified names in the manifest for v(Xwire.n1).
         # Inside the definition, ./ prevents capture by a caller's .global.
         def node(endpoint):
@@ -299,36 +339,10 @@ class Network:
             return "./" + local if local.startswith("n") else local
 
         for c in self.components:
-            lines.append(f"{c.name} {node(c.a)} {node(c.b)} {c.value!r}")
-        lines.append(f".ends {name}")
-        return "\n".join(lines) + "\n"
+            yield f"{c.name} {node(c.a)} {node(c.b)} {c.value!r}"
 
-    def stitch(self, name="wires", *, instance=None, bindings=None):
-        """Build an include that checks and separates existing X terminals at elaboration."""
-        from ._spef_stitch import stitch
-        _identifier(name)
-        return stitch(self, name, "X"+name if instance is None else instance,
-                      {} if bindings is None else bindings)
-
-    def instance(self, bindings, *, name="wires", instance="Xwire"):
-        """Connect pins by exact SPEF spelling. Require all bindings, including open ends."""
-        _identifier(name)
-        _identifier(instance)
-        if instance[0].lower() != "x" or len(instance) < 2:
-            raise SpefError("instance name must start with X and have a suffix")
-        expected = {p.name for p in self.pins}
-        missing = expected.difference(bindings)
-        extra = set(bindings).difference(expected)
-        if missing or extra:
-            raise SpefError(f"pin bindings differ: missing {sorted(missing)}, extra {sorted(extra)}")
-        actual = [bindings[p.name] for p in self.pins]
-        spelling = {}
-        for node in actual:
-            if not isinstance(node, str) or not re.fullmatch("[a-zA-Z0-9_]+", node):
-                raise SpefError(f"invalid external node {node!r}")
-            if spelling.setdefault(node.lower(), node) != node:
-                raise SpefError(f"ambiguous case-only node difference at {node!r}")
-        return " ".join([instance, *actual, name]) + "\n"
+    def _endpoints(self):
+        return (x for c in self.components for x in (c.a, c.b))
 
 
 def _identifier(name):

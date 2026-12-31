@@ -396,3 +396,83 @@ with 3–144 free nodes (`--methods extract`), 175 direct and 337 projected
 solutions differed by at most 33 pV over 259,917 samples. For an
 independent bridge test, vary a cross connection from 1 µΩ to 1 GΩ
 in [the focused checks](../../tests/extracted/forest.py).
+
+An ARM64 replay covered 52 grid cases, including separate returns and
+uneven loads. The maximum voltage discrepancy against the independent
+sine series was 32 pV. A further 1,696 random RC meshes with driven
+plates (3–384 free nodes) differed from the dense control by at most
+67 pV over 316,624 voltage samples.
+
+## Sweep a coupled bus with nonlinear drivers
+
+```sh
+python3 bench/spef/reduction.py 2048 --save out/bus
+python3 bench/spef/reduction.py 2048 --refine
+```
+
+[The experiment](reduction.py) writes two mirrored distributed wires
+with 72 fF to ground per lane and 72 fF between them. One lane has 750 Ω,
+the other 862.5 Ω. Stitch them between two CMOS drivers and two loaded
+receivers. The neighbor falls at its driver's input at 170, 230, 120 and
+170 ps, with the same parsed design reused across edits. The other input
+rises at 200 ps. At 2,048 sections per lane, sampling the first receiver
+output at 615 ps gives 0.484, 0.635, 0.480 and 0.484 V. A decision at
+half supply changes twice. Check both output edge times, the receiver
+gate crossing, sampled voltage and integrated supply charge.
+
+One x86-64 run of `530f537` with the [terminal projection](../../docs/spef.md#reuse-a-wire-with-nonlinear-drivers)
+added, at 25 GHz and 1 aF. Setup generates and imports the SPEF once.
+Each following time includes building its model and deck, one Mirch
+process, four BDF runs and reading the results. Add setup to either
+column for an independent run. Times vary by machine.
+
+| Sections per lane | Setup | Full | Projected | Largest crossing difference |
+|---:|---:|---:|---:|---:|
+| 8 | 0.3 ms | 37 ms | 290 ms | 0.149 fs |
+| 128 | 3 ms | 256 ms | 340 ms | 0.052 fs |
+| 512 | 12 ms | 985 ms | 364 ms | 0.101 fs |
+| 2,048 | 48 ms | 3,931 ms | 460 ms | 0.055 fs |
+| 4,096 | 95 ms | 7,811 ms | 561 ms | 0.069 fs |
+
+All five models used twelve poles and 137 elements. At 4,096 sections
+this takes the circuit from 8,202 unknowns to 144. Across these runs the
+largest sampled difference was 0.45 µV and relative charge difference
+below 2e-8. With 4× tighter transient tolerances at 2,048 sections, the
+differences were 0.118 fs, 0.068 µV and 3.4e-9. The timing difference
+can increase under refinement. Both trajectories have numerical error.
+For an independent check, [fold two separate ladders](../../tests/spef/reduced.py)
+in common and differential modes and compare terminal currents and
+thermal noise to the emitted model.
+
+### What the frequency bound covers
+
+Let `D` map node potentials to capacitor voltage differences scaled by
+`sqrt(C)`, and `B Bᵀ` be the inverse interior conductance. A resistive
+star elimination yields `B` and the DC lift `H₀` from pins to nodes.
+A second star elimination on capacitors gives the high-frequency lift
+`H∞`. Absolute potentials of floating capacitive islands cancel on edges.
+Keep the resulting terminal resistors and capacitors explicitly. With
+`W = Dᵢ B`, `M = W Wᵀ` and `Z = D (H₀ − H∞)`, the remaining admittance is
+
+```text
+Y(s) − G₀ − s C∞ = s Zᵀ (I + s M)⁻¹ Z.
+```
+
+Project in capacitor coordinates starting with the columns of `Z`. For
+orthonormal basis `Q`, write `X = Q (I + s Qᵀ M Q)⁻¹ Qᵀ Z` and
+`R = Z − (I + s M) X`. Since `Qᵀ R = 0`, the error equals
+`s Rᵀ (I + s M)⁻¹ R` in exact arithmetic. On the imaginary axis the
+resolvent has norm at most one. Thus `||R||²_F` bounds `||ΔY||₂ / ω`.
+Only the trailing block of the recurrence is needed for this residual.
+[The implementation](../../python/mirch/_spef_reduce.py) covers the band
+with dyadic intervals, summing the Taylor coefficient matrices before
+taking norms and bounding the tail by a geometric series. The separate
+roundoff allowance scales with network size and capacitance. It is an
+estimate, particularly for extreme resistance ratios.
+
+Diagonalizing the small projected matrix gives positive time constants.
+Each term `s a aᵀ/(1 + s τ)` uses a series RC arm. Paired E/F sources
+transform pin voltages and return arm current with the same gains. They
+exchange zero net power. Each actual resistor contributes thermal noise.
+Keeping the direct high-frequency capacitance outside these transformers
+also avoids a differentiated algebraic constraint on each switching edge.

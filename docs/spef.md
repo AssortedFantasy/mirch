@@ -222,6 +222,50 @@ The voltage here is imposed **at the capacitor plate**. Driving that
 pin with a waveform measured at the other end of a long wire can give
 a different answer. Keep both nets when their loads interact.
 
+## Reuse a wire with nonlinear drivers
+
+A long, finely segmented interconnect may have only a few pins. For a
+sweep of driver sizes or launch times, build a passive terminal model
+once and keep the transistor circuit around it. Ask for a frequency band
+in Hz and an absolute admittance tolerance divided by angular frequency,
+in farads. Full extraction is the default.
+
+```sh
+out/mirch spef examples/spef/path.spef --corner typ --stitch wires \
+  --reduce-hz 2.5e10 --error-f 1e-18 --json > out/terminal.json
+```
+
+```python
+from mirch.spef import read_spef
+
+wire = read_spef("examples/spef/path.spef", corner="typ").extract()
+model = wire.reduce(25e9, error_f=1e-18)
+print(model.report)          # order, bounds, model size and source summary
+print(model.stitch().deck)   # also supports subckt() and instance()
+```
+
+The generated model retains the pins, DC conductance, instantaneous
+capacitance and low-frequency capacitance moment. The projection controls
+the largest singular value of the terminal admittance error divided by
+`2πf` across the entire requested band. For example, `1e-18` F at 25 GHz
+corresponds to 157 nA of current error for a 1 V excitation vector of
+unit length. JSON reports the truncation bound in exact arithmetic and
+a separate floating-point allowance estimate. Neither covers a boundary
+approximation, simulator rounding or integration error.
+
+Choose a band covering the fastest edge. A bound on linear terminal
+currents alone cannot guarantee a nonlinear delay, a latch decision or a
+narrow glitch. Replay close calls on the full circuit. Use that circuit
+also for internal probes, original component edits or individual noise
+contributors. The model uses ordinary R, C and paired controlled sources
+to couple modes to the pins. On short wires these extra devices can
+**increase** runtime. See the [size crossover and error checks](../bench/spef/README.md#sweep-a-coupled-bus-with-nonlinear-drivers).
+
+`--max-order` limits the projection (default 24, maximum 64). Insufficient
+order, more than 64 electrically distinct pins or excessive graph fill
+returns a diagnostic. Increase the order, select fewer nets or omit
+`--reduce-hz` and `--error-f` to use the full network.
+
 ## Which parts need a transient solve?
 
 For passive networks with prescribed drives, Mirch can solve the

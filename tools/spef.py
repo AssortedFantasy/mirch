@@ -64,6 +64,12 @@ def main():
     cli.add_argument("--hops", type=int, action=Once, help="grow extraction by coupling hops")
     cli.add_argument("--boundary", choices=("error", "ground", "ports"), action=Once,
                      help="keep cut nodes as ports, ground them or refuse the cut (default)")
+    cli.add_argument("--reduce-hz", type=float, action=Once, metavar="FREQ",
+                     help="emit a passive terminal approximation from DC to FREQ Hz")
+    cli.add_argument("--error-f", type=float, action=Once, metavar="FARADS",
+                     help="limit terminal admittance error divided by angular frequency")
+    cli.add_argument("--max-order", type=int, action=Once,
+                     help="internal projection order limit with --reduce-hz (default 24)")
     cli.add_argument("--json", action="store_true", help="include mappings and text when emitting")
     args = cli.parse_args()
     if args.index is not None and (args.corner or args.net):
@@ -72,6 +78,11 @@ def main():
         cli.error("use --list or --net")
     if args.emit is None and args.stitch is None and (args.boundary is not None or args.hops is not None):
         cli.error("--boundary and --hops require --emit NAME or --stitch NAME")
+    if args.reduce_hz is not None or args.error_f is not None or args.max_order is not None:
+        if args.reduce_hz is None or args.error_f is None:
+            cli.error("supply both --reduce-hz and --error-f for passive reduction")
+        if args.emit is None and args.stitch is None:
+            cli.error("--reduce-hz requires --emit NAME or --stitch NAME")
     if args.bindings is not None and args.stitch is None:
         cli.error("--bindings requires --stitch NAME")
     try:
@@ -104,6 +115,9 @@ def render(args, data):
     if args.emit is not None or args.stitch is not None:
         network = data.extract(*(args.net or ()), hops=args.hops or 0,
                                boundary=args.boundary or "error")
+        if args.reduce_hz is not None:
+            network = network.reduce(args.reduce_hz, error_f=args.error_f,
+                                     max_order=24 if args.max_order is None else args.max_order)
         if args.stitch is not None:
             link = network.stitch(args.stitch, bindings=bindings(args.bindings))
             deck = link.deck

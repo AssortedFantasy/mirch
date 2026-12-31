@@ -10,8 +10,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
-import stitch
+import reduced
 import snapshot
+import stitch
 from mirch.spef import read_spef, SpefError
 
 exe = Path(sys.argv[1]).resolve()
@@ -294,3 +295,4 @@ rejects("top/rx:Z' has no RC element", lambda: parse(lone, corner="min").extract
 assert "Xtop.Xrx.Z" in parse(lone, corner="typ").extract().stitch().deck
 
 snapshot.check(example, (source, one, parallel, both), invoke, rejects)
+reduced.check(example, parse, solve, invoke, rejects)
