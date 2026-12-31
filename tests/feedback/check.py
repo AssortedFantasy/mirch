@@ -125,6 +125,41 @@ class FeedbackTest(unittest.TestCase):
             self.assertAlmostEqual(run.samples[1].value, expected, delta=1e-6)
             self.assertEqual(regulate(rc).samples, before.samples)
 
+    def test_shorter_clock(self):
+        def run(plant, ticks, period, lookahead):
+            drive = PwlDrive(ticks, period, period / 5, initial_drive=.25)
+            return drive.run(plant, probe="v(y)", unit="V", lookahead=lookahead,
+                             decide=lambda h: 1 - .5 * h[-1].value)
+
+        with self.plant(circuit()) as rc:
+            original = regulate(rc).samples
+            # After editing tick 1, the untouched second ramp must run
+            # from 2 to 2.4 ms even though the source was built at 1 ms.
+            edited = rc.edit("fb_t1", .002).edit("fb_r1", .0004).edit("fb_u2", 1)
+            halfway = edited.ask(mid="v(x) at=2.2m")
+            self.assertAlmostEqual(halfway.value("mid", "V"), .5)
+            for period in (.002, .0005):
+                full = run(rc, DRIVE.ticks, period, 1)
+                # Propagate the 1 ms RC exactly through each ramp and hold.
+                span = period / .001
+                ramp = span / 5
+                v = previous = .25
+                for point in full.samples[1:]:
+                    command = 1 - .5 * v
+                    ramp_error = (command - previous) * math.expm1(-ramp) / ramp
+                    v = command + (v - previous) * math.exp(-span) + ramp_error * math.exp(ramp - span)
+                    self.assertAlmostEqual(point.value, v, delta=1e-6)
+                    previous = command
+                for ticks in (1, 3, 5):
+                    short = run(rc, ticks, period, 3)
+                    self.assertEqual(short.samples, full.samples[:ticks + 1])
+                    self.assertEqual(short.samples[-1].time, ticks * period)
+                    self.assertEqual(short.answer.row["record"]["experiment"]["stop"], ticks * period)
+            with self.assertRaises(CaseError) as over:
+                run(rc, DRIVE.ticks + 1, .002, 1)
+            self.assertEqual(over.exception.code, "E_OVERRIDE")
+            self.assertEqual(regulate(rc).samples, original)
+
     def test_extra_measurements(self):
         extra = ".measure never v(y) rise=1 level=2"
         with self.plant(circuit(RC + "\n" + extra)) as rc:

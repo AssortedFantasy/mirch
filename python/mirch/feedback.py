@@ -84,18 +84,24 @@ class PwlDrive:
         if not 0 < _number(self.ramp, "ramp") < _number(self.period, "period"):
             raise ValueError("Expected 0 < ramp < period")
 
-    def _clock(self):
+    def _clock(self, *, defaults=False):
         yield "fb_initial", self.initial_drive
         for i in range(1, self.ticks + 1):
             start, stop = (i - 1) * self.period, i * self.period
             if not start < start + self.ramp < stop or not isfinite(stop):
                 raise ValueError(f"Unrepresentable ramp or hold at tick {i}")
-            yield f"fb_r{i}", start + self.ramp
-            yield f"fb_t{i}", stop
+            # A shorter run edits only a prefix. Even the knots past its
+            # stop must increase, so link their defaults to the first tick.
+            if defaults and i > 1:
+                yield f"fb_r{i}", f"{{{i - 1}*fb_t1+fb_r1}}"
+                yield f"fb_t{i}", f"{{{i}*fb_t1}}"
+            else:
+                yield f"fb_r{i}", start + self.ramp
+                yield f"fb_t{i}", stop
 
     def source(self, branch: str) -> str:
         """Insert source('Vcmd h 0') in a .cir deck with .tran to={fb_stop}."""
-        params = [f"{name}={value}" for name, value in self._clock()]
+        params = [f"{name}={value}" for name, value in self._clock(defaults=True)]
         params.append(f"fb_stop={self.ticks * self.period}")
         knots = ["0 {fb_initial}"]
         for i in range(1, self.ticks + 1):
@@ -110,12 +116,12 @@ class PwlDrive:
             predict: Callable[[History, float], float] | None = None) -> Run:
         """Replay from zero. Decide from the history up to each tick.
 
-        Use a native study with generic=True, record=True and this drive's
-        source. Supply the known initial sensor value or let a held-drive
-        solve measure it. Both callbacks must be pure. For lookahead > 1,
-        predict(history, command) estimates the next reading, defaulting
-        to the last reading. Estimates only select trial drives. Each
-        decision is checked against measured samples.
+        Use a native study with generic=True, record=True and a generated
+        source with at least this many ticks. Supply the known initial
+        sensor value or let a held-drive solve measure it. Both callbacks
+        must be pure. For lookahead > 1, predict(history, command) estimates
+        the next reading, defaulting to the last reading. Estimates only
+        select trial drives. Each decision is checked against measured samples.
         """
         if type(lookahead) is not int or lookahead < 1:
             raise ValueError("Expected a positive integer lookahead")

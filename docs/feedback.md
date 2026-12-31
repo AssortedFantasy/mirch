@@ -57,12 +57,16 @@ A callback receives an immutable tuple ending at the decision time.
 Keep callbacks deterministic and free of side effects. They can run
 many times on earlier histories and on predictions.
 
-Generate the source for the desired tick count. To edit the ramp,
-period or initial drive on a frozen plant, run another `PwlDrive` with
-the same tick count. Keep the `fb_` names private. Only the generated
-source may use command parameters, and only the transient stop may use
-`fb_stop`. Reusing a future command as a component value could change
-the past.
+Generate the source for the largest tick count you need. On a frozen
+plant, run another `PwlDrive` with the same or fewer ticks to change
+the ramp, period or initial drive. The whole source follows the edited
+clock, including knots after the requested stop. All knot times must
+remain representable. Regenerate older saved sources with fixed knot
+times before shortening a run.
+
+Keep the `fb_` names private. Only the generated source may use command
+parameters, and only the transient stop may use `fb_stop`. Reusing a
+future command as a component value could change the past.
 
 ## When prediction helps
 
