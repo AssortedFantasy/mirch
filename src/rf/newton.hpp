@@ -82,7 +82,9 @@ inline void subtract_matrix(const Entries& matrix, const Vec& x, const Vec& low,
 }
 
 struct Balance {
-    static constexpr int max_coefficients = 2048;
+    // Prefer port reduction before reaching the hard limit. Keep the
+    // separate derivative storage cap even for a lightly connected core.
+    static constexpr int reduce_above = 2048, max_coefficients = 2304;
     const Circuit& nonlinear;
     const Basis& b;
     const Vec& drive;

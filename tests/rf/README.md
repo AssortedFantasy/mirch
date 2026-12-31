@@ -712,7 +712,8 @@ Coincident or unresolved frequencies within the retained rectangle are
 rejected. High-order aliases from outside that rectangle can remain in
 commensurate-tone problems. Cascade elements still require AC analysis.
 At most 16,383 signed modes and two million real coefficients are allowed.
-The nonlinear coupled system is limited to 2,048 real coefficients after
+Port reduction is preferred above 2,048 real coefficients. The
+nonlinear coupled system is limited to 2,304 real coefficients after
 reduction and 128 distinct nonlinear terminals, with further allocation
 limits for dense derivative blocks, passive recovery and FFTs. Sharp
 nonlinearities can exhaust refinement. Treat a failed solve as missing

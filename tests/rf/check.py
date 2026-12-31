@@ -626,8 +626,10 @@ M1 d g 0 0 nch w=1u l=1u
         close(phasor(y, 'beat'), 1j*math.tau*3e6*100e-9*25e-6)
     deck = '\n'.join(paths) + body
     run('Vshort d 0 2\n' + deck, 'E_SINGULAR')
-    # Four retained unknowns times 23^2 still exceeds the limit.
-    run(deck.replace('=8', '=11'), 'E_HB_SIZE')
+    # Four retained unknowns at 23^2 fit, but 25^2 exceed the limit.
+    y = run(deck.replace('=8', '=11'), method='hb-ports')
+    close(phasor(y, 'beat'), 1j*math.tau*3e6*100e-9*25e-6)
+    run(deck.replace('=8', '=12'), 'E_HB_SIZE')
 
 
 def physics():
