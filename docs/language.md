@@ -327,8 +327,13 @@ metre. The same literal keeps its meaning in every field.
 Use `+` and `-` on like dimensions. Multiplication and division combine
 dimensions. Exponentiation binds more tightly than unary minus and
 associates to the right. Exponents are dimensionless integers from −16
-through 16. Use parentheses to group arithmetic. Bracketed unit products
-and quotients run left to right and have no spaces.
+through 16. Bracketed unit products and quotients run left to right
+and have no spaces.
+
+When moving expressions between languages, group powers explicitly.
+Here `2^3^2` gives 512. The [native SPICE reader](native.md) groups
+powers to the left and gives 64. Both readers accept `(2^3)^2` for 64
+and `2^(3^2)` for 512.
 
 The reader combines decimal prefixes with scientific exponents before
 rounding literals. `1000ns` and `1us` therefore share a binary64 endpoint.

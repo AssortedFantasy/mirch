@@ -511,6 +511,8 @@ for x in (-.45, .45):
               **{f"o{i}": law[2 if ac_slope else 1] for i, law in enumerate(laws)})
 
 check(solve(probe % "sin(pi/2)+sgn(0)+u(0)+2^3^2"), x=65.5)
+for expr, value in (("2**3**2", 64), ("(2^3)^2", 64), ("2^(3^2)", 512)):
+    check(solve(probe % expr), x=value)
 check(solve(probe % "log1p(1e-16)*1e16+expm1(1e-16)*1e16"), x=2)
 check(solve(".param PI=2\n"+probe % "pi"), x=2)
 check(solve(".subckt s x pi=3\nB x 0 v=PI\n.ends\nX1 x s\n.op\n.measure x v(x)"), x=3)

@@ -357,7 +357,10 @@ of nonlinear expressions can exceed the expression size limit.
 Literal `ddt(ddt(x))` remains unsupported.
 
 Power binds before a unary sign and chains to the left. Thus `-2^2`
-gives −4 and `2^3^2` gives 64. Parenthesize `2^(3^2)` for 512.
+gives −4 and both `2^3^2` and `2**3**2` give 64. The
+[.mi language](language.md) groups powers to the right, so the same
+`2^3^2` gives 512 there. When moving an expression between languages,
+write `(2^3)^2` for 64 or `2^(3^2)` for 512.
 Negative bases in a real power require an integer exponent. Mirch
 retains its magnitude interpretation of `PWR`. When porting signed
 `PWR` from ngspice 47 use `PWRS`. Check the logarithm base as well.
