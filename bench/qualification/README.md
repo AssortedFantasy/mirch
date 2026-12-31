@@ -24,6 +24,11 @@ checks the transient against the same model's bias evaluations. A shared
 model error can survive it. These probes do not establish model accuracy
 against hardware or replace the longer regression suites.
 
+The [packaging checks](../../packaging/check.py) also run
+[Ronna 14](../../tests/ronna/README.md) on the installed CLI. This five-stage
+ring exercises the BSIM4 gate and body networks at startup. The fifth
+and sixth edges must agree with the timing checks on every target.
+
 ## Checking a candidate
 
 Use the [unpublished artifacts](../../packaging/maintainers.md) for your

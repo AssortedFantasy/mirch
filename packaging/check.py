@@ -77,6 +77,10 @@ def check(work):
     for binary in (cli, kit / "bin/mirch"):
         run(sys.executable, "-I", ROOT / "bench/qualification/check.py", binary)
 
+    # The BSIM4 private drain can cross Vds=0 on releasing the initial
+    # clamp. This has failed on ARM even when x86 passed the same deck.
+    run(sys.executable, "-I", ROOT / "tests/ronna/replay.py", cli, "--case", "14")
+
     probe = work / "check_api.py"
     shutil.copyfile(ROOT / "packaging/check_api.py", probe)
     run(python, "-I", probe, kit, VERSION, digest, "wheel", PATH=str(work))
