@@ -45,6 +45,20 @@ def forest(binary, check):
         assert (proc.returncode == 0) == success, (deck, data)
         return data
 
+    # A chain of zero-ohm joins spanning the input, tap and sense
+    # points must preserve the pulse. A nonzero source between free
+    # nodes and a conflicting rail must not be silently contracted.
+    tied = DECK.replace("Ra a t", "Vzero a x0 0\nRa x0 t").replace(
+        "Ca y 0", "Vstrap u y 0\nVsense tap u 0\nCsh tap y 1f\nRsh y u 1k\nCa tap 0")
+    tied = tied.replace(".measure peak v(y)", ".measure peak v(tap)")
+    actual = solve(tied, "--extract")
+    base = solve(DECK, "--extract")
+    assert actual["stats"]["method"] == "rc-forest"
+    for key, value in actual["results"].items():
+        assert abs(value["value"]-base["results"][key]["value"]) < 1e-14
+    err = solve(tied+"Vforce x0 0 1\n", success=False)["error"]
+    assert err["code"] == "E_CONFLICT", err
+
     def crossing(a, b):
         def high(t):
             return voltage(t, 1)-voltage(t, -1) >= .25

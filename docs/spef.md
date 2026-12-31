@@ -372,8 +372,11 @@ different coupling conventions and are reported separately.
 
 Parallel elements survive. For two-sided coupling, both nets must list
 the same multiset of values between the same nodes across all columns. Only the first
-copy is emitted. A zero-ohm resistor becomes an ideal 0 V source. Additional
-shorts closing a short-only loop, self-loops and zero capacitors are
+copy is emitted. A zero-ohm resistor becomes an ideal 0 V source. For
+voltage observations, the RC and skew solvers can combine nodes tied
+by these branches. Asking for a branch current keeps the original
+circuit. In the importer, additional shorts closing a short-only loop,
+self-loops and zero capacitors are
 counted as omissions. Every selected net needs pins and a resistive path
 between its terminals and internal storage nodes. A declared `*N` belongs
 to that net, even on a one-sided coupling. A used `*PORTS` entry must

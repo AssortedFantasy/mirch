@@ -141,6 +141,29 @@ for corner, den in (("min", 1.5), ("typ", 2), ("max", 2.5)):
     assert math.isclose(rc.summary()["ground_f"], (den-1.5)*2e-15)
     voltage, _ = solve(rc.subckt()+"Xw in y wires\nV1 in 0 1\nR1 y 0 1k\n.op\n.measure v v(y)\n")
     assert math.isclose(voltage["v"], 1/den), voltage
+    # The min corner is purely resistive. For the other corners the
+    # ramp leaves an exponential deficit at the end of the window.
+    routed = rc.subckt()+"""Xw in y wires
+V1 in 0 pulse(0 1 10p 1p 1p 2n 5n)
+R1 y 0 1k
+.tran to=15p
+.measure crest v(y) max
+"""
+    tau = (den-1)*1000/den * (den-1.5)*2e-15
+    deficit = -math.expm1(-1e-12/tau)*tau/1e-12*math.exp(-4e-12/tau) if tau else 0
+    expected = (1-deficit)/den
+    actual, method = solve(routed)
+    assert method == "rc-mesh" and abs(actual["crest"]-expected) < 1e-12, (method, actual, expected)
+    result = json.loads(invoke("skew", "-", "--extract", "--delay", "V1=0:5p", text=routed))
+    assert result["stats"]["contracted_shorts"] == 1
+    assert result["lower"] <= expected <= result["upper"], result
+    branch = next(e.name for e in rc.components if e.name.startswith("V"))
+    current, method = solve(routed+f".measure strap i(Xw.{branch}) at=15p\n")
+    assert not method.startswith("rc-") and abs(current["strap"]-expected/1000) < 1e-8
+    internal = rc.nodes[r"DATA\[2\]|1"]
+    loop = routed.replace(".ends wires", f"Vextra p2 ./{internal} 0\n.ends wires")
+    err = json.loads(invoke("run", "-", "--json", text=loop, code=1))["error"]
+    assert err["code"] == "E_SINGULAR", err
 
 for before, after, word in [
     ("*3:D1 *3:D0 50", "*3:D1 *3:D0 51", "conflicting"),

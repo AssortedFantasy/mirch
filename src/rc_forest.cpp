@@ -290,7 +290,7 @@ struct Modes : rc::Metric {
             for (int pin:{pins.first,pins.second}) if (tree[pin].drive) sources.push_back(pin);
         std::sort(sources.begin(),sources.end());
         sources.erase(std::unique(sources.begin(),sources.end()),sources.end());
-        if (!n || n>direct_limit) return true;
+        if (!n || caps.empty() || n>direct_limit) return true;
         Real trace=0;
         q.assign(n,Row(n));
         modes.resize(n);
@@ -530,8 +530,9 @@ struct Modes : rc::Metric {
                 block.weights.push_back({difference(pins,step,change)});
             return true;
         };
-        if (input.plates.empty() && std::all_of(input.drive.begin(),input.drive.end(),
-                                               [](Real v){return v==0;})) return affine();
+        if (caps.empty() || (input.plates.empty() &&
+            std::all_of(input.drive.begin(),input.drive.end(),[](Real v){return v==0;})))
+            return affine();
         if (!input.plates.empty()) {
             // If both ends move together on every capacitor the DC
             // path already solves the transient. There is no Krylov
@@ -685,8 +686,9 @@ struct Modes : rc::Metric {
 
         if ((mesh || !group.loads.empty()) && group.probes.size()*(1+segments.size())>4000000)
             return false;
-        const bool dual=n && patterns.size()>4 && group.probes.size()<=4;
-        if (n>direct_limit && patterns.size()>4 && !dual) return false;
+        const bool dynamic=!caps.empty() && patterns.size()>4;
+        const bool dual=dynamic && group.probes.size()<=4;
+        if (n>direct_limit && dynamic && !dual) return false;
         proposals_left=dual ? group.probes.size() : patterns.size();
         Launches inputs;
         if (dual) {

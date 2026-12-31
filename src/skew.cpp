@@ -3,6 +3,7 @@
 #include "cli_input.hpp"
 #include "cli.hpp"
 #include "skew/response.hpp"
+#include "extraction/rc_ties.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -161,7 +162,7 @@ Delay window(const BoundCase& data, const string& s) {
 }
 
 int evaluate(const Circuit& c,const input::Map<Delay>& shifts,bool extract,bool test,double limit,
-             double gap,bool& solving,std::chrono::steady_clock::time_point start) {
+             double gap,bool& solving,std::chrono::steady_clock::time_point start,int ties) {
     Network net(c,shifts,extract);
     auto& q=c.queries[0];
     solving = true;
@@ -204,8 +205,8 @@ int evaluate(const Circuit& c,const input::Map<Delay>& shifts,bool extract,bool 
                          << ",\"modes\":" << net.tau.size()
                          << ",\"residual_V\":" << high(net.uncertainty);
     else out << "\"adjoint-skew\",\"states\":" << net.h.size();
-    out
-        << ",\"drivers\":" << net.count << ",\"responses\":" << search.functions.size()
+    if (ties) out << ",\"contracted_shorts\":" << ties;
+    out << ",\"drivers\":" << net.count << ",\"responses\":" << search.functions.size()
         << ",\"slabs\":" << impulse.slabs.size()
         << ",\"boxes\":" << search.boxes << ",\"seconds\":" << seconds << "}}\n";
     if (!(std::cout << out.str()).flush()) return 3;
@@ -270,17 +271,19 @@ int run(int argc,char** argv, bool& solving) {
     if (all)
         for (auto& d : c.devices) if (d.source.wave==Wave::PWL || d.source.wave==Wave::Pulse)
             shifts.try_emplace(d.name,defaults);
+    auto reduced=extraction::rc::contract(c);
+    const auto& circuit=reduced ? *reduced : c;
     auto eligible=[](const Device& d) {
         return d.kind==Kind::V || d.kind==Kind::I || d.kind==Kind::R || d.kind==Kind::C;
     };
     auto solve=[&](bool sparse){
         solving=false;
-        return evaluate(c,shifts,sparse,test,limit,gap,solving,start);
+        return evaluate(circuit,shifts,sparse,test,limit,gap,solving,start,c.nodes-circuit.nodes);
     };
-    if (extract || !std::all_of(c.devices.begin(),c.devices.end(),eligible)) return solve(extract);
-    auto supplies=std::count_if(c.devices.begin(),c.devices.end(),
+    if (extract || !std::all_of(circuit.devices.begin(),circuit.devices.end(),eligible)) return solve(extract);
+    auto supplies=std::count_if(circuit.devices.begin(),circuit.devices.end(),
                                 [](const Device& d){return d.kind==Kind::V;});
-    auto n=c.nodes-supplies;
+    auto n=circuit.nodes-supplies;
     // Dense propagation works well on a few slow states. Even a
     // two-node circuit may need the dyadic slabs for a fast contact.
     if (n>96) return solve(true);

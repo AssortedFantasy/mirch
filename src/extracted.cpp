@@ -1,6 +1,7 @@
 #include "error.hpp"
 #include "analysis.hpp"
 #include "extraction/spectrum.hpp"
+#include "extraction/rc_ties.hpp"
 #include "extraction/reduced.hpp"
 #include "extraction/rank_one.hpp"
 #include "extraction/timeline.hpp"
@@ -478,6 +479,12 @@ bool grid(const Circuit& c, Results& results, Stats& stats) {
 
 bool extracted(const Circuit& c, Results& results, Stats& stats, bool requested) {
     if (c.opt.analysis != Analysis::Tran || c.queries.empty()) return false;
+    if (auto reduced=extraction::rc::contract(c)) {
+        if (!extraction::forest(*reduced,results,stats,true)) return false;
+        stats.dispatch+=" Contracted "+std::to_string(c.nodes-reduced->nodes)+
+                        " zero-volt branches for voltage measurements.";
+        return true;
+    }
     if (std::any_of(c.queries.begin(),c.queries.end(),[](const Query& q) {
         return q.metric==Metric::Settled;
     })) return extraction::forest(c,results,stats,true);
