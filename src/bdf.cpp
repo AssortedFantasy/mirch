@@ -737,7 +737,7 @@ struct Observations {
     }
 
     double defect(const Formula& f, const std::deque<Point>& past, const vector<Port>& values,
-                  bool& alternating) const {
+                  bool& alternating, bool prescribed=false) const {
         alternating=false;
         if (past.size()==1) return 0;
         double worst = 0;
@@ -748,7 +748,12 @@ struct Observations {
                 error -= f.pred[j]*(past[j].ports[i].current-a);
             double limit = 1e-3*c.opt.atol+c.opt.rtol*std::max(std::abs(a),std::abs(b));
             if (!std::isfinite(error)) throw Error("E_STEP","Nonfinite projected current prediction.");
-            double ratio=std::abs(error)*f.local/limit;
+            // On a prescribed ramp a finite jump in dQ/dV need not
+            // shrink like a smooth predictor error. Never discount the
+            // current by more than on the full uniform BDF5 stencil
+            // (1 + 6 * sum(1/j, j=1..5) = 14.7).
+            double local=prescribed ? std::max(f.local,1./14.7) : f.local;
+            double ratio=std::abs(error)*local/limit;
             if (ratio>worst) {
                 worst=ratio;
                 // For the controlling signal, each parity repeats within
@@ -2097,7 +2102,8 @@ class BDF {
             double limit=.5*(1e-3*c.opt.atol+c.opt.rtol*(currents[i]+std::abs(sys.f[i])));
             if (!std::isfinite(limit) || !(std::abs(rhs[i])<=limit))
                 throw Error("E_RESIDUAL","Projected current residual "+number(rhs[i])+" A at "+
-                            c.names[i]+" at "+number(t)+" s, limit "+number(limit)+" A.");
+                            c.names[i]+" at "+number(t)+" s, limit "+number(limit)+" A."+
+                            bsim_stall_context(c,past.front().x,-1));
         }
     }
 
@@ -2656,7 +2662,7 @@ public:
             auto pins=observations.terminals(x,tail);
             auto readings=observations.values(end,x,sys,pins);
             bool alternating;
-            double probe_error=observations.defect(f,past,readings,alternating);
+            double probe_error=observations.defect(f,past,readings,alternating,corners.prescribed_rate()!=nullptr);
             Vec arrival;
             bool short_step=f.h<=std::max(16*tick,std::cbrt(eps)*std::min(span,step_limit));
             // A nearly open switch can turn the alternating trap
@@ -2690,6 +2696,25 @@ public:
                 if (probe_error>1 && short_step)
                     arrival=reversal_limit(end,projection_span,f,probe_error);
             }
+#ifdef MIRCH_BSIM4
+            // With all terminal voltages fixed by ideal drives a kink
+            // in Q can give the projected current distinct limits. At
+            // adjacent timestamps test the incoming one, then restart
+            // the predictor from the unmodified outgoing solution.
+            if (probe_error>1 && error<=1 && f.h==tick && !holding && corners.prescribed_rate()) {
+                auto incoming=bsim_kink(c,past[0].x,x,*corners.prescribed_rate(),sys.f);
+                if (!incoming.empty()) {
+                    arrival=x;
+                    corners.project(end,arrival,sys,stats,&incoming);
+                    x.swap(arrival);
+                    evaluate(end);
+                    auto left=observations.values(end,x,sys,pins);
+                    probe_error=observations.defect(f,past,left,alternating,true);
+                    x.swap(arrival);
+                    evaluate(end);
+                }
+            }
+#endif
             bool probe_limited=probe_error>error;
             // Trap can also settle into accepting alternating currents
             // at a tiny, constant h, long before the last tick. Screen
@@ -2813,7 +2838,8 @@ public:
                 }
                 if (retries>=32 || std::nextafter(t,end)==end)
                     throw Error("E_STEP",method_label()+" defect "+number(error)+" at "+number(t)+
-                                " s with h="+number(f.h)+" s. Check slopes and tolerances.");
+                                " s with h="+number(f.h)+" s. Check slopes and tolerances."+
+                                bsim_stall_context(c,past.front().x,-1));
                 if (!(t+h<end)) h=std::nextafter(end,t)-t;
                 if (!(t+h>t)) h=std::nextafter(t,end)-t;
                 continue;
@@ -2869,12 +2895,23 @@ public:
             for (auto& gate : controls) gate.accepted(past[0].x,x,f.h);
             // End dense output on the incoming side. The jump has zero
             // duration and starts a fresh polynomial at fixed charge.
-            if (!arrival.empty()) x.swap(arrival);
+            if (!arrival.empty()) {
+                x.swap(arrival);
+                // For a prescribed sweep use the same incoming tangent
+                // on the device probe as on a series ammeter.
+                for (size_t m=0; m<pins.size(); ++m) pins[m].rate=past[0].mos[m].rate;
+            }
             observations.points(f,past,end,x,pins);
             if (meter.needs_interior(end)) interpolate(f,end,pins);
             else sample(end,x);
             if (!arrival.empty()) {
                 x.swap(arrival);
+                for (size_t m=0; m<pins.size(); ++m) {
+                    prescribed_current(pins[m]);
+                    MosPoint::Pins right;
+                    for (int k=0; k<4; ++k) right[k]=pins[m].current(k);
+                    mos.projected(*observations.transistors[m],right);
+                }
                 jump(end,x);
             }
             stats.bdf_peak_order=std::max(stats.bdf_peak_order,f.k);

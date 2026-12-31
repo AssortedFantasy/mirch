@@ -30,6 +30,73 @@ def run(deck, *args, edits=()):
     return row
 
 
+def prescribed_kink():
+    # The ideal drives fix every voltage. Away from the threshold the
+    # source current is -Icond - dQ/dVg * Vg'. Differentiate static charge
+    # without the transient projection or the adapter's Jacobian.
+    dut = """.model n nmos level=54 version=4.8.3 vth0=.4 u0=.04 capmod=0
+Mn d g 0 0 n w=1u l=45n
+Vdd d 0 1
+C1 d 0 5f
+"""
+
+    def dc(v):
+        return run(dut+f"Vg g 0 {v}\n.op\n", "bias", "--json")["devices"]["Mn"]["terminals"]
+
+    def current(pin, v, slope):
+        dv = 1e-5
+        cap = (dc(v+dv)[pin]["q"]-dc(v-dv)[pin]["q"])/(2*dv)
+        return -dc(v)[pin]["i"] - slope*cap
+
+    for start, stop, ps in ((0, 1, 100), (1, 0, 1000)):
+        slope = (stop-start)/(ps*1e-12)
+        charge = dc(start)["g"]["q"]-dc(stop)["g"]["q"]
+        deck = dut + f"""Vg g 0 pwl(0 {start} {ps}p {stop})
+.tran to={ps}p maxstep={ps/100}p
+.measure before i(Vg) at={abs(start-.16)*ps}p
+.measure after i(Vg) at={abs(start-.17)*ps}p
+.measure on i(Vdd) at={abs(start-.9)*ps}p
+.measure channel i(Mn) at={abs(start-.9)*ps}p
+.measure total i(Vg) integral
+.measure edge i(Vg) fall=1 level={-slope*2.5e-15} from={.01*ps}p
+"""
+        for method in ("sdirk2", "trap", "bdf"):
+            row = run(deck, edits=("tran.method="+method,))
+            r = {k: a["value"] for k, a in row["results"].items()}
+            assert math.isclose(r["channel"], -r["on"], rel_tol=1e-6), r
+            for key, v in (("before", .16), ("after", .17)):
+                assert math.isclose(r[key], current("g", v, slope), rel_tol=1e-5), r
+            assert math.isclose(r["on"], current("d", .9, slope), rel_tol=3e-5), r
+            assert math.isclose(r["total"], charge, rel_tol=1e-6), r
+            assert abs(start + slope*r["edge"] - .16670032286473) < 1e-8, r
+
+    # A negative body bias can make Q itself discontinuous. Never
+    # reinterpret a resolved charge gap as a finite current jump.
+    gap = dut.replace("Mn d g 0 0", "Vb b 0 -.2\nMn d g 0 b")
+    gap += "Vg g 0 pwl(0 0 100p 1)\n.tran to=100p maxstep=1p\n.measure on i(Vdd) at=90p\n"
+    for method in ("sdirk2", "trap", "bdf"):
+        child = subprocess.run([solver, "-", "tran.method="+method], input=gap, text=True,
+                               capture_output=True, timeout=10)
+        assert child.returncode and "gate charge discontinuity" in json.loads(child.stdout)["error"]["message"]
+
+
+def sine_contacts():
+    # A floating drain tracks the gate capacitively during cutoff, then
+    # returns close to the grounded source when the channel conducts.
+    deck = """Vg g 0 sin(.0794566 1.94812 33.4945meg)
+Mn d g 0 0 n w=1.72372u l=.220514u
+.model n nmos level=54 version=4.8.3 vth0=.305885 u0=.0580886 rdsmod=1 rsh=20
+.tran to=100n method=sdirk2 maxsteps=50000
+"""
+    run(deck)
+    measured = deck + ".measure off v(d) at=17n\n.measure on v(d) at=67n\n"
+    r = run(measured)["results"]
+    ref = run(measured, edits=("tran.method=bdf", "tran.rtol=1e-7", "tran.atol=1e-10"))["results"]
+    assert r["off"]["value"] < -.5 and abs(r["on"]["value"]) < 2e-5, r
+    for key in r:
+        assert math.isclose(r[key]["value"], ref[key]["value"], rel_tol=1e-5, abs_tol=1e-8), (r, ref)
+
+
 def gate_partition():
     # One switch and a sample capacitor suffice to reach a subthreshold
     # partition spike. An explicit, constant partition is a separate model.
@@ -557,6 +624,8 @@ def reversal():
                             rel_tol=1e-9), states
 
 
+prescribed_kink()
+sine_contacts()
 gate_partition()
 loaded_bsim()
 prescribed_gates()

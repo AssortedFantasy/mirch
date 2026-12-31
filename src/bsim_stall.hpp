@@ -6,6 +6,9 @@
 namespace mirch {
 
 #ifdef MIRCH_BSIM4
+// On an interval between adjacent timestamps with all voltages prescribed,
+// replace the departing displacement by its incoming limit in the KCL RHS.
+Vec bsim_kink(const Circuit&, const Vec& left, const Vec& right, const Vec& rate, const Vec& f);
 string bsim_stall_context(const Circuit&, const Vec&, int row);
 #else
 inline string bsim_stall_context(const Circuit&, const Vec&, int) { return {}; }

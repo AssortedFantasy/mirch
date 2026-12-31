@@ -240,6 +240,44 @@ std::array<int,4> bsim_intrinsic_pins(const Device& d, vector<std::pair<int,int>
     return inner;
 }
 
+// A finite change in C across an infinitesimal bias step gives a
+// current jump at fixed V'. Q itself must be continuous. Check every
+// terminal before summing KCL, so even opposing gaps cannot cancel.
+// An actual gap can require an impulse and must not take this path.
+Vec bsim_kink(const Circuit& c, const Vec& left, const Vec& right, const Vec& rate, const Vec& f) {
+    constexpr double roundoff = 64*std::numeric_limits<double>::epsilon();
+    Vec incoming;
+    for (const auto& d : c.devices) if (d.bsim) {
+        if (d.bsim_count) return {};
+        double a[4], b[4];
+        for (int j=0; j<4; ++j) {
+            a[j] = get(left,d.pin[j]);
+            b[j] = get(right,d.pin[j]);
+            if (std::abs(b[j]-a[j]) > roundoff*std::max(1.,std::abs(a[j]))) return {};
+        }
+        auto* old = mirch_bsim4_load(d.bsim.get(),a);
+        if (!old) return {};
+        auto start = *old; // the next load may reuse the same slot
+        auto* end = mirch_bsim4_load(d.bsim.get(),b);
+        if (!end) return {};
+        for (int i=0; i<4; ++i) {
+            double scale=std::abs(start.q[i])+std::abs(end->q[i]), change=0, current=0;
+            for (int j=0; j<4; ++j) {
+                double l=start.c[i][j], r=end->c[i][j];
+                double slope=get(rate,d.pin[j]);
+                scale += (std::abs(l)+std::abs(r))*std::max(1.,std::abs(a[j]));
+                change += (l-r)*slope;
+                current += (std::abs(l)+std::abs(r))*std::abs(slope);
+            }
+            if (!(std::abs(start.q[i]-end->q[i]) <= roundoff*scale)) return {};
+            if (d.pin[i]<0 || std::abs(change)<=std::sqrt(roundoff)*current) continue;
+            if (incoming.empty()) incoming = f;
+            incoming[d.pin[i]] += change;
+        }
+    }
+    return incoming;
+}
+
 // Only after retries are exhausted. Inspect the device at the accepted
 // bias, independently of the failing Newton iterate or stage current.
 // Never use the samples to change Q, the integration grid or acceptance.

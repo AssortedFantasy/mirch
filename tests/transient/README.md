@@ -1195,3 +1195,42 @@ within 0.2 fs with BDF at `rtol=1e-6 atol=1e-9`, which shares the
 device model. The separate comparator probes check the 10–90% edge
 against `2 atanh(0.8) × 10 µV / (60 MV/s)`, or 366.204 fs. Adding
 these probes alone changed the grid enough to hide the original failure.
+
+### A capacitance jump on a voltage ramp
+
+Run `python3 tests/transient/compact_feedback.py out/mirch-models`.
+On `d643c49` the Zepto Z4-04 NMOS sweep stalled at 16.670032286473 ps
+with SDIRK2 and trap. All voltages follow independent sources. The
+BSIM4.8.3 `capmod=0` gate charge is −0.583301394 fC on both sides of
+the threshold at adjacent binary64 gate voltages, but its slope changes
+from 2.377415 to 2.740856 fF. At 10 GV/s the gate source therefore jumps
+from −23.77415 to −27.40856 µA. No smooth interpolation can resolve it.
+
+For prescribed voltages, compare each BSIM4 terminal charge and its
+directional derivative across adjacent timestamps. Require voltage and
+charge motion at roundoff scale. Project the incoming displacement
+using the previous tangent and the endpoint conduction, then publish
+the outgoing projection at the same time. Both SDIRK stages still solve
+the original charge equations. BDF and trap restart the polynomial and
+limit the current predictor discount on prescribed sweeps to that of
+uniform BDF5. A long extrapolation stencil could otherwise hide the jump.
+The 90 ps supply readings are −892.729 µA with SDIRK2 and −892.730 µA
+with trap and BDF. The test compares both ramp directions with differences
+of static gate and drain charge, independent of transient integration.
+With the body at −0.2 V the charge gap is about −19.3 zC. This requires
+a separate [discontinuity check](../../models/bsim4/README.md).
+The one-sided projection does not model impulses or solve free-node
+storage through a discontinuity.
+
+### A floating drain behind a BSIM4 contact
+
+In the same script, `sine_contacts` drives a 33.4945 MHz gate with
+`rdsmod=1` (Zepto Z1-19b). On `d643c49`, the 50,000th SDIRK2 step reached
+98.36 ns of 100 ns. A network of BSIM4 contacts, fixed RC elements and
+independent DC and sine drives can use the existing guarded estimate
+of local endpoint error for unobserved voltages. Both terminals of a
+voltage query retain their interpolation tests. Current and power queries
+disable the estimate. The unmeasured case took 12,335 steps with 7,991
+rejections. Sampling the drain took 36,155 steps and gave −0.587893 V
+at 17 ns and +17.6393 µV at 67 ns. The test checks both against BDF
+at 100 times tighter tolerances. Both methods share the device evaluator.

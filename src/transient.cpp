@@ -1771,9 +1771,22 @@ public:
     }
 
     sdirk::EndpointError endpoint;
+    Vec arrival;
 
     void prepare_endpoint(const Switches* switches) {
         if (!switches && bipolar_ports) return endpoint.prepare_smooth(c,true);
+#ifdef MIRCH_BSIM4
+        // Independent sinusoids are smooth drives too. Estimate the
+        // endpoint error on unobserved contact and terminal voltages.
+        if (!switches && !compact_driver &&
+            std::ranges::any_of(c.devices,[](const Device& d) { return d.bsim_count; }) &&
+            std::ranges::any_of(c.devices,[](const Device& d) { return d.source.wave==Wave::Sin; }) &&
+            std::ranges::all_of(c.devices,[](const Device& d) {
+                if (d.bsim || (d.kind==Kind::R && d.branch<0) || (d.kind==Kind::C && !driven_storage(d))) return true;
+                return (d.kind==Kind::V || d.kind==Kind::I) &&
+                       (d.source.wave==Wave::DC || d.source.wave==Wave::Sin);
+            })) return endpoint.prepare_smooth(c);
+#endif
         if (switches || !compact_driver) return endpoint.prepare(c,switches);
         // Leave lifted contact drops, changing storage, event surfaces
         // and sensed currents on their original interpolation tests.
@@ -1833,6 +1846,7 @@ public:
         // check accumulates the dynamic terms, and rerun every error test.
         if (repeat) currents = repeat_currents;
 #endif
+        arrival.clear();
         if (iterate_stages() && !repeat) {
             if (accepted.f.empty()) {
                 evaluate(x, t, t, accepted);
@@ -1855,12 +1869,29 @@ public:
                 observed_first = state;
                 for (int i=0; i<c.size(); ++i) rhs[i] = sys.f[i] + (1-gamma)*forcing[i];
                 for (auto [i,delta] : curvature) rhs[i] -= delta;
+#ifdef MIRCH_BSIM4
+                if (can_report && limits.prescribed_rate() && std::nextafter(t,end)==end) {
+                    auto incoming=bsim_kink(c,x,state,*limits.prescribed_rate(),rhs);
+                    if (!incoming.empty()) rhs.swap(incoming);
+                }
+#endif
                 limits.project(t+gamma*(end-t),observed_first,sys,stats,&rhs);
             }
             stage(x, t, end, alpha, last, true, nonlinear && polish);
             if (limits.projects()) {
                 observed_last = state;
                 limits.project(end,observed_last,sys,stats);
+#ifdef MIRCH_BSIM4
+                // On a one-tick interval compare the arriving limits.
+                // Keep both raw charge stages and the departing sample.
+                if (can_report && limits.prescribed_rate() && std::nextafter(t,end)==end) {
+                    auto incoming=bsim_kink(c,x,state,*limits.prescribed_rate(),sys.f);
+                    if (!incoming.empty()) {
+                        arrival=state;
+                        limits.project(end,arrival,sys,stats,&incoming);
+                    }
+                }
+#endif
             }
             // A nonlinear model can have continuous Q but a jump in dQ/dV
             // on terminal reversal. For algebraic voltage-source currents,
@@ -2036,11 +2067,12 @@ public:
             if (limits.projects()) {
                 // Check interpolation of instantaneous algebraic values, but
                 // leave both raw stages intact for the charge residual.
-                double a = observed_first[i] - x[i], b = observed_last[i] - x[i];
+                const auto& arriving = arrival.empty() ? observed_last : arrival;
+                double a = observed_first[i] - x[i], b = arriving[i] - x[i];
                 if (!std::isfinite(a) || !std::isfinite(b))
                     throw Error("E_NONFINITE", "Nonfinite projected state at " + c.names[i]);
-                double magnitude = std::max(std::abs(x[i]), std::abs(observed_last[i]));
-                double tol = tolerance(i, contact_scale.magnitude(i,x,observed_last,magnitude));
+                double magnitude = std::max(std::abs(x[i]), std::abs(arriving[i]));
+                double tol = tolerance(i, contact_scale.magnitude(i,x,arriving,magnitude));
                 check_state(i, std::abs(a-gamma*b) / (factor * tol));
                 continue;
             }
@@ -2773,11 +2805,12 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                     continue;
                 }
             }
-            if (std::nextafter(t,end) == end)
+            if (std::nextafter(t,end) == end) {
+                auto context=bsim_stall_context(c,x,step.dominant==Profile::State ? step.state_row : -1);
                 throw Error("E_TIME_RESOLUTION", "Transient error test needs a time between " +
                             number(t) + " and " + number(end) + " s. " + step.failed_test(h,error,x) +
-                            " Widen source edges or shorten the run." +
-                            bsim_stall_context(c,x,step.dominant==Profile::State ? step.state_row : -1));
+                            (context.empty() ? " Widen source edges or shorten the run." : context));
+            }
             if (++retries >= 32)
                 throw Error("E_STEP", "Transient error test failed at " + number(t) +
                             " s. " + step.failed_test(h,error,x) + " Check source slopes and tolerances." +
@@ -2867,7 +2900,10 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         if (profile) ++profile->accepted[step.dominant];
         retries = 0;
         t = end;
-        sample(t, x);
+        if (!step.arrival.empty() && jump) {
+            sample(t,step.arrival);
+            jump(t,x);
+        } else sample(t, x);
         restart = t == corner;
         if (restart && t < c.opt.stop) {
             corner = step.boundary(t);
