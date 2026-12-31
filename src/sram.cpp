@@ -3,6 +3,7 @@
 #include "error.hpp"
 #include "analysis.hpp"
 #include "meter.hpp"
+#include "capacitor_initial.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -297,7 +298,8 @@ struct Network {
             const Device& d = c.devices[k];
             int i = d.pin[0]+1, j = d.pin[1]+1, l = d.pin[2]+1;
             if (d.kind == Kind::C && i && j) {
-                if (!node[i].cap || !node[j].cap || node[i].init-node[j].init != d.ic) return false;
+                if (!node[i].cap || !node[j].cap ||
+                    !consistent_voltage(node[i].init,node[j].init,d.ic)) return false;
                 join.merge(i,j);
                 used.emplace_back(i,k);
                 continue;

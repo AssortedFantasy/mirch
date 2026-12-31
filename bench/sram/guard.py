@@ -33,6 +33,23 @@ def check(binary, directory):
     close(values['edge'], math.log(.1 / 2e-9)*1e-9, 1e-12)
     close(values['last'],1,1e-4)
 
+    # An isolated pass transistor conserves the common voltage 0.25 V.
+    # Its triode conductance beta*(Vg-Vt-Vcm) is constant here.
+    decimal = """.model lo nmos level=1 vto=.25 kp=200u
+Vg g 0 1
+Ca a 0 10f ic=.2
+Cb b 0 10f ic=.3
+Cab b a 2f ic=.1
+Mpass a g b 0 lo w=1u l=1u
+.tran to=70p init=given
+.measure diff v(b,a) at=70p
+"""
+    close(run(decimal)[0]['diff'],.1/math.e,1e-6)
+    conflict = decimal.replace('ic=.1','ic=.1000000001')
+    p = subprocess.run([binary,'--memory','-'],input=conflict,capture_output=True,text=True)
+    if not p.returncode or json.loads(p.stdout)['error']['code'] != 'E_IC':
+        raise ValueError(p.stdout)
+
     for name in ('off', 'hidden'):
         text = Path(__file__).with_name(name+'.cir').read_text()
         values, _ = run(text)

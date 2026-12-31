@@ -119,6 +119,25 @@ Csa s a 1n ic=1.25
     check(deck, expected)
 
 
+def check_decimal_ic():
+    # Equal branches give sum and difference time constants of 1 and
+    # 2 ns. The redundant IC differs from binary64 subtraction by 2 ulps.
+    deck = """Ra a 0 1k
+Rb b 0 1k
+Ca a 0 1p ic=.2
+Cb b 0 1p ic=.3
+Cab a b .5p ic=-.1
+.tran to=2n init=given
+.measure diff v(a,b) at=2n
+.measure first v(a) at=0
+"""
+    check(deck, {"diff": (-.1/math.e,1e-14), "first": (.2,1e-14)})
+    bad = deck.replace("ic=-.1","ic=-.1000000001")
+    run = subprocess.run([MIRCH,"-"],input=bad,capture_output=True,text=True)
+    if not run.returncode or json.loads(run.stdout)["error"]["code"] != "E_IC":
+        raise AssertionError(run.stdout)
+
+
 def check_localized():
     # A localized eigenvector can have components more than 1e16 smaller
     # than its peak. A purely componentwise test rejects this network.
@@ -154,4 +173,5 @@ def check_localized():
 if __name__ == "__main__":
     check_pulse()
     check_mesh()
+    check_decimal_ic()
     check_localized()

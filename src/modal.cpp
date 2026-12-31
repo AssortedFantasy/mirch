@@ -1,4 +1,5 @@
 #include "analysis.hpp"
+#include "capacitor_initial.hpp"
 #include "extraction/jacobi.hpp"
 
 #include <algorithm>
@@ -142,7 +143,7 @@ bool modal(const Circuit& circuit, Results& results, Stats& stats) {
     if (free.empty() || free.size() > 64) return false;
     const int n = free.size();
     Matrix g(size, Row(size)), c(size, Row(size));
-    vector<vector<std::pair<int, Real>>> ic(size);
+    CapacitorInitial ic(size);
     for (const auto& d : circuit.devices) {
         int a = node(d.pin[0]), b = node(d.pin[1]);
         if (d.kind == Kind::V) continue;
@@ -152,10 +153,7 @@ bool modal(const Circuit& circuit, Results& results, Stats& stats) {
             continue;
         }
         if (!(d.value > 0)) return false;
-        if (d.kind == Kind::C) {
-            ic[a].emplace_back(b,-d.ic);
-            ic[b].emplace_back(a, d.ic);
-        }
+        if (d.kind == Kind::C) ic.add(a,b,d.ic);
         if (a == b) continue;
         auto& m = d.kind == Kind::C ? c : g;
         Real y = d.kind == Kind::C ? d.value : 1.L/d.value;
@@ -166,22 +164,7 @@ bool modal(const Circuit& circuit, Results& results, Stats& stats) {
     }
     // Every capacitor constrains a voltage difference at t=0. Reject floating
     // components and conflicting constraints, including loops through rails.
-    auto known = rail;
-    vector<int> queue;
-    for (int i = 0; i < size; ++i) if (known[i]) queue.push_back(i);
-    for (int p = 0; p < int(queue.size()); ++p) {
-        int i = queue[p];
-        for (auto [j, diff] : ic[i]) {
-            if (known[j]) {
-                if (x0[j] != x0[i] + diff) return false;
-            } else {
-                known[j] = 1;
-                x0[j] = x0[i] + diff;
-                queue.push_back(j);
-            }
-        }
-    }
-    if (int(queue.size()) != size) return false;
+    if (!ic.solve(rail,x0)) return false;
 
     Matrix gf(n, Row(n)), cf(n, Row(n)), amplitudes(n, Row(n));
     Row b(n), initial(n), dc;

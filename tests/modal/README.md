@@ -1,7 +1,7 @@
 # Coupled RC without a time grid
 
 From the project root run `python3 tests/modal/check.py out/mirch`.
-The checks require zero transient steps. They exercise three separate references.
+Successful modal solves must use zero transient steps.
 
 * The [two-mode victim pulse](../../docs/research/extraction.md) lasts a few
   microseconds inside a 1,000-second measurement window. The receiver returns
@@ -14,6 +14,11 @@ The checks require zero transient steps. They exercise three separate references
   by a Taylor series through order 24. The tiny tail of a localized mode
   broke an initial eigenvector residual check. The check now includes a
   roundoff term proportional to the mode's largest component.
+* A decimal loop sets two nodes to 0.2 and 0.3 V and their difference
+  to −0.1 V. The modal and [memory](../../bench/sram/guard.py) paths
+  allow half a binary64 epsilon times the sum of the three magnitudes
+  when checking redundant ICs. Changing that difference by 0.1 nV must
+  still yield `E_IC`, even below the default transient tolerance.
 
 `modal-rc` handles `init=given` with DC sources, grounded voltage rails and
 positive resistors and capacitors. Voltage differences on the capacitors
