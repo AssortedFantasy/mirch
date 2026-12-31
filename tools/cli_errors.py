@@ -23,10 +23,17 @@ def requested_json(*flags):
 
 
 class Parser(argparse.ArgumentParser):
-    def __init__(self, *args, json_flags=(), error_fields=None, **kwargs):
+    def __init__(self, *args, json_flags=(), error_fields=None, example=None, **kwargs):
         super().__init__(*args, **kwargs)
+        self.example = example
         self.json_flags = json_flags
         self.error_fields = error_fields or {}
+
+    def format_help(self):
+        text = super().format_help()
+        if self.example:
+            text += f"\nFrom the checkout\n  mirch {self.example}\n"
+        return text
 
     def error(self, message, *, code="E_OPTION"):
         if requested_json(*self.json_flags):

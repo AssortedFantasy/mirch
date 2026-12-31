@@ -49,16 +49,23 @@ with tempfile.TemporaryDirectory() as tmp:
     # Keep both help spellings in step with the dispatcher.
     dispatch = Path("src/main.cpp").read_text()
     assert set(commands) == set(re.findall(r'cmd == "([a-z]+)"', dispatch))
+    for folder in ("examples", "bench", "tests"):
+        Path(tmp, folder).symlink_to(Path(folder).resolve(), target_is_directory=True)
     for topic in (*commands, "version", "quantity", "stream", "methods"):
         result = invoke("--help", topic, cwd=tmp)
         spelling = "--" + topic if topic in ("version", "quantity", "stream") else topic
         assert result and result == invoke(spelling, "--help", cwd=tmp), (topic, result)
         if topic in commands:
-            assert topic in result
-        if topic in ("noise", "disturb", "skew", "fault", "tolerance", "stb", "sensitivity"):
-            line, = [s for s in result.splitlines() if s.startswith("  ") and
-                     (" bench/" in s or " tests/" in s or " examples/" in s)]
-            invoke(*shlex.split(line)[1:])
+            # Replay the checkout example, including the plot's trace producer.
+            examples = [shlex.split(line) for line in result.splitlines()
+                        if line.startswith(("  mirch ", "  " + shlex.quote(str(exe)) + " "))]
+            if topic == "plot":
+                invoke(*examples[0][1:], cwd=tmp)
+            command = next((args for args in examples if args[1] == topic and
+                            (topic in ("plot", "pdk") or any(
+                                word.startswith(("examples/", "bench/", "tests/")) for word in args))), None)
+            assert command, (topic, result)
+            invoke(*command[1:], cwd=tmp)
         assert result == invoke("--json", spelling, "--help", cwd=tmp)
         assert result == invoke("--osdi", "missing", "--help", topic, cwd=tmp)
     assert invoke("--json", "--help", cwd=tmp) == invoke("--help", cwd=tmp)

@@ -13,8 +13,8 @@ def options(binary):
     parser = Parser(
         prog="mirch compare", error_fields={"winner": None},
         description="Compare transient measurements. A margin is the smallest useful improvement.",
-        epilog="Example: compare chain.cir --vary C6.c 10f 20f --minimize t50 1ps "
-               "--energy charge Vdd 1fJ. See bench/decision/README.md for JSON plans.",
+        example="compare examples/filter.mi --experiment charge --vary dut.c 1nF 2nF --minimize high 1ps",
+        epilog="See bench/decision/README.md for JSON plans.",
         allow_abbrev=False)
     parser.add_argument("input", help=".cir or .mi deck, or JSON plan (use - for JSON stdin)")
     dialect = parser.add_mutually_exclusive_group()

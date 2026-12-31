@@ -49,7 +49,8 @@ def describe(project, follow_includes):
 
 
 def main():
-    parser = Parser(description=__doc__, allow_abbrev=False)
+    parser = Parser(description=__doc__, allow_abbrev=False,
+                    example="import examples/import_spice/sensor.cir --emit J1")
     parser.add_argument("deck", help="ngspice file with title on line 1, or - for standard input")
     parser.add_argument("--library", action="store_true", default=None,
                         help="read definitions starting on line 1, without an analysis or title")

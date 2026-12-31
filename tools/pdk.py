@@ -273,7 +273,7 @@ def verify(args):
 
 
 def main():
-    parser = Parser(prog="mirch pdk", description=__doc__, allow_abbrev=False)
+    parser = Parser(prog="mirch pdk", description=__doc__, allow_abbrev=False, example="pdk list")
     parser.add_argument("--mirch", type=Path, default=ROOT/"out/mirch", help=argparse.SUPPRESS)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--bsim4-solver", help=argparse.SUPPRESS)
