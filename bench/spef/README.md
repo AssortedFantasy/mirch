@@ -1,0 +1,90 @@
+# When is a coupled wire late?
+
+The [SPEF reader](../../docs/spef.md) feeds the ordinary transient
+solver. This opt-in experiment uses public extractions with synthetic
+stimuli. No layout data or cell libraries are needed in the repository.
+
+## Try a routed pair
+
+```sh
+mkdir -p out/spef
+sta=https://raw.githubusercontent.com/The-OpenROAD-Project/OpenSTA/80ffd6de1bec95ecd3b2db9fecfd841543eb8b07
+curl -fL "$sta/examples/gcd_sky130hd.spef.gz" -o out/spef/gcd.spef.gz
+python3 bench/spef/drive.py out/spef/gcd.spef.gz --pair 'req_msg[17]' 'req_msg[23]' --refine
+```
+
+The two nets have 9.744 fF of mutual capacitance in two physical
+capacitors. The cut grounds another 0.247 fF from five records.
+A 500 Ω source drives each input. A 3 fF load supplements the wiring
+on one receiver per net. One-volt ramps start at 10 ps and last 10 ps.
+
+| Neighbor activity | req_msg[17] reaches 0.5 V |
+|---|---:|
+| Rising with the victim | 19.766 ps |
+| Held low through 500 Ω | 22.309 ps |
+| Falling against the victim | 27.651 ps |
+
+At a 25 ps deadline, changing only the pattern flips the decision.
+The quiet neighbor's receiver peaks at 194.067 mV. A grounded coupling
+approximation cannot predict that glitch. Tighter trapezoidal integration
+changed the three crossings by less than 0.016 fs and the peak by
+0.34 µV. Both methods use the same imported network. These timings
+depend on the chosen drivers, loads, slew and boundary conditions.
+
+## Drive the entire network
+
+```sh
+curl -fL "$sta/test/ihp-sg13g2/designs/i2c.spef" -o out/spef/i2c.spef
+road=https://raw.githubusercontent.com/The-OpenROAD-Project/OpenROAD/4460b8d2aecd54f76ddc6b7095c270bd75c1940d
+for file in Element MockArray; do
+    curl -fL "$road/openroad/dbSta/test/$file.spef" -o "out/spef/$file.spef"
+done
+for file in gcd.spef.gz i2c.spef Element.spef MockArray.spef; do
+    python3 bench/spef/drive.py "out/spef/$file" --refine
+done
+```
+
+The [driver](drive.py) finds one source on each net by pin direction.
+All drivers rise together. It keeps every wire and samples roughly
+20 receiver crossings over 200 ps. The first elapsed time includes
+reading the extraction, generating SPICE, running Mirch and reading JSON.
+The optional reference uses trapezoidal integration at relative tolerance
+1e−6 and absolute tolerance 1e−9. Reference time is excluded.
+
+| Input | Nets | Nodes in wires | Method | Steps | Elapsed | Max crossing difference |
+|---|---:|---:|---|---:|---:|---:|
+| SKY130 GCD | 288 | 1,478 | BDF | 367 | 0.47 s | 0.012 fs |
+| IHP I²C | 945 | 4,987 | BDF | 384 | 4.59 s | 0.010 fs |
+| Element | 1,512 | 7,378 | SDIRK2 | 2,822 | 1.39 s | 0.006 fs |
+| MockArray | 7,298 | 29,274 | SDIRK2 | 3,368 | 6.98 s | 0.007 fs |
+
+Single exploratory runs on Linux x86-64 with other work running.
+Times vary. Before the [dispatch change](../../src/trajectory.cpp)
+on base `4c8bbf8`, SDIRK2 used 6,790 and 6,925 steps respectively
+on the first two decks, about 6.6 and 71 s including deck preparation.
+For these two, BDF with 100× tighter tolerances also agreed with the
+new default to within 0.01 fs on the sampled crossings.
+
+BDF is eligible after structural methods decline on passive RC with
+resistively isolated PULSE or PWL voltage drive, grounded voltage sources,
+positive shunts at both ends of every coupling capacitor and ordinary
+DC initialization. The last two files have no mutual capacitance.
+Forcing BDF on MockArray at `tran.rtol=1e-7 tran.atol=1e-10` gave
+`E_NEWTON` near 28.96 ps. The corresponding Element trial exceeded
+155 s. Both have 1 mΩ contacts. Both complete on the default path.
+
+## Independent prediction
+
+```sh
+OPENBLAS_NUM_THREADS=1 uv run --no-project --with numpy python bench/spef/modes.py out/mirch --count 256 --jobs 4
+```
+
+The [modal check](modes.py) builds two irregular trees, couples them,
+factors the capacitance matrix and diagonalizes the transformed
+conductance matrix. Each independent decay mode has a closed-form ramp
+response. This bypasses the SPEF reader and tests the method decision on
+ordinary native decks. Across 20,776 samples, the maximum absolute
+voltage errors were 0.682 µV with automatic selection and 4.63 µV with
+explicit SDIRK2. Step counts totaled 96,417 and 591,873 respectively.
+For independent parser checks see the [analytical pair, mesh, pin and
+mirrored-capacitor tests](../../tests/spef/check.py).

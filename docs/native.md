@@ -1482,6 +1482,8 @@ mixed-model CMOS, capacitively loaded BSIM4 or level-1 CMOS released
 by `.ic` with fixed RC and DC supplies, single-polarity BSIM4 networks
 with sinusoidally driven gates, level-1 MOS converters, rectifiers with
 junction storage, and some analog amplifiers and samplers.
+Resistively driven [coupled RC networks](../bench/spef/README.md) with
+positive shunts on both ends of each coupling capacitor can also use BDF.
 Smooth nonlinear behavioral RC feedback can qualify even with
 `init=given` when current laws drive independent capacitor states.
 There is no device count threshold. The [selection rules](../tests/bdf/README.md#automatic-selection)

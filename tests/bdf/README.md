@@ -509,6 +509,13 @@ time with `python3 tests/bdf_quality/check.py out/mirch-models --compact`.
 
 ## Automatic selection
 
+For [distributed RC wiring](../../bench/spef/README.md), direct transient
+runs at relative tolerance 1e−4 or tighter can use BDF after structural
+methods decline. Both ends of each coupling capacitor need ground
+capacitance and resistive isolation from the voltage sources. The
+[control pair](../spef/check.py) removes a shunt and moves one endpoint
+to the driver to check the boundaries.
+
 After structural shortcuts, `method=auto` selects BDF for driven CMOS
 with both polarities and capacitive storage (BSIM4, OSDI, explicit C,
 Cgs or Cgd). Independent voltage or current drive includes PULSE, PWL

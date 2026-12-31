@@ -168,3 +168,14 @@ assert parse("/* comments\n*/\n" + source.replace("KOHM", "KOHM // ohms")).mirro
 rejects("unterminated", lambda: parse(source + "/*"))
 rejects("missing *END", lambda: parse(source.rsplit("*END", 1)[0]))
 rejects("expected *D_NET", lambda: parse(source + "*R_NET other 0\n"))
+
+# Parallel unequal routes force a numerical solve. Independent ramp
+# modes no longer apply, so compare a second integration scheme.
+irregular = deck.replace("R32 p1 p2 1000.0", "R32 p1 p2 500\nRextra p1 p2 1000")
+values, method = solve(irregular)
+assert method == "bdf", method
+reference, method = solve(irregular, "tran.method=sdirk2")
+assert method == "sdirk2" and abs(values["edge"] - reference["edge"]) < 2e-15
+for control in (irregular.replace("C39 p4 0 1e-13", ""),
+                irregular.replace("C30 p2 p4", "C30 p2 p3")):
+    assert solve(control)[1] == "sdirk2"

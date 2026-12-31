@@ -201,6 +201,43 @@ bool resistive_voltage_drives(const Circuit& c) {
     return true;
 }
 
+// Irregular coupled RC can have thousands of distinct short time constants.
+// SDIRK2 repeatedly resolves local curvature even on the quiet lanes. Use
+// projected charge after the exact paths decline, but only with positive
+// shunts on both ends of each link (the storage block is then positive
+// definite) and no prescribed slope on a capacitor. Uncoupled trees with
+// near-ideal contacts can be much slower under BDF at tight tolerances.
+bool coupled_rc(const Circuit& c) {
+    vector<bool> shunt(c.nodes);
+    for (const auto& d : c.devices) {
+        int a = d.pin[0], b = d.pin[1];
+        switch (d.kind) {
+        case Kind::C:
+            if (!(d.value > 0) || a == b) return false;
+            if (a < 0 || b < 0) shunt[std::max(a,b)] = true;
+            break;
+        case Kind::R:
+            if (!(d.value > 0)) return false;
+            break;
+        case Kind::V:
+            if ((a < 0) == (b < 0) || (d.source.wave != Wave::DC &&
+                d.source.wave != Wave::Pulse && d.source.wave != Wave::PWL)) return false;
+            break;
+        default: return false;
+        }
+    }
+    bool link = false;
+    for (const auto& d : c.devices) {
+        int a = d.pin[0], b = d.pin[1];
+        if (d.kind == Kind::C && a >= 0 && b >= 0) {
+            if (!shunt[a] || !shunt[b]) return false;
+            link = true;
+        }
+        if (d.kind == Kind::V && shunt[std::max(a,b)]) return false;
+    }
+    return link;
+}
+
 // Linear state-space models integrate sums of controlled currents into
 // independent grounded capacitors. Near each state's turning points the
 // SDIRK feedback check can dominate the entire grid. BDF projects the
@@ -556,6 +593,9 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
     if (winding && voltage && (nmos || pmos) && pulsed_mos_rectifier(c,true))
         return choose(TranMethod::Bdf,"Pulse-driven MOS converter with rectifying junctions and winding storage.");
     if (!c.prebias && c.opt.rtol <= 1e-4) {
+        if (request.strategy == Strategy::Auto && voltage && storage && !winding &&
+            !current && !sine && !extra_laws && coupled_rc(c))
+            return choose(TranMethod::Bdf,"Resistively driven RC network with shunted coupling capacitors.");
         if (transconductance && voltage && storage && !winding && !current && !sine &&
             driven_integrators(c))
             return choose(TranMethod::Bdf,"Voltage-driven linear transconductance integrators.");
