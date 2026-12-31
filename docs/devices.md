@@ -439,6 +439,11 @@ A declared parameter named `pi` overrides the built-in constant.
 | Magnitude | `hypot(x,y)` uses a zero slope at the origin |
 | Steps and ramps | `floor`, `ceil`, `sgn`, `u` (unit step, ½ at zero), `uramp(x)` = `max(x,0)` |
 
+In a behavioral comparator, `1+tanh(x)` and `1-tanh(x)` use a logistic
+form to retain the small output near saturation. For example,
+`1+tanh(-40)` is about 3.61 × 10⁻³⁵ even though `tanh(-40)` alone
+rounds to −1. See the [split bias test](../tests/behavior/check.py).
+
 [Scalar parameters](native.md#scalar-expressions-and-functions) and B
 sources have different evaluators. Use `expm1`, `log1p`, `idt` and `ddt`
 in B expressions. Use `int` and `ternary_fcn` in scalar parameters.

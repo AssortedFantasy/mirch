@@ -38,6 +38,7 @@ struct Expression {
     int clock_origin = -1;
     PhysicsGraph graph;
     vector<BehaviorLaw::Boundary> boundaries;
+    std::unordered_map<ExprId,ExprId> tanh_inputs;
     vector<BehaviorLaw::State> states;
     // Later operands can still add controls. Give each state a virtual
     // port above the graph-size limit until all pin pairs are known.
@@ -445,8 +446,11 @@ struct Expression {
             {"sinh",IrOp::Sinh}, {"cosh",IrOp::Cosh}, {"tanh",IrOp::Tanh},
             {"asinh",IrOp::Asinh}, {"acosh",IrOp::Acosh}, {"atanh",IrOp::Atanh},
         };
-        if (auto op = functions.find(name); op != functions.end())
-            return checked(a,graph.unary(op->second,a.id()));
+        if (auto op = functions.find(name); op != functions.end()) {
+            auto result = checked(a,graph.unary(op->second,a.id()));
+            if (op->second == IrOp::Tanh) tanh_inputs.emplace(result.id(),a.id());
+            return result;
+        }
         if (name != "min" && name != "max" && name != "pwr" && name != "limit" &&
             name != "pow" && name != "pwrs" && name != "atan2" && name != "hypot" &&
             name != "clamp" && name != "if" && name != "table")
@@ -604,6 +608,18 @@ struct Expression {
             bool subtract = in.eat('-');
             if (!subtract && !in.eat('+')) return x;
             Expr y = product(depth);
+            // When tanh rounds to +/-1, a saturated comparator can lose
+            // its entire tail while Newton still sees the nonzero slope.
+            // Constants are instance parameters in a shared graph. Keep
+            // the offset and its derivative even on the unit branch.
+            auto t = tanh_inputs.find(y.id());
+            if (t != tanh_inputs.end() && graph.node(x.id()).op == IrOp::Param) {
+                Expr u(&graph,t->second);
+                Expr offset = x - 1.;
+                Expr tail = 2.*ir_sigmoid((subtract ? -2. : 2.)*u);
+                x = ir_select(offset, subtract ? x-y : x+y, checked(u,offset+tail));
+                continue;
+            }
             Expr drop = voltage_drop(x,y,subtract);
             x = drop.valid() ? drop : subtract ? x-y : x+y;
         }

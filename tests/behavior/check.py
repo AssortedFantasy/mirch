@@ -30,6 +30,19 @@ def check(actual, **expected):
         assert math.isclose(actual[name], target, abs_tol=1e-14, rel_tol=1e-11), (actual, name, target)
 
 
+# Split the input between two sources so that the last KVL correction
+# survives rounding. Both the small value and its slope must survive.
+for sign, bias in [("+", .9), ("-", -.878)]:
+    deck = f"""V1 in a 10m
+V2 a 0 1m
+Bcmp out 0 V={{.9*(1{sign}tanh(50*(v(in)-({bias}))))}}
+.op
+.measure y v(out)
+"""
+    tail = solve(deck)["y"]
+    assert math.isclose(tail, 1.8/(1+math.exp(88.9)), rel_tol=1e-12), tail
+
+
 # Two instances of one law share a kernel even though their limits engage
 # on different sides. Controls are subcircuit ports, including +/- names.
 deck = """.subckt stage VC+ VC- out gain=2
