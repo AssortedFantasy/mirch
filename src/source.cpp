@@ -155,25 +155,30 @@ detail::DoubleDouble affine_overdrive(const Device& v, double t, double target, 
     return v.source.at(t,v.value)-target;
 }
 
-long double Source::right_slope(double t) const {
-    if (wave == Wave::DC) return 0;
-    if (wave == Wave::Sin) return sin_slope(t);
-    auto slope = [](double a, double b, double left, double right) {
-        return (static_cast<long double>(b)-a)/(right-left);
+Source::Ramp Source::right_ramp(double t) const {
+    if (wave == Wave::DC) return {};
+    auto span = [](double a, double b, double left, double right) {
+        return Ramp{static_cast<long double>(b)-a,right-left};
     };
     if (wave == Wave::PWL) {
         const size_t i = upper(args,t);
-        if (!i || i == args.size()) return 0;
-        return slope(args[i-1],args[i+1],args[i-2],args[i]);
+        if (!i || i == args.size()) return {};
+        return span(args[i-1],args[i+1],args[i-2],args[i]);
     }
     if (wave != Wave::Pulse)
         throw Error("E_HB_DRIVE", "TONE and MIX require harmonic balance.");
     require_timing(args);
-    if (t < args[2]) return 0;
+    if (t < args[2]) return {};
     const auto [begin,high,down,low,end] = corners(args,t);
-    if (t < high) return slope(args[0],args[1],begin,high);
-    if (t >= down && t < low) return slope(args[1],args[0],down,low);
-    return 0;
+    if (t < high) return span(args[0],args[1],begin,high);
+    if (t >= down && t < low) return span(args[1],args[0],down,low);
+    return {};
+}
+
+long double Source::right_slope(double t) const {
+    if (wave == Wave::Sin) return sin_slope(t);
+    auto [delta,width]=right_ramp(t);
+    return delta/width;
 }
 
 double Source::next(double t) const {

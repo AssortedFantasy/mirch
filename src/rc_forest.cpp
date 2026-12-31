@@ -340,28 +340,32 @@ struct Modes : rc::Metric {
             if (!(end>start)) return false;
             // Differencing rounded absolute voltages at unrelated knots
             // can turn equal slopes into a differential pulse.
-            Real scale=0;
-            Row step(n);
-            for (int i=0; i<n; ++i) {
-                if (parent[i]>=0) step[i]=step[parent[i]];
-                else if (const auto* d=tree[rail[i]].drive)
-                    step[i]=d->source.right_slope(start)*(rail[i]==d->pin[0] ? 1 : -1);
-                if (!std::isfinite(step[i])) return false;
-                if (std::abs(step[i])>std::abs(scale)) scale=step[i];
+            DrivePattern pattern;
+            for (int rail_id:sources) {
+                const auto& d=*tree[rail_id].drive;
+                pattern.add(d,start,rail_id==d.pin[0] ? 1 : -1);
             }
+            if (!std::isfinite(pattern.scale)) return false;
             int id=-1;
-            if (scale) {
-                for (Real& s:step) s/=scale;
-                auto [it,fresh]=patterns.try_emplace(step,int(blocks.size()));
+            if (pattern.scale) {
+                auto [it,fresh]=patterns.try_emplace(pattern.direction(),int(blocks.size()));
                 id=it->second;
                 if (fresh) {
                     size_t cost=std::min(n,rc::max_order)*group.probes.size()*patterns.size();
                     if (cost>4000000 || (n>direct_limit && patterns.size()>4)) return false;
+                    Row step(n);
+                    for (int i=0; i<n; ++i) {
+                        if (parent[i]>=0) step[i]=step[parent[i]];
+                        else if (tree[rail[i]].drive) {
+                            auto pos=std::lower_bound(sources.begin(),sources.end(),rail[i]);
+                            step[i]=it->first[pos-sources.begin()];
+                        }
+                    }
                     if (!response(step,blocks.emplace_back())) return false;
                     if (n>direct_limit) order=std::max(order,int(tau.size()));
                 }
             }
-            segments.push_back({start,end,id,scale});
+            segments.push_back({start,end,id,pattern.scale});
             start=end;
         }
 

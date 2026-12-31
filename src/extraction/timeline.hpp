@@ -6,6 +6,32 @@
 
 namespace mirch::extraction {
 
+// Compute one normalized direction without dividing synchronized
+// ramps by their common duration twice. Rounding of the absolute
+// breakpoints can change that duration from one cycle to the next.
+struct DrivePattern {
+    vector<Source::Ramp> ramps;
+    Real scale=0;
+    Source::Ramp largest;
+
+    void add(const Device& d,double t,int sign) {
+        auto r=d.source.right_ramp(t);
+        r.delta*=sign;
+        ramps.push_back(r);
+        Real slope=r.delta/r.width;
+        if (std::abs(slope)>std::abs(scale)) {
+            largest=r;
+            scale=slope;
+        }
+    }
+    Row direction() const {
+        Row key;
+        for (auto [delta,width]:ramps)
+            key.push_back(width==largest.width ? delta/largest.delta : (delta/width)/scale);
+        return key;
+    }
+};
+
 // Clip each query to consecutive source segments. Carry edge counts and
 // signed integral sums through breakpoints, handling one endpoint only
 // once for point samples.

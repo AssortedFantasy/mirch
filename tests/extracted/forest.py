@@ -224,3 +224,27 @@ Cx x 0 1f
     tiny += ".tran to=100p\n.measure event v(y) rise=1 level=1e-16\n"
     row = solve(tiny, success=False)
     assert row["results"]["event"]["status"] == "uncertain_crossing", row
+
+    # Each 80 ps cycle uses one spatial direction, even when absolute
+    # timestamps round the width of synchronized ramps differently.
+    amps = [1, .6, .7, .8, .9]
+    train = []
+    for i, amp in enumerate(amps):
+        train += [f"V{i} a{i} 0 pulse(0 {amp} 5p 10p 8p 20p 80p)",
+                  f"R{i} a{i} x{i} 1k", f"C{i} x{i} 0 5f"]
+        if i:
+            train.append(f"Cm{i} x{i} x{i-1} 10f")
+    train += [f"Rt{i} t{i} x0 1k" for i in range(44)]
+    train += [".tran to=960p"] + [f".measure p{i} v(x{i}) at=905p" for i in range(5)]
+    row = solve("\n".join(train)+"\n")
+    assert row["stats"]["method"] == "rc-krylov", row["stats"]
+    # Sum KCL over all five loads. Mutual currents cancel identically.
+    def lag(age):
+        return 5/10*math.exp(-(age-10)/5)*(-math.expm1(-10/5))
+    end = 0
+    for i in range(12):
+        end *= math.exp(-5/5)
+        sample = 1-lag(20)+end*math.exp(-20/5)
+        high = 1-lag(30)+end*math.exp(-30/5)
+        end = ((high-1)*math.exp(-8/5)+5/8*(-math.expm1(-8/5)))*math.exp(-37/5)
+    assert abs(sum(r["value"] for r in row["results"].values())-sample*sum(amps)) < 1e-10

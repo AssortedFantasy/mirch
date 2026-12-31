@@ -418,16 +418,13 @@ bool segmented(const Circuit& c, Grid& g, const Groups& groups,
     std::map<Row,vector<Spectrum>> cache;
     for (size_t k=1; k<knots.size(); ++k) {
         double start=knots[k-1], end=knots[k];
-        Row key;
-        Real scale=0;
-        for (const auto* d:g.varying) {
-            Real step=g.sign[d->branch]*d->source.right_slope(start)*(Real(end)-start);
-            key.push_back(step);
-            if (std::abs(step)>std::abs(scale)) scale=step;
-        }
+        DrivePattern pattern;
+        for (const auto* d:g.varying) pattern.add(*d,start,g.sign[d->branch]);
         vector<Spectrum>* block=nullptr;
+        Real scale=pattern.scale*(Real(end)-start);
+        if (!std::isfinite(scale)) return false;
         if (scale) {
-            for (auto& v:key) v/=scale;
+            auto key=pattern.direction();
             auto [it,fresh]=cache.try_emplace(key,groups.size());
             block=&it->second;
             if (fresh) {
