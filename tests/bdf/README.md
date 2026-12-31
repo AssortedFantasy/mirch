@@ -340,6 +340,26 @@ voltage must be 28% of the input with either VCVS orientation. On
 `d643c49` the reduction exhausted trap retries and the mixed circuit
 stalled at 80.315 ns. The latter now reaches 100 ns in 1,823 steps.
 
+### Switched winding with junction charge
+
+With independent piecewise-linear switch control, a VSWITCH acts as
+a time-varying resistor. In a passive winding rectifier SDIRK2 can
+then estimate endpoint curvature for internal variables. It keeps
+interpolation for requested voltages and tests conduction independently.
+With trap, alternating winding voltages can pass every test while
+holding the step near clock resolution. On a short interval with
+alternation above a tenth of the local voltage allowance, retry the
+same step with BDF2 and retain all acceptance tests.
+
+Run `python3 tests/diode/check.py out/mirch` for the first turn-off
+in Zepto Z2-05. On `d643c49` trap stalled at 5.018 µs. SDIRK2 ran
+out of steps at 10.438 µs. Extending the test to 20 µs with a million
+steps allowed and measuring only the output at 15 µs gives
+6.1220014 V with SDIRK2 and 6.1219985 V with trap, within 3.5 µV
+of BDF. A separate probe of the secondary costs more. With five
+million steps allowed the three methods differ there by up to 1.8 mV
+at 15 µs. Output agreement alone cannot establish ringing phase.
+
 ### Trapezoidal current recovery
 
 An alternating trapezoidal current can persist when shortening the

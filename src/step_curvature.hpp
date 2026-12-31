@@ -43,6 +43,10 @@ public:
     }
 
     void prepare(const Circuit& c, const Switches* switches) {
+        // The gate voltage is exact between affine source corners.
+        // Retain interpolation for probes and estimate curvature of
+        // conduction separately from the displacement of each junction.
+        if (!switches && switched_rectifier(c)) return prepare_smooth(c,true);
         bool winding = false, storage = false;
         bool bridge = !switches && prescribed_bridge(c);
         for (const auto& d : c.devices) {

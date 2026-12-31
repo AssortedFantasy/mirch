@@ -82,6 +82,33 @@ D1 pad 0 dm
         close("divider peak", rows["peak"]["value"], abs(h), 5e-6)
 
 
+def switched_windings(run):
+    # The first turn-off rings on leakage inductance and Cjo. A slow
+    # output alone can hide missed commutation. Check both sides of
+    # turn-off against a refined BDF solve and compare the voltage rise.
+    deck = """Vrail in 0 12
+Vg g 0 pulse(0 10 0 10n 10n 5u 10u)
+S1 sw 0 g 0 pass
+Lp in sw 100u
+Ls s 0 25u
+K1 Lp Ls .99
+D1 s out rect
+Cout out 0 10u
+Rload out 0 5
+.model pass vswitch(ron=.1 roff=1Meg von=5 voff=1)
+.model rect d(is=1e-14 cjo=20p tt=5n)
+.tran to=5.1u maxstep=10n rtol=1e-7 atol=1e-8 maxsteps=35000
+.measure before v(out) at=5u
+.measure after v(out) at=5.1u
+"""
+    ref = run("-", "tran.method=bdf", "tran.rtol=1e-8", "tran.atol=1e-9", text=deck)["results"]
+    for method in ("trap", "sdirk2"):
+        rows = run("-", "tran.method="+method, text=deck)["results"]
+        for at in ("before", "after"):
+            close(method+" "+at, rows[at]["value"], ref[at]["value"], atol=1e-5)
+        close(method+" rise", rows["after"]["value"]-rows["before"]["value"], .01651646, atol=2e-6)
+
+
 def stacked_supply(run):
     # The grounded supply fixes the tap at -0.5 V, the floating one
     # sets top to 0 V. The 10 kΩ load prevents a series-chain reduction.
@@ -368,6 +395,7 @@ def check(run, reference):
     floating_returns(run)
     storage(run)
     internal_contact(run)
+    switched_windings(run)
     stacked_supply(run)
     parallel_charge(run)
     driven_pair(run)

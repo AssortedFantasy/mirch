@@ -2454,6 +2454,7 @@ public:
         });
         const bool converter = pwm || mos_converter || (rectifier && !trap) || (switches && switches->rectifier());
         const bool corrected = tank || converter;
+        const bool switched = trap && !switches && switched_rectifier(c);
         if (trap && rectifier) {
             // Device probes may depend on several internal voltages.
             trap_endpoint.assign(c.size(),true);
@@ -2634,6 +2635,28 @@ public:
             double probe_error=observations.defect(f,past,readings,alternating);
             Vec arrival;
             bool short_step=f.h<=std::max(16*tick,std::cbrt(eps)*std::min(span,step_limit));
+            // A nearly open switch can turn the alternating trap
+            // current into a winding voltage ripple. Its predictor
+            // can pass but stay above the PI target as h tends to zero.
+            // Retry with BDF2 before losing time resolution. Keep the
+            // same interval, history, predictor and acceptance tests.
+            if (switched && short_step && f.trapezoid && f.k==2 && error>.1 && retries<30) {
+                bool ringing=false;
+                for (const auto& d : c.devices) if (d.kind==Kind::L)
+                    for (int i : {d.pin[0],d.pin[1]}) if (i>=0) {
+                        double a=x[i]-past[0].x[i], b=past[0].x[i]-past[1].x[i];
+                        if (a*b<0 && std::abs(prediction[i])*f.local>.1*tol(i,x[i])) ringing=true;
+                    }
+                if (ringing) {
+                    report("ringing",error);
+                    if (profile) ++profile->rejected[TransientProfile::Projected];
+                    restart_trap=true;
+                    ++stats.rejected;
+                    ++retries;
+                    h=f.h;
+                    continue;
+                }
+            }
             double projection_span=std::min(step_limit,c.opt.stop);
             if (can_project && (instantaneous || probe_error>1) && error<=1 && f.trapezoid &&
                 project_probe(end,projection_span)) {

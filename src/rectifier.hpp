@@ -4,8 +4,47 @@
 #include "junction_diode.hpp"
 #include "magnetics.hpp"
 #include "sine.hpp"
+#include "vswitch.hpp"
+#include "node_groups.hpp"
+
+#include <algorithm>
 
 namespace mirch {
+
+// Given an independent control voltage, a continuous switch is a
+// positive, time-varying resistance. Exclude free or feedback controls
+// and arbitrary device laws from the winding error controller.
+inline bool switched_rectifier(const Circuit& c) {
+    if (c.prebias || c.opt.given || c.opt.rtol>1e-4 ||
+        std::none_of(c.devices.begin(),c.devices.end(),continuous_switch)) return false;
+    NodeGroups ideal(c.nodes+1);
+    bool winding=false, storage=false, drive=false;
+    for (const auto& d : c.devices) {
+        if (junction_diode(d)) {
+            storage |= junction_storage(d);
+            continue;
+        }
+        if (continuous_switch(d)) continue;
+        if (d.physics) return false;
+        switch (d.kind) {
+        case Kind::V:
+            ideal.join(d.pin[0]+1,d.pin[1]+1);
+            if (d.source.wave!=Wave::DC) {
+                if (d.source.wave!=Wave::Pulse && d.source.wave!=Wave::PWL) return false;
+                drive=true;
+            }
+            continue;
+        case Kind::L: winding=true; break;
+        case Kind::R: if (!(d.value>0)) return false; break;
+        case Kind::C: case Kind::D: case Kind::I: case Kind::K: break;
+        default: return false;
+        }
+        if (d.source.wave!=Wave::DC) return false;
+    }
+    for (const auto& d : c.devices) if (continuous_switch(d) &&
+        ideal.find(d.pin[2]+1)!=ideal.find(d.pin[3]+1)) return false;
+    return drive && winding && storage && validate_couplings(c);
+}
 
 // A sinusoidally driven transformer can ring at a leakage-L / junction-C
 // frequency far above its excitation. Restrict converter controls to
