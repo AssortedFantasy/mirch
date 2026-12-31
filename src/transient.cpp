@@ -765,6 +765,7 @@ class Integrator {
     // stage free from time rounding. Add just the departure from that chord
     // for SIN at the first stage, in both the linear and Newton solves.
     vector<std::pair<int,double>> curvature;
+    vector<std::pair<const Device*,double>> sine_stage;
     void correct(Vec& residual) const {
         for (auto [i,delta] : curvature) residual[i] += delta;
     }
@@ -772,6 +773,7 @@ class Integrator {
         std::fill(forcing.begin(), forcing.end(), 0);
         curvature.clear();
         prescribed.clear();
+        sine_stage.clear();
         if (balance) balance->reset_nodes();
         for (auto& drive : stimuli) {
             auto d = drive.device;
@@ -801,8 +803,10 @@ class Integrator {
                     const double tail = std::fma(gamma,end-start,-(stage-start));
                     if (tail) delta += tail*d->source.sin_slope(stage);
                 }
-                if (d->kind == Kind::V) curvature.emplace_back(d->branch,delta);
-                else {
+                if (d->kind == Kind::V) {
+                    curvature.emplace_back(d->branch,delta);
+                    sine_stage.emplace_back(d,gamma*diff+delta);
+                } else {
                     if (d->pin[0] >= 0) curvature.emplace_back(d->pin[0],-delta);
                     if (d->pin[1] >= 0) curvature.emplace_back(d->pin[1],delta);
                 }
@@ -1029,6 +1033,14 @@ class Integrator {
     // every candidate so accumulated state drift cannot go undetected.
     void voltage_constraints(const Vec& dx, bool second, bool check) {
         if (!check && short_law) law_constraints(dx);
+        // During a Newton correction the same sub-ulp departure from the
+        // source chord must not be injected at every iteration. Charge
+        // sees dx, so impose the sine increment there too. Keep the
+        // original absolute KVL test at acceptance and at the endpoint.
+        if (!check && !second) for (auto [d,change] : sine_stage) {
+            int i=d->branch;
+            rhs[i]=(change-accepted.f[i])-(get(dx,d->pin[0])-get(dx,d->pin[1]));
+        }
         // At RS=0 the local diode voltage is exactly a difference of
         // terminal voltages. Keep the correction on the same increments
         // as the junction charge on short or stalled steps.

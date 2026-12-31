@@ -809,6 +809,19 @@ Cload out 0 10n
     orbit = run("-", "--period", "1u", "--probe", "out", "--warmup", "0", deck=rectifier)
     near(orbit["mean_v"], 4.208143214, 2e-7)
     near(orbit["states"]["i(Vin)"]["mean"], -orbit["mean_v"]/1000, 1e-9)
+    # Near half a cycle the conduction and displacement currents almost
+    # cancel. Reapplying the same sub-ulp stage correction used to drive
+    # Newton down to a single clock tick. Period-average dQ/dt is zero.
+    clamped = """Vin in 0 sin(.55 .01 100Meg)
+D1 in 0 rect
+.model rect d is=1p cjo=255p m=0
+.tran to=10n maxstep=10p rtol=3e-8 atol=1e-11
+"""
+    driven = run("-", "--period", "10n", "--probe", "in", "--warmup", "0", deck=clamped)
+    vt = 1.380649e-23*300.15/1.602176634e-19
+    mean = 1e-12*math.fsum(math.expm1((.55+.01*math.sin(math.tau*k/64))/vt)
+                           for k in range(64))/64
+    near(driven["states"]["i(Vin)"]["mean"], -mean, 1e-11)
     # Independent balance: integral L di = 0 and integral C dv = 0.
     # Ripple comes from the two analytic LC arcs in lab/periodic.
     pwm = ("examples/pss/pwm.cir", "--period", "2u", "--probe", "out")
