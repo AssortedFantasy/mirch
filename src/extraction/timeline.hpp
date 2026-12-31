@@ -42,15 +42,25 @@ class Timeline {
     Row integral;
     vector<bool> seen;
 public:
-    explicit Timeline(const Circuit& c) : circuit(c), integral(c.queries.size()),
-                                           seen(c.queries.size()) {
-        for (const auto& q:c.queries) {
-            Result r{unit(q)};
-            if (q.metric==Metric::Rise || q.metric==Metric::Fall)
-                r.status="no_crossing_in_window";
-            answers.push_back(r);
-            remaining.push_back(q.count);
-        }
+    explicit Timeline(const Circuit& c) : circuit(c), answers(c.queries.size()),
+        remaining(answers.size()), integral(answers.size()), seen(answers.size()) {
+        for (size_t i=0; i<answers.size(); ++i) reset(i);
+    }
+
+    // A failed projection may already have contributed part of an
+    // integral, or consumed a crossing. Retry only its own region.
+    void reset(size_t i) {
+        const auto& q=circuit.queries[i];
+        answers[i]=Result{unit(q)};
+        if (q.metric==Metric::Rise || q.metric==Metric::Fall)
+            answers[i].status="no_crossing_in_window";
+        remaining[i]=q.count;
+        integral[i]=0;
+        seen[i]=false;
+    }
+
+    bool uncertain(size_t i) const {
+        return answers[i].status=="uncertain_crossing" || answers[i].status=="uncertain_settling";
     }
 
     bool record(size_t i, const Spectrum& state, double start, double end) {

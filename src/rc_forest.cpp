@@ -180,7 +180,7 @@ struct Forest {
             int id=region[sets.find(i)];
             if (id<0 || !kept(i)) continue;
             auto& nodes=regions[id].nodes;
-            if (nodes.size()>=32768) return false; // bound projection workspace
+            if (nodes.size()>=262144) return false; // bound projection workspace
             if (nodes.size()>=direct_limit) large=true;
             tree[i].local=int(nodes.size());
             nodes.push_back(i);
@@ -252,6 +252,10 @@ struct Modes : rc::Metric {
             ++additions[a];
             if (b>=0) ++additions[b];
         }
+        // With TwoSum the uncorrected tree depth enters only
+        // at second order. Even n^2 * eps < 1e-7 at the node cap
+        // in extended precision. Keep the capacitor fan-in term.
+        if (long_tree()) return eps*(24+*std::max_element(additions.begin(),additions.end()));
         if (mesh) mesh->depth(additions);
         else {
             for (int p:parent) if (p>=0) ++additions[p];
@@ -364,8 +368,10 @@ struct Modes : rc::Metric {
     // approximate eigenvectors and modes clamped to zero. A finite
     // ramp costs at most twice the bound divided by the ramp width.
     template<class Record>
-    bool project(const Input& input,rc::Projection& proposal,rc::Bound& error,
-                 int limit,Record record) {
+    bool project(const Input& input,rc::Bound& error,int limit,Record record,
+                 rc::Projection* keep=nullptr) {
+        rc::Projection local;
+        auto& proposal=keep ? *keep : local;
         if (!workspace) workspace=std::make_unique<rc::Workspace>(*this);
         if (!proposal.build(*workspace,input.seed(),limit)) return false;
         if (!proposals_left) workspace.reset();
@@ -393,8 +399,11 @@ struct Modes : rc::Metric {
         Real largest=0;
         Real rounding=roundoff();
         for (int k=0; k<m; ++k) {
-            const Vec& axis_k=proposal.basis[k];
+            auto& axis_k=proposal.basis[k];
             Row u(axis_k.begin(),axis_k.end());
+            // Receiver modes are paired with each launch below.
+            // Forward modes are consumed once by record().
+            if (!keep) Vec().swap(axis_k);
             amplitude[k]=input.gain(amplitude[k],tau[k]);
             error.slow=std::max(error.slow,tau[k]);
             error.lag+=2*tau[k]*std::abs(amplitude[k])*norm(u);
@@ -422,8 +431,7 @@ struct Modes : rc::Metric {
                 Real p=dot(direction,r);
                 beta[k]=p*amplitude[k];
                 for (int i=0; i<n; ++i) r[i]-=p*direction[i];
-                Real off=std::abs(amplitude[k])*norm(r);
-                error.add(off,off);
+                error.column(std::abs(amplitude[k])*norm(r),tau[k]);
             }
             if (!rc::envelope(tau,beta,error)) return false;
         }
@@ -511,7 +519,7 @@ struct Modes : rc::Metric {
         error.variation=error.value;
     }
 
-    bool response(const Row& direction,Block& block) {
+    bool response(const Row& direction,Block& block,int limit) {
         auto change=[&](int s) -> Real {
             if (!tree[s].drive) return 0;
             auto pos=std::lower_bound(sources.begin(),sources.end(),s);
@@ -563,8 +571,7 @@ struct Modes : rc::Metric {
             }
         };
         if (n>direct_limit) {
-            rc::Projection proposal;
-            if (!project(input,proposal,block.error,rc::max_order,record)) return false;
+            if (!project(input,block.error,limit,record)) return false;
             if (tau.empty()) return affine();
         } else {
             direct(input,block.error,record);
@@ -587,7 +594,7 @@ struct Modes : rc::Metric {
         Row gains, defect;
         Real spread=0;
     };
-    bool reciprocal(Pins pins,const Patterns& patterns,Block& block,Launches& inputs) {
+    bool reciprocal(Pins pins,const Patterns& patterns,Block& block,Launches& inputs,int limit) {
         if (pins.first==pins.second) {
             block.weights.assign(patterns.size(),Row(1));
             return true;
@@ -602,7 +609,7 @@ struct Modes : rc::Metric {
         Row amplitude;
         auto record=[&](int,Real a,const Row&) { amplitude.push_back(a); };
         if (n>direct_limit) {
-            if (!project(input,proposal,block.error,rc::receiver_order,record)) return false;
+            if (!project(input,block.error,limit,record,&proposal)) return false;
         } else direct(input,block.error,record);
         block.poles=tau;
         block.weights.resize(patterns.size());
@@ -629,24 +636,24 @@ struct Modes : rc::Metric {
         return true;
     }
 
+    static double horizon(const Circuit& c,const vector<size_t>& indices) {
+        double end=0;
+        for (size_t j:indices) {
+            const auto& q=c.queries[j];
+            end=std::max(end,q.metric==mirch::Metric::Value ? q.at : q.to);
+        }
+        return end;
+    }
+
     bool run(const Circuit& c,Timeline& timeline,int& order,bool& reversed) {
         if (!decompose()) return false;
         vector<Segment> segments;
-        vector<Block> blocks;
         Patterns patterns;
-        auto horizon=[&](const vector<size_t>& indices) {
-            double end=0;
-            for (size_t j:indices) {
-                const auto& q=c.queries[j];
-                end=std::max(end,q.metric==mirch::Metric::Value ? q.at : q.to);
-            }
-            return end;
-        };
         // No later source change can affect a completed observation.
         // Validate the schedule through stop in bind(), but do not build
         // projections for unused future edges.
         double stop=0;
-        for (const auto& [_,indices]:group.probes) stop=std::max(stop,horizon(indices));
+        for (const auto& [_,indices]:group.probes) stop=std::max(stop,horizon(c,indices));
         for (double start=0; start<stop;) {
             if (segments.size()>=256) return false;
             double end=stop;
@@ -689,6 +696,23 @@ struct Modes : rc::Metric {
         const bool dynamic=!caps.empty() && patterns.size()>4;
         const bool dual=dynamic && group.probes.size()<=4;
         if (n>direct_limit && dynamic && !dual) return false;
+        // On large regions the basis and full-space checks dominate
+        // time and memory. Try a smaller proposal first. The error
+        // and measurement tests are identical at both orders.
+        // A receiver projection has to control the variation over
+        // many launches. Use its full order from the start.
+        if (n>=512 && !dual && !caps.empty() && !patterns.empty()) {
+            if (evaluate(c,timeline,segments,patterns,dual,56,order,reversed)) return true;
+            for (const auto& [_,indices]:group.probes)
+                for (size_t i:indices) timeline.reset(i);
+        }
+        return evaluate(c,timeline,segments,patterns,dual,
+                        dual ? rc::receiver_order : rc::max_order,order,reversed);
+    }
+
+    bool evaluate(const Circuit& c,Timeline& timeline,const vector<Segment>& segments,
+                  const Patterns& patterns,bool dual,int limit,int& order,bool& reversed) {
+        vector<Block> blocks;
         proposals_left=dual ? group.probes.size() : patterns.size();
         Launches inputs;
         if (dual) {
@@ -697,8 +721,7 @@ struct Modes : rc::Metric {
             inputs.defect.resize(patterns.size());
             for (const auto& [pins,_]:group.probes) {
                 --proposals_left;
-                if (!reciprocal(pins,patterns,blocks.emplace_back(),inputs)) return false;
-                if (n>direct_limit) order=std::max(order,int(blocks.back().poles.size()));
+                if (!reciprocal(pins,patterns,blocks.emplace_back(),inputs,limit)) return false;
             }
             // In an orthogonal eigenbasis of M each channel filters
             // the reciprocal residual by a kernel of unit L1 norm.
@@ -713,13 +736,11 @@ struct Modes : rc::Metric {
                 rates[id]=std::max(rates[id],std::abs(scale)*inputs.gains[id]);
             inputs.spread=norm(rates);
             if (!std::isfinite(inputs.spread)) return false;
-            reversed=true;
         } else {
             blocks.resize(patterns.size());
             for (const auto& [direction,id]:patterns) {
                 --proposals_left;
-                if (!response(direction,blocks[id])) return false;
-                if (n>direct_limit) order=std::max(order,int(tau.size()));
+                if (!response(direction,blocks[id],limit)) return false;
             }
         }
         size_t p=0;
@@ -729,7 +750,7 @@ struct Modes : rc::Metric {
             Real remaining=dual ? blocks[p].error.variation*inputs.spread : infinity;
             Spectrum state;
             state.constant=dc(pins,p,0);
-            const double last=horizon(indices);
+            const double last=horizon(c,indices);
             if (last==0) {
                 for (size_t j:indices)
                     if (!timeline.record(j,state,0,0)) return false;
@@ -782,8 +803,13 @@ struct Modes : rc::Metric {
                 for (size_t j:indices)
                     if (!timeline.record(j,state,start,end)) return false;
             }
+            if (limit<rc::max_order)
+                for (size_t j:indices) if (timeline.uncertain(j)) return false;
             ++p;
         }
+        if (n>direct_limit)
+            for (const auto& b:blocks) order=std::max(order,int(b.poles.size()));
+        reversed|=dual;
         return true;
     }
 };

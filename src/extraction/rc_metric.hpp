@@ -17,9 +17,31 @@ struct Metric {
 
     Metric(const vector<Cap>& caps,int n) : caps(caps),n(n),parent(n,-1),root_r(n) {}
 
+    // The tree sweeps are prefix sums and subtree sums. For the
+    // lifted modes, carry the error of every addition as a separate
+    // tail until the last use. Binary64 residuals already keep two
+    // words. The candidate basis only needs ordinary arithmetic.
+    bool long_tree() const { return !mesh && !narrow && n>=512; }
+
+    static Real remainder(Real a,Real b,Real sum) {
+        Real part=sum-a;
+        return (a-(sum-part))+(b-part);
+    }
+
     // B y, then B^T C x. Parents always precede children.
     template<class T> void voltage(const vector<T>& y,vector<T>& x) const {
         if (mesh) return mesh->voltage(mesh->base,y,x);
+        if constexpr (std::is_same_v<T,Real>) if (long_tree()) {
+            Row tail(n);
+            for (int i=0; i<n; ++i) {
+                int p=parent[i];
+                Real drop=root_r[i]*y[i];
+                x[i]=p<0 ? drop : x[p]+drop;
+                if (p>=0) tail[i]=tail[p]+remainder(x[p],drop,x[i]);
+            }
+            for (int i=0; i<n; ++i) x[i]+=tail[i];
+            return;
+        }
         for (int i=0; i<n; ++i)
             x[i]=T(root_r[i])*y[i]+(parent[i]<0 ? T(0) : x[parent[i]]);
     }
@@ -96,6 +118,18 @@ struct Metric {
 
     template<class T> void transpose(vector<T>& z) const {
         if (mesh) return mesh->transpose(mesh->base,z);
+        if constexpr (std::is_same_v<T,Real>) if (long_tree()) {
+            Row tail(n);
+            for (int i=n-1; i>=0; --i) {
+                if (int p=parent[i]; p>=0) {
+                    Real sum=z[p]+z[i];
+                    tail[p]+=tail[i]+remainder(z[p],z[i],sum);
+                    z[p]=sum;
+                }
+                z[i]=(z[i]+tail[i])*root_r[i];
+            }
+            return;
+        }
         for (int i=n-1; i>=0; --i) {
             if (parent[i]>=0) z[parent[i]]+=z[i];
             z[i]=z[i]*T(root_r[i]);

@@ -18,6 +18,7 @@ class Shift {
     const Metric& tree;
     int n;
     Vec d, inverse, load, x;
+    bool diagonal;
     std::map<double,Mesh::Factor<double>> shifts;
     Mesh::Factor<double>* active=nullptr;
     // For hard shifts, include both plates in the factor. The union
@@ -73,7 +74,8 @@ class Shift {
         }
     }
 public:
-    explicit Shift(const Metric& t) : tree(t),n(t.n),d(n),inverse(n),load(n),x(n) {}
+    explicit Shift(const Metric& t) : tree(t),n(t.n),d(n),inverse(n),load(n),x(n),
+        diagonal(std::all_of(t.caps.begin(),t.caps.end(),[](auto cap){return cap.b<0;})) {}
 
     Vec solve(const Vec& v,double s) {
         if (joint) {
@@ -95,8 +97,13 @@ public:
             inverse[i]=1/(1+r*r*d[i]);
             if (int p=tree.parent[i]; p>=0) d[p]+=d[i]*inverse[i];
         }
-        Vec y(n), residual=v, z(n), action(n);
-        precondition(residual,z);
+        Vec z(n);
+        precondition(v,z);
+        // When every far plate is prescribed, D=C. This is the
+        // shifted solve itself. Any rounding still contributes to
+        // the residual of the proposed modes in the original system.
+        if (diagonal) return z;
+        Vec y(n), residual=v, action(n);
         Vec direction=z;
         double rho=dot(residual,z), target=1e-28*rho;
         for (int j=0; j<192 && rho>target; ++j) {
@@ -177,10 +184,24 @@ struct Projection {
             if (!(slow>0) || !std::isfinite(slow)) return false;
             for (double& a:x) a/=slow;
         }
-        constexpr double scales[]={1,.1,.01,.001,.0001,.00001,.000001};
+        // A distributed path can have a diffusion time millions of
+        // local RC times long. Estimate a representative local time
+        // by tr(C)/tr(G). Extra shifts resolve fast internal modes
+        // without changing the projection dimension or acceptance.
+        constexpr double scales[]={1,.1,.01,.001,.0001,.00001,.000001,1e-7,1e-8,1e-9,1e-10};
+        int count=7;
+        if (n>=512 && limit>=max_order) {
+            Real storage=0, conductance=0;
+            for (auto [a,b,c]:t.caps) storage+=b<0 ? c : 2*Real(c);
+            t.resistors([&](int,int b,double g) {conductance+=b<0 ? g : 2*Real(g);});
+            while (count<int(std::size(scales)) && slow*scales[count-1]*conductance>12*storage)
+                ++count;
+        }
         for (int k=1; k<std::min(limit,work.space.dimension()); ++k) {
             const Vec& q=basis.back();
-            if (k%11 && insert(work.shift.solve(q,(slow/12)*scales[(k-1)%7]))) continue;
+            // Keep the polynomial step coprime to the cycle length.
+            int period=count==11 ? 13 : 11;
+            if (k%period && insert(work.shift.solve(q,(slow/12)*scales[(k-1)%count]))) continue;
             t.voltage(q,x);
             t.mass(x,z);
             if (!insert(z)) break;

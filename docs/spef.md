@@ -345,8 +345,12 @@ holds through the end of the window. A pulse entirely between input
 knots can invalidate an early arrival. A grazing contact may return
 `uncertain_settling` instead of a timestamp.
 
-The projection currently tries up to 32,768 free nodes per measured
-component. It solves from up to four independent input patterns. For
+The transient projection tries up to 262,144 free nodes per measured
+component. Mesh fill, workspace and error checks can set a lower
+limit. See [long wires](../bench/spef/irregular.md#refine-a-distributed-route)
+and [supply grids](../bench/spef/README.md#check-a-distributed-supply-and-return)
+for the circuits and independent checks. It solves from up to four
+independent input patterns. For
 many staggered inputs and up to four voltage probes, it can instead
 [solve from the receivers](../bench/spef/README.md#stagger-the-neighbors).
 The reciprocal path handles resistive drives, current loads and

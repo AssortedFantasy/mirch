@@ -204,6 +204,14 @@ int main(int argc,char** argv) {
     assert(pulse.variation>=.5L && pulse.variation<.65L);
     assert(pulse.value>=.25L && pulse.value<.4L);
 
+    // A 1 s ramp excites at most one eighth of the column at
+    // tau=8 s. An algebraic term has its full gain at every width.
+    rc::Bound residual;
+    residual.column(4,8);
+    residual.column(1,0);
+    assert(residual.after(1,0)==1.5 && residual.after(12,0)==5);
+    assert(residual.variation==5 && residual.slope==20);
+
     // r=3 exp(-2t). A=9/4, B=9/32. Cauchy bound >= 3/2.
     Residual scalar({2});
     scalar.add({3},{2},1);

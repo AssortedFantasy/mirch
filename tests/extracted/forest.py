@@ -537,6 +537,27 @@ Cm y z 50f
     assert result["touch"]["status"] == "uncertain_settling", row
     assert result["final"]["status"] == "not_settled", row
 
+    # The short falling edge on the long wire demands more modes
+    # after the first rise has already been counted. Every plateau
+    # lasts over 36 slow time constants. The integral deficit is the
+    # Elmore moment sum of R_i times all downstream capacitances.
+    n = 1024
+    wire = ["Va a 0 pwl(0 0 10p 1 1500p 1 1500.01p 0 3000p 0 3010p 1)",
+            "Rb a b 10", "Cb b 0 1p",
+            ".tran to=4500p maxsteps=40", ".measure other v(b) integral"]
+    prev = "a"
+    for i in range(n):
+        wire += [f"R{i} {prev} w{i} {1000/n}", f"C{i} w{i} 0 {100/n}f"]
+        prev = f"w{i}"
+    wire += [f".measure area v({prev}) integral", f".measure first v({prev}) rise=1 level=.5",
+             f".measure second v({prev}) rise=2 level=.5"]
+    row = solve("\n".join(wire)+"\n")
+    assert row["stats"]["method"] == "rc-krylov", row["stats"]
+    result = row["results"]
+    check(result, "other", "V*s", (2990.005-10)*1e-12, 1e-21)
+    check(result, "area", "V*s", (2990.005-50*(n+1)/n)*1e-12, 1e-20)
+    check(result, "second", "s", result["first"]["value"]+3e-9, 1e-20)
+
     # Ten 1 kΩ arms meet at a single 1 pF hub. The uncharged taps
     # make the storage matrix rank one. Distinct overlapping launches
     # plus a pulse of current give eleven independent drive patterns.

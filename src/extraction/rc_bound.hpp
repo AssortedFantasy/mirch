@@ -22,14 +22,27 @@ struct Bound {
     // A projection and the physical response have the same DC limit.
     // Bound the sum of their dynamic amplitudes and slowest time.
     Real lag=0, slow=0;
+    // One residual column z*(1-exp(-t/tau)) on an unbounded
+    // ramp becomes a pulse peaking at the end of a finite ramp.
+    // Its scalar multiplier is at most min(1,width/tau). Charge
+    // the full variation and derivative, and defer the value
+    // estimate until we know the width of this particular ramp.
+    vector<std::pair<Real,Real>> columns;
+    void column(Real magnitude,Real tau) {
+        variation+=magnitude;
+        slope+=4*magnitude;
+        columns.emplace_back(magnitude,tau);
+    }
+
     // If E is the error on an unbounded ramp, a finite ramp leaves
     // E(t) - E(t-width). After the falling slope corner, integrate
     // |E'(s)| <= slope/s over that interval. The ordinary uniform
     // estimate is still necessary on and near the ramp. A zero slope
     // field means no derivative estimate was computed (direct modes).
     Real after(Real width, Real age) const {
-        if (!(age>0)) return value;
         Real result=value;
+        for (auto [cost,tau]:columns) result+=cost*(width>=tau ? 1 : width/tau);
+        if (!(age>0)) return result;
         if (slope>0) result=std::min(result,slope*std::log1p(width/age));
         if (slow>0 && lag>0) {
             // Cap the exponent before underflow even on binary64.

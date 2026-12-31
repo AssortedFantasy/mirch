@@ -99,3 +99,43 @@ Preserve independent uncertainty, however small. This recovers the
 [settling measurement](../../tests/extracted/forest.py) through the
 ±10 aV band on two skewed ladders. It checks cancellation in this
 ideal circuit, where the DC difference vanishes exactly.
+
+## Refine a distributed route
+
+```sh
+python3 bench/spef/refine.py 4096 --width-ps 10
+python3 bench/spef/refine.py 262144 --width-ps .01
+python3 bench/spef/refine.py 131072 --width-ps .01 --split
+```
+
+[Generate SPEF](refine.py) for a 1 kΩ line with 100 fF to ground,
+apply a unit ramp and leave the receiver open. Each tap has an equal
+share of the capacitance. `--split` breaks every resistor into two
+unequal pieces without adding storage. For a given tap count the
+predicted voltages and area stay the same. Use `--save DIR` to keep
+both files. Time includes generation, import, deck construction,
+simulation and JSON consumption. The independent prediction runs last.
+
+For n taps the modes are sin(jθ) with θ = (2k+1)π/(2n+1). Compare the
+first tap at the end of the ramp and the receiver at 100 ps. The area
+missing at the receiver after settling is the sum of each resistance
+times all downstream capacitance, or 50(n+1)/n V·ps for this step.
+
+Refinement drives the fast end of the spectrum as 1/n². On long
+routes, compare the slow pole estimate to tr(C)/tr(G) and extend the
+shift schedule to cover fast local charging. Carry the low word of
+prefix and subtree sums when checking long paths. This keeps the path
+length out of the first-order rounding term. For a residual column
+proportional to 1 − exp(−t/τ), the difference between two ramps spaced
+w apart peaks at 1 − exp(−w/τ) ≤ min(1,w/τ). Apply this bound separately
+to the columns left over after the shared residual direction. The
+variation check on reciprocal solves still counts the full column.
+
+The short 10 fs ramp exposed a fallback to time stepping even with
+the extended schedule when the column bound ignored ramp width.
+On one Linux x86-64 run the last two commands used 126 modes each.
+They took 14.48 and 14.12 s at 880 and 806 MiB peak RSS respectively.
+Absolute discrepancies stayed below 0.17 pV and 9 × 10⁻²⁵ V·s. This
+tests the lumped RC equations. A physical interconnect at these edge
+rates can need inductance, propagation delay and frequency-dependent
+losses.

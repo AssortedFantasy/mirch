@@ -246,8 +246,12 @@ Use tree sweeps to apply M = BᵀCB without forming its matrix. Build a
 basis from the input using shifted solves and polynomial steps. For
 the shifted solves, grounding the mutual plates gives an inexpensive
 tree preconditioner. The actual operator retains both plates. Each
-input direction gets at most 126 modes. For a unit slope with projected
-modes u, time constants τ and weights a, the residual is
+input direction gets at most 126 modes. Large components try 56 first.
+If a measurement is uncertain or the check fails, discard the partial
+integrals, samples and edge counts of that component before retrying.
+[Refining one wire](irregular.md#refine-a-distributed-route) exercises
+both paths. For a unit slope with projected modes u, time constants τ
+and weights a, the residual is
 
     M(f − Σ a u) + Σ a (M u − τ u) (1 − exp(−t/τ)).
 
@@ -431,6 +435,16 @@ both plates in the original network. Shifted solves use the same
 order for the capacitive-diagonal preconditioner. The AC path retains
 its pair table. Excessive fill or a failed projection returns the
 transient to time integration.
+
+After changing the ordering and trying smaller checked projections,
+the 175 × 175 uniform case above took 1.93 s on Linux x86-64 with the
+same 5.8 pV discrepancy. `python3 bench/spef/grid.py 383` took 13.39 s
+(821 MiB peak RSS) for 146,689 loads and 146,689 free nodes. The lowest
+voltage was 0.925899 V. The largest discrepancy was 0.408 nV.
+`--hot --return-grid` at size 319 checked 203,522 free nodes in one
+component and gave a 0.851370 V minimum, within 0.23 nV of the control.
+For an ideal return the voltage difference between the two rails is
+just the voltage on the supply grid.
 
 A stress case in [the extracted tests](../../tests/extracted/forest.py)
 places 10 zeptoamperes on a 1 PΩ return beside a 1 A loop. Summing KCL
