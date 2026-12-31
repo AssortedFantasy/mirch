@@ -74,6 +74,20 @@ R2 p3 p4 1k
 .op
 """, "already split")
     bad(deck.replace("wire A p1=port", "wire Xtop.A p1=port"), "top-level node")
+    bad(""".subckt load A
+R A 0 1k
+.ends
+V1 in 0 1
+Xhost in load
+.subckt wire p1 p2
+R1 p1 p2 1k
+Xtap t load
+Xaux t load
+.ends
+.stitch Xright wire Xleft.t p1=Xleft.Xtap.A p2=Xleft.Xaux.A
+.stitch Xleft wire in p1=port p2=Xhost.A
+.op
+""", "generated wire instance")
     # Distinct logical wires must not alias after native case folding.
     rejects("multiple nets", lambda: w.stitch(bindings={"nets": {"lane[1]": "a"}}))
     rejects("unused", lambda: w.stitch(bindings={"instances": {"typo": "Xrx"}}))

@@ -66,6 +66,11 @@ Stitch::Stitch(const vector<Line>& lines,const std::unordered_set<string>& roots
         }
         if (!attached) reject(net+" needs at least one named cell terminal");
     });
+    // A target must belong to the host, even if a later .stitch adds
+    // a bundle with child instances that happen to match that path.
+    for (const auto& [path,pins]:targets)
+        if (calls.contains(path.substr(0,path.find('.'))))
+            reject(pins.front().line.origin()+" cannot target a generated wire instance "+path);
 }
 
 vector<Line> Stitch::instances(std::deque<string>& generated) const {
