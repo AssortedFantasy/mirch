@@ -68,6 +68,13 @@ port gives about 2.041 pA/√Hz total referred to that input.
   [identical spectra with opposite startup](stability.md).
   Periodically switched and quantum noise remain outside this model.
 
+An ideal behavioral source adds no independent fluctuations. Its bias
+derivatives transfer noise from every sensed node. For example, an
+open-circuit output of `3*V(in) + 6*V(ctrl)` sees `4 k T (9·50 + 36·25)`
+V²/Hz when the two inputs see independent 50 Ω and 25 Ω resistors.
+The [regression](../../tests/noise/check.py) also reverses the second
+gain and uses a current output.
+
 ### Which current does the meter see?
 
 `.measure drain i(M1) mag` observes current entering the drain as wired,

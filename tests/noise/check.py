@@ -720,7 +720,29 @@ C1 x 0 1n
         assert failure["error"]["code"] == "E_RANGE", failure
 
 
+def behavioral_control():
+    # Independent 50 and 25 ohm resistors feed gains 3 and +/-6.
+    # An ideal voltage buffer and a transconductance into 1 ohm
+    # give the same result. The latter uses a noiseless termination.
+    for amp in ("B1 out 0 V={3*V(in) + 6*V(ctrl)}",
+                "B1 out 0 V={3*V(in) - 6*V(ctrl)}",
+                "B1 0 out I={3*V(in) - 6*V(ctrl)}\nGload out 0 out 0 1"):
+        deck = f"""Vin src 0 0 ac 1
+Rs src in 50
+Rn ctrl 0 25
+{amp}
+.ac freq=1Meg
+.measure y v(out) mag
+"""
+        row = run("--input", "Vin", "--source-resistor", "Rs", "--contributors", "-", deck=deck)
+        point = row["results"]["y"]["points"][0]
+        close(point["gain_real"], 3)
+        close(point["output_psd"], 4*K*T*(9*50 + 36*25))
+        assert row["sources"] == ["Rs", "Rn"]
+
+
 def test():
+    behavioral_control()
     check_cross()
     check_frontend()
     result = run("--input", "v1", "--band", 1, "100k", 501, "--contributors", B / "divider.cir")

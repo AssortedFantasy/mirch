@@ -479,6 +479,10 @@ long double verify(const Circuit& c, double omega, const Vec& rhs, const Vec& z,
                 if (k >= 0 && k < c.nodes) rows[k].linear = false;
             };
             for (int k : d.pin) nonlinear(k);
+            // A behavioral source need not draw any current at its
+            // controls. Its transposed derivative still drives those
+            // rows, including pins absent from the output card.
+            if (d.physics) for (int k : d.physics->resolved_pins) nonlinear(k);
             for (int i=0;i<d.physics_count;++i) nonlinear(d.physics_start+i);
 #ifdef MIRCH_BSIM4
             for (int i=0;i<d.bsim_count;++i) nonlinear(d.bsim_start+i);
