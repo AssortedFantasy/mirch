@@ -6,6 +6,7 @@
 #include "level1_bias.hpp"
 #include "physics_models.hpp"
 #include "storage.hpp"
+#include "vswitch.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -137,6 +138,12 @@ vector<CurrentNoise> device_noise(const Device& d, const Vec& bias, const DCNode
         long double area = static_cast<long double>(d.w)*d.l;
         gen.add(a,b,".1overf",gen.card.kf*std::pow(current,gen.card.af)/area,1,
                 gen.card.af ? double(drop) : 1.);
+    } else if (continuous_switch(d)) {
+        // The control port is lossless. Only the channel conductance
+        // dissipates power, including between the two plateaus.
+        double control = wide ? wide->drop(e,sub) : get(bias,e)-get(bias,sub);
+        law = "vswitch_thermal";
+        gen.add(a,b,".thermal",4*k*(temp_c+273.15)*vswitch_conductance(d,control));
     } else if (d.kind == Kind::D || junction_diode(d)) {
         bool extended = junction_diode(d);
         bool breakdown = extended && junction_breakdown(d);

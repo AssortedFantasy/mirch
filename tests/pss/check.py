@@ -494,6 +494,30 @@ def large_orbits():
     near(iterative["ripple_pp_v"], direct["ripple_pp_v"], 3e-5)
 
 
+def channel_transition():
+    # No DC drop or charge motion anywhere on the orbit. Almost the
+    # entire k=0 coefficient comes from two sub-intervals of the ramps.
+    deck = """Vclk clk 0 pulse(0 1.8 0 1n 1n 48n 100n)
+S1 x 0 clk 0 sw
+Gload x 0 x 0 1u
+.model sw vswitch(ron=1 roff=1e12 von=1 voff=.8)
+.tran to=2u maxstep=100p
+"""
+    def amplitude(u):
+        resistance = 1e12**(1-u*u*(3-2*u))
+        return math.sqrt(resistance)/(1+resistance*1e-6)
+
+    n = 2048
+    transition = sum(amplitude((j+.5)/n) for j in range(n))/n
+    mean = (898*amplitude(0) + 2*transition)/900  # equal on/off amplitudes
+    target = 4*1.380649e-23*300.15*mean**2
+    for h in ("99p", "100p"):
+        args = "--period 100n --probe x --pnoise @all 1Meg 0".split()
+        noise = run("-", *args, "tran.maxstep="+h, deck=deck)["pnoise"]
+        assert noise["contributors"][0]["law"] == "vswitch_thermal"
+        near(noise["contribution_v2_per_hz"], target, target*1e-5)
+
+
 def white_noise():
     # At Vds = 0 the channel has conductance g(t) = (1 + .8 sin) mS.
     # The resistor adds 0.5 mS. Cycle averaging 4kT/G and 4kT*g/G^2
@@ -787,6 +811,7 @@ def main():
     continuation_warmup()
     projected_phase()
     white_noise()
+    channel_transition()
     periodic_devices()
     flicker_noise()
     phase_noise()

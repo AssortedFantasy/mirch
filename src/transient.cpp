@@ -27,6 +27,7 @@
 #include "nodal_linear.hpp"
 #include "profile.hpp"
 #include "switches.hpp"
+#include "vswitch.hpp"
 #include "behavior_events.hpp"
 #include "transient_feedback.hpp"
 #include "step_curvature.hpp"
@@ -2614,6 +2615,11 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             d.physics = std::make_shared<PhysicsDeviceData>(*d.physics);
     }
     const Circuit& c = released ? *released : original;
+    vector<const Device*> modulated;
+    if (restart_state && observer)
+        for (const auto& d : c.devices)
+            if (continuous_switch(d) && d.physics->params[0]!=d.physics->params[1])
+                modulated.push_back(&d);
     BehaviorEvents behavior;
     stats.method = charge ? "sdirk2-charge" : "sdirk2";
     SlopeCorners limits(c,restart_state ? SlopeCorners::Use::Shooting :
@@ -2841,6 +2847,24 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                 }
                 continue;
             }
+        }
+        // A zero-current switch can change resistance by decades while
+        // the state error is exactly zero. Resolve its control interval
+        // on the shooting tape used by both transfer and noise analysis.
+        if (!modulated.empty() && error<=1) {
+            step.observe(end,[&](double, const Vec& last, const Vec& first) {
+                for (auto d : modulated) {
+                    const auto& p = d->physics->params;
+                    auto drop = [&](const Vec& v) { return get(v,d->pin[2])-get(v,d->pin[3]); };
+                    double start = drop(x)-p[3];
+                    auto fraction = [&](double delta) {
+                        return std::clamp((start+delta)/(p[2]-p[3]),0.,1.);
+                    };
+                    double a = fraction(0), b = fraction(drop(first)), c = fraction(drop(last));
+                    double span = 64*(std::max({a,b,c})-std::min({a,b,c}));
+                    error = std::max(error,span*span);
+                }
+            });
         }
         if (error > 1) {
             if (log) report(Profile::names[step.dominant],error);

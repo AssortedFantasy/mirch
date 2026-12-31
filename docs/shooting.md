@@ -383,7 +383,7 @@ resistor's effect. At 100 kHz K=2 gives 8.20598 × 10⁻¹⁸ V²/Hz from Rn,
 as predicted by 4kBT Rn × 0.5 / 1.01.
 
 The implementation uses local resistor temperatures and evaluates
-the built-in Level 1 MOS and JFET channels, diode and bipolar shot
+the continuous `VSWITCH`, Level 1 MOS and JFET channels, diode and bipolar shot
 sources and [excess noise laws](../bench/noise/README.md) at each accepted stage.
 [Compact noise](#periodic-compact-spectra) requires explicit opt-in.
 Unknown laws fail even when selected through `@all`. A single transposed stage sweep

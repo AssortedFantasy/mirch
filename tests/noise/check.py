@@ -26,6 +26,25 @@ def close(actual, target, tol=1e-11):
         raise AssertionError((actual, target, tol))
 
 
+def check_channel():
+    # Reversed thresholds. Mid-control gives the geometric mean resistance.
+    for bias, resistance in [(-1, 1), (.5, 1000), (2, 1e6)]:
+        deck = f"""I1 0 x ac 1
+Vg gate 0 {bias}
+S1 x 0 gate 0 sw
+.model sw VSWITCH(ron=1 roff=1Meg von=0 voff=1)
+.temp 126.85
+.ac freq=1
+.measure tap v(x) mag
+"""
+        row = run("--input", "I1", "--contributors", "-", deck=deck)
+        assert row["sources"] == ["S1.thermal"]
+        point = row["results"]["tap"]["points"][0]
+        close(point["gain_real"], resistance)
+        close(point["input_psd"], 4*K*400/resistance)
+        close(point["output_psd"], 4*K*400*resistance)
+
+
 def check_noiseless():
     # Two 1k resistors in parallel damp the tank, only one contributes noise.
     # Integrating all dissipation on the passive contour would double the power.
@@ -868,6 +887,7 @@ R2 mid 0 10k
     ]:
         assert run("--input", "V1", *case, code=3)["error"]["code"] == expected
     check_devices()
+    check_channel()
     check_device_currents()
     if "--osdi" in sys.argv:
         check_compact_currents(sys.argv[sys.argv.index("--osdi")+1])

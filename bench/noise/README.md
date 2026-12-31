@@ -227,6 +227,12 @@ bidirectional noise, and other D models use the net approximation with
 an explicit limitation in `assumptions`. Neither option alters BJT,
 JFET or compact model sources.
 
+A continuous `VSWITCH` contributes channel current noise 4kBT G between
+the switched terminals, even at zero DC drop. G is the same interpolated
+conductance as in the circuit. The control port draws no current and
+adds no noise. [Periodic noise](../../docs/shooting.md#periodic-ac-and-noise-folding)
+uses the instantaneous square root of this spectrum along the orbit.
+
 The gm approximation misses the Johnson floor of an on-channel at zero
 drain bias. For MOS1 `nlev=3`, define U as positive overdrive at the
 active source and a = max(0, 1 − abs(Vds)/U). Substitute

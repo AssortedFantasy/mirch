@@ -31,7 +31,7 @@ inline void validate_temperature(const Circuit& c, const Options& opt, const str
             thermal |= p.polynomial || p.exponential || (d.kind == Kind::R && p.dtemp);
         }
         thermal |= d.kind == Kind::OSDI || d.kind == Kind::D || d.kind == Kind::NPN || d.kind == Kind::PNP ||
-                   (d.kind == Kind::Physics && ((d.model.physics_model && !continuous_switch(d)) || ntc ||
+                   (d.kind == Kind::Physics && (d.model.physics_model || ntc ||
                     (d.physics && d.physics->reads_temperature))) ||
                    (mos && (d.model.level == 2 || d.model.level == 54 || d.model.uses_osdi()));
     }
