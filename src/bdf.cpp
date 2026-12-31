@@ -312,6 +312,9 @@ bool regular_passive(const Circuit& c, bool gates = false) {
                 paths.join(d.pin[0]+1,d.pin[1]+1);
                 continue;
             }
+            // A monotone flux law places the storage on its own
+            // current row just like fixed L. It cannot ground a node.
+            if (!gates && inductive_core(d)) continue;
             if (d.physics) return false;
             switch (d.kind) {
             case Kind::C:
@@ -1571,9 +1574,17 @@ class BDF {
         charge_correction.clear();
         bool average = false;
         double update=infinity, prior_update=infinity, prior_residual=infinity, gain=1;
-        if (!f.trapezoid) for (auto d : coils)
-            for (int j=1; j<f.terms; ++j)
-                history[d->branch] += f.d[j]*flux_change(*d,j)/f.h;
+        // The derivative and predictor use the same accepted flux
+        // changes. Evaluate each constitutive integral only once.
+        for (auto d : coils) {
+            int i = d->branch;
+            predicted_charge[i] = 0;
+            for (int j=1; j<int(past.size()); ++j) {
+                double dq = flux_change(*d,j);
+                predicted_charge[i] += f.pred[j]*dq;
+                if (!f.trapezoid && j<f.terms) history[i] += f.d[j]*dq/f.h;
+            }
+        }
         int failing = 0;
         double residual = 0;
         auto* log = profile ? profile->log : nullptr;
@@ -1886,9 +1897,7 @@ class BDF {
             plan->add_storage(prediction,rhs);
             for (auto d : coils) {
                 int i = d->branch;
-                rhs[i] = flux_change(*d,0);
-                for (int j=1; j<int(past.size()); ++j)
-                    rhs[i] -= f.pred[j]*flux_change(*d,j);
+                rhs[i] = flux_change(*d,0) - predicted_charge[i];
             }
             for (double& v : rhs) v*=f.alpha;
             {

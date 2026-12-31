@@ -4,6 +4,7 @@
 #include "junction_diode.hpp"
 #include "magnetics.hpp"
 #include "sine.hpp"
+#include "storage.hpp"
 #include "vswitch.hpp"
 #include "node_groups.hpp"
 
@@ -46,6 +47,14 @@ inline bool switched_rectifier(const Circuit& c) {
     return drive && winding && storage && validate_couplings(c);
 }
 
+// A separate magnetizing branch can store flux without introducing
+// another algebraic voltage constraint. Flux= checks a positive slope
+// at each bias. For a saturating winding require a positive Lsat so
+// the differential inductance cannot underflow to zero at high bias.
+inline bool inductive_core(const Device& d) {
+    return flux_coil(d) || (saturating_coil(d) && d.physics->params[3]>0);
+}
+
 // A sinusoidally driven transformer can ring at a leakage-L / junction-C
 // frequency far above its excitation. Restrict converter controls to
 // passive filters started at DC, with resistive junction contacts.
@@ -60,6 +69,7 @@ inline bool sine_rectifier(const Circuit& c) {
             }
             continue;
         }
+        if (inductive_core(d)) continue;
         if (d.physics) return false;
         switch (d.kind) {
         case Kind::K: coupled=true; break;

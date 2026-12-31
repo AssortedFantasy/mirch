@@ -182,6 +182,34 @@ BDF and SDIRK2 voltages differed from the prediction by 9.5 µV and
 31 µV respectively. Changing the lead to 1 µΩ still
 causes `E_NEWTON` on all three integrators, also on `e749ae1`.
 
+### Magnetizing current and rectifier inrush
+
+The same converter controls now admit a separate magnetizing branch
+with positive differential inductance (`Flux=` or `Lsat > 0`). The K
+pair still requires constant self inductances. Where the voltage and
+charge graph has no constraint loop and every node has a return
+independent of the windings, this branch cannot introduce an algebraic
+voltage jump. Skip the repeated slope projection there. BDF also reuses
+the flux increments from its derivative stencil in the predictor.
+
+Run `python3 tests/bdf/check.py out/mirch`. In the 60 Hz half-wave
+case at `d643c49`, both the saturating law and `Flux=.3*x` exhausted
+20,000 auto steps at 24.36 µs. They now reach 3.4 ms in 10,050 and
+10,016 steps respectively. Fixed 0.3 H also takes 10,016. Subtract the
+winding lead drops from the integrated sine. The resulting volt-seconds
+agree with both the coupled primary flux and the magnetizing law within
+3 nWb on auto. The test also checks transferred load charge, trap and
+SDIRK2.
+
+The longer Zepto Z1-14 run still needs `tran.maxsteps=2000000` on
+auto. Saturation excites a fast secondary mode. Near 5.1 ms the 39.96 µH
+leakage and approximately 39.5 pF reverse junction predict 4.01 MHz,
+compared with 4.00 MHz from current crossings. The 60 ms run took
+1,865,846 steps and gave 221.529105 A peak magnetizing current and
+15.918062 V peak output. Tightening both tolerances tenfold moved those
+peaks by less than 4 µA and 5 µV. This comparison leaves long-term
+ringing phase unverified.
+
 ### When fifth-order extrapolation loses to a quadratic
 
 With a stiff leakage mode, the fifth-order recurrence can keep

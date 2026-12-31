@@ -576,8 +576,10 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
         }
         // A zero-flux mode imposes an algebraic voltage ratio, which
         // can defeat the BDF endpoint projection even with smooth drive.
-        if (winding && storage && diode_filter && sine && analog &&
-            (!coupled || validate_couplings(c)))
+        // For additional storage laws require the same full-rank
+        // rectifier and resistive contacts as the converter controls.
+        if (winding && storage && sine && analog &&
+            (diode_filter ? !coupled || validate_couplings(c) : coupled && sine_rectifier(c)))
             return choose(TranMethod::Bdf,"Sinusoidal diode network with junction charge and LC filtering.");
     }
     if ((voltage || current) && storage && (nmos || pmos || bipolar_or_jfet || analog)) {

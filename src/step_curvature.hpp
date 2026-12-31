@@ -56,6 +56,7 @@ public:
             case Kind::C: case Kind::K: case Kind::R: case Kind::V:
             case Kind::I: case Kind::D: break;
             case Kind::Physics:
+                if (!switches && inductive_core(d)) break;
                 if (junction_diode(d)) {
                     if (!junction_storage(d)) break;
                     if (!junction_resistance(d,c.opt.temp_c+273.15)) return;

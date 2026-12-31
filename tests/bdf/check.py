@@ -451,6 +451,56 @@ for method in ("bdf", "sdirk2"):
     check(row, "vo", 2.62591, 2e-5)
 
 
+# A separate magnetizing branch saturates as the coupled windings
+# feed a half-wave rectifier. Compare integrated primary KVL with
+# each flux law and secondary charge with both paths into the load.
+magnetizing = """Vline ac 0 sin(0 120 60)
+Rfeed ac p 0.5
+Rlead p m 0.01
+Lm m 0 flux=.2*tanh(x/.6)+.002*x
+Lp p 0 .5
+Ls s 0 .005
+K1 Lp Ls .995
+.model j d(is=1n n=1.5 rs=.1 cjo=20p tt=20n)
+Dload s out j
+Co out 0 330u
+Ro out 0 20
+.tran to=3.4m maxstep=100u
+.measure im i(Lm) at=3.4m
+.measure ip i(Lp) at=3.4m
+.measure is i(Ls) at=3.4m
+.measure vo v(out) at=3.4m
+.measure area v(out) integral
+.measure qm i(Lm) integral
+.measure qp i(Lp) integral
+.measure qs i(Ls) integral
+.end
+"""
+omega = 2*math.pi*60
+applied = 120*(1-math.cos(omega*.0034))/omega
+for method, steps in (("auto", 16000), ("trap", 50000), ("sdirk2", 55000)):
+    row = run(magnetizing, f"tran.method={method}", f"tran.maxsteps={steps}",
+              method="bdf" if method == "auto" else method)
+    r = {key: result["value"] for key, result in row["results"].items()}
+    primary = applied - .5*(r["qm"] + r["qp"])
+    budget = 2e-7 if method == "trap" else 2e-8
+    assert abs(primary - .5*r["ip"] - .995*.05*r["is"]) < budget, r
+    assert abs(primary - .01*r["qm"] - .2*math.tanh(r["im"]/.6) - .002*r["im"]) < budget, r
+    check(row, "qs", -330e-6*r["vo"] - r["area"]/20, 2e-8)
+    check(row, "im", 12.932503, .0001)
+    if method == "auto":
+        # A grounded return and a full-rank inductance matrix make
+        # repeated zero-step slope projections unnecessary.
+        assert row["stats"]["factors"] < 2*row["stats"]["steps"], row
+
+# Writing a constant inductance as a flux law must not cost a second
+# trajectory of sub-nanosecond steps before the diode turns on.
+core = "flux=.2*tanh(x/.6)+.002*x"
+for law in (".3", "flux=.3*x", "l0=.3353333333333333 lsat=.002 isat=.6"):
+    row = run(magnetizing.replace(core, law), "tran.maxsteps=16000")
+    check(row, "im", 12.932503 if law.startswith("l0") else .75543521, 1e-5)
+
+
 # A weak leakage mode rides on the sinusoid after the diode turns off.
 # One full input cycle gives zero applied volt-seconds. Check the
 # primary flux against its lead drop and charge into the parallel RC.
