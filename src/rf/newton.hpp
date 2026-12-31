@@ -106,7 +106,7 @@ struct Balance {
         int branch = -1;
     };
     vector<CurrentCheck> free_terminal;
-    bool bipolar_current = false, switched = false;
+    bool bipolar_current = false;
 
     Balance(const Circuit& active, const Basis& basis, const Vec& rhs, Stats& counters,
             const Circuit& original, const vector<int>& port = {})
@@ -120,11 +120,6 @@ struct Balance {
         free_terminal.resize(b.n);
         bipolar_current = std::any_of(active.devices.begin(),active.devices.end(),
             [](const Device& d) { return d.kind == Kind::NPN || d.kind == Kind::PNP; });
-        switched = active.opt.harmonics2 && !surfaces.empty() &&
-            std::all_of(active.devices.begin(),active.devices.end(),[](const Device& d) {
-                return d.kind == Kind::D || (d.model.level == 1 &&
-                       (d.kind == Kind::NMOS || d.kind == Kind::PMOS));
-            });
         // At omitted frequencies an ideal voltage drive can absorb any
         // current without moving its terminal. Trace it before reduction.
         auto fixed_nodes = [&] {
@@ -139,7 +134,10 @@ struct Balance {
             for (const auto& d : original.devices) {
                 Terminal kind;
                 if (d.kind == Kind::NPN || d.kind == Kind::PNP) kind = Terminal::Bipolar;
-                else if (switched && (d.kind == Kind::NMOS || d.kind == Kind::PMOS))
+                // Classify each channel locally. A second model elsewhere
+                // cannot make this terminal immune to omitted harmonics.
+                else if (active.opt.harmonics2 && d.model.level == 1 &&
+                         (d.kind == Kind::NMOS || d.kind == Kind::PMOS) && d.pin[0] != d.pin[2])
                     kind = Terminal::Channel;
                 else if (active.opt.harmonics2 && (d.kind == Kind::D || junction_diode(d))) {
                     // A voltage constraint across the diode fixes its junction

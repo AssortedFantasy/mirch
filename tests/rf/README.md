@@ -374,8 +374,10 @@ Integrating at switching boundaries resolves that projection, but it
 predicts just **10.343 mV** at the 1 MHz IF. Only 38.19% of the
 mean-square channel current survives. Mirch now applies the same
 [order check](#can-a-small-residual-hide-bjt-truncation) to free
-terminals in these two-tone MOS circuits and reports `E_HB_ORDER`
-at (1,1). The weak-LO control at (1,1) still returns 2.47179 mV.
+level-1 MOS terminals in two-tone circuits and reports `E_HB_ORDER`
+at (1,1). The check follows the channel even with a different model
+elsewhere in the circuit. The regression adds an isolated diode with
+series resistance and capacitance before and after port reduction. The weak-LO control at (1,1) still returns 2.47179 mV.
 At full LO the IF reaches 23.82383 mV at (7,2), 23.97326 mV at (13,3)
 and 23.98125 mV at (17,3). Changing both drives to cosines in a 3 µs
 BDF transient gives 23.985319 mV over the last beat period at both

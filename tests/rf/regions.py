@@ -132,6 +132,18 @@ C1 out 0 1p
     refusal = run(mixer, 'E_HB_ORDER')
     assert 'MOS terminal' in refusal and 'at out capture' in refusal, refusal
 
+    # Adding an isolated junction with a private state cannot change
+    # this result, even when the passive network is eliminated.
+    diode = """Vaux a 0 tone(0 .1 100Meg 0)
+Daux a b dd
+Raux b 0 1k
+.model dd d (is=1e-14 rs=10 cjo=1p)
+"""
+    ladder = ''.join(f'Rw{i} w{i} 0 1k\n' for i in range(24))
+    for prefix in (diode, ladder + diode):
+        message = run(prefix + mixer, 'E_HB_ORDER')
+        assert 'MOS terminal' in message and 'at out capture' in message, message
+
     def ode(t, v):
         rf = .1*math.cos(math.tau*110e6*t+math.pi/6)
         g = .5+.9*math.cos(math.tau*100e6*t)
