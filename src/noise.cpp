@@ -7,6 +7,7 @@
 #include "analysis.hpp"
 #include "stamp.hpp"
 #include "noise_gain.hpp"
+#include "wide_float.hpp"
 #include "physics_models.hpp"
 #include "noise_contour.hpp"
 #include "ac_ports.hpp"
@@ -37,6 +38,25 @@ double represent(long double x, const string& label) {
 
 Complex read_ac(const Vec& u, int k) {
     return k < 0 ? Complex{} : Complex{u[2*k], u[2*k+1]};
+}
+
+// Near a bridge null the rounded adjoint can lose the whole signal.
+// Correct z^T b by x^T (c - A^T z) using the already computed unit
+// response x. The remaining error is bilinear in the two solve errors.
+// Retain the original cancellation guard for input-referred noise.
+Complex refine_gain(Complex gain, const Entries& transpose, const Vec& rhs,
+                    const Vec& x, const Vec& z) {
+    vector<detail::Expansion> residual(rhs.size());
+    for (size_t i=0; i<rhs.size(); ++i) if (rhs[i]) residual[i].add(rhs[i]);
+    for (auto [r,j,g] : transpose)
+        if (g && z[j] && !residual[r].product(-g,z[j])) return gain;
+    detail::Expansion real, imag;
+    real.add(gain.real());
+    imag.add(gain.imag());
+    for (size_t j=0; j<x.size(); j+=2)
+        if (!real.add_scaled(residual[j],x[j]) || !real.add_scaled(residual[j+1],-x[j+1]) ||
+            !imag.add_scaled(residual[j],x[j+1]) || !imag.add_scaled(residual[j+1],x[j])) return gain;
+    return {real.value(),imag.value()};
 }
 
 // Linear part of the observation y = c^T x + d. The direct generator
@@ -302,7 +322,7 @@ struct Sources {
         }
     }
 
-    NoisePoint project(const Vec& z, const Vec& densities, bool detail, long double scale,
+    NoisePoint project(const Vec& z, const Vec& densities, bool detail, Complex h, long double scale,
                        vector<Complex>* amplitudes, const Device* observed) const {
         // A current generator p -> n contributes z[n] - z[p]. At its
         // own measured terminal it also contributes +1 at p or -1 at n.
@@ -320,7 +340,6 @@ struct Sources {
             }
             return (read_ac(z,n) - read_ac(z,p)) + direct;
         };
-        Complex h = signal(z);
         NoisePoint point;
         point.gain = {represent(h.real(),"Real gain"), represent(h.imag(),"Imaginary gain")};
         long double added = 0, source = 0;
@@ -624,14 +643,20 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
             leads.restore(observations[k].ends,z);
             auto scale = std::max(verify(c,omega,rhs,z,*sources.input),guard.scale(rhs,x,z));
             auto& trace=report.traces[k];
+            auto gain=sources.signal(z);
+            if (gain == Complex{} || Sources::uncertain(gain,scale)) {
+                gain=refine_gain(gain,matrix,rhs,x,z);
+                // An improved estimate alone cannot justify dividing
+                // the output spectrum by this gain squared.
+                scale=infinity;
+            }
             if (reference) {
-                auto gain=sources.signal(z);
                 refer(trace,gain,Sources::uncertain(gain,scale));
                 continue;
             }
             auto& points=trace.points;
             const Device* observed = q.device_current >= 0 ? &c.devices[q.device_current] : nullptr;
-            points.push_back(sources.project(z,density,req.contributors,scale,cross.retain(k),observed));
+            points.push_back(sources.project(z,density,req.contributors,gain,scale,cross.retain(k),observed));
             if (rc) {
                 // The RC chord bound assumes a constant observation row.
                 // Remove the positive factor omega from a capacitor current.

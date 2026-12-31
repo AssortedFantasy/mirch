@@ -771,6 +771,29 @@ R4 b 0 4k
     close(d["output_rms"], math.sqrt(4*K*T*2000*9))
     assert bridge["status"] == "incomplete" and bridge["results"]["single"]["input_rms"]
 
+    # A weak asymmetry is real even when gain is too poorly conditioned
+    # for input referral. The adjoint and its residual are both complex.
+    for cap in (0, 1e-6):
+        deck = """V1 in 0 ac 1
+R1 in a 1
+R2 in b 1
+R3 a 0 1
+R4 b 0 1
+R5 a 0 1e21
+E1 out 0 a b 1
+Rload out 0 1k
+.ac freq=1k
+.measure sense v(out) mag
+"""
+        if cap:
+            deck += f"Ca a 0 {cap}\nCb b 0 {cap}\n"
+        row = run("--input", "V1", "-", deck=deck, code=1)
+        point = row["results"]["sense"]["points"][0]
+        assert point["input_psd"] is None and point["input_status"] == "uncertain_gain", point
+        expected = -1e-21/(2+1j*math.tau*1e3*cap)**2
+        actual = complex(point["gain_real"], point["gain_imag"])
+        assert abs(actual-expected) <= 1e-9*abs(expected), point
+
     # Add a reactive coupling. Phase cancellation can leave a roundoff
     # residue where the two voltage gains are mathematically identical.
     coupled = balanced.replace("R1 in a 1k", "R1 in a 2k").replace(

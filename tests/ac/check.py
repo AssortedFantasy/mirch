@@ -319,6 +319,28 @@ Rtail pf nf 500
             close("sense current", read("i(Vp)", "A"), current, abs(current)*1e-10)
 
 
+def sensed_bridge():
+    # One volt across two matched dividers. A tiny shunt at a shifts
+    # the open-circuit voltage or drives the short-circuit ammeter.
+    bridge = """Vin in 0 ac 1
+R1 in a 1
+R2 in b 1
+R3 a 0 1
+R4 b 0 1
+Rload out 0 1k
+"""
+    for sensor in ("E1 out 0 a b 1", "B1 out 0 V=V(a,b)", "G1 0 out a b 1m",
+                   "Vs a b 0\nF1 0 out Vs 1m", "Vs a b 0\nH1 out 0 Vs 1"):
+        for g, cap in ((0, 0), (1e-16, 0), (1e-21, 0), (1e-21, 1e-6)):
+            extra = f"R5 a 0 {1/g}\n" if g else ""
+            if cap:
+                extra += f"Ca a 0 {cap}\nCb b 0 {cap}\n"
+            omega = math.tau*1e3
+            y = 2+1j*omega*cap
+            expected = -g/(2*y+g) if sensor.startswith("Vs") else -g/(y*(y+g))
+            close(sensor, phasor(bridge+extra+sensor, omega), expected, 1e-9*abs(expected))
+
+
 def weak_returns():
     # With at most 1e-12 A of bias the change in junction temperature
     # and electrothermal feedback is negligible here. Each leg sees
@@ -875,6 +897,7 @@ if __name__ == "__main__":
         reciprocal_returns()
         ideal_bridges()
         bridged_pair()
+        sensed_bridge()
         weak_returns()
         resonance()
         controlled()

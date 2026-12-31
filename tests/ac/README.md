@@ -265,6 +265,22 @@ error was 6.91 × 10⁻¹⁵ or less. The two-word response still limits
 resolution. At 10⁻²⁴ S, 24 of 101 log-spaced points from 1 Hz to
 1 MHz gave `E_RESIDUAL` on the same circuit.
 
+A voltage constraint can also hide a weak bridge. Put 1 V across two
+1 Ω / 1 Ω dividers and add a 10²¹ Ω shunt to tap a. At `d643c49` a
+unity voltage amplifier sensing a minus b returned 0 V although
+`1/(2+g) − 1/2 = −g/(4+2g)` for shunt conductance `g`. On the first
+solve Mirch checks for opposing products on branch equations as well
+as current balances. Unless the two voltages already share a common
+coordinate, cancellation can trigger an expanded correction. The
+[AC test](check.py) gets −2.5 × 10⁻²² V and adds equal shunt capacitors
+to test both quadratures. This remains a local cancellation screen.
+
+For [noise](../noise/check.py), a near-null adjoint gain `zᵀb` gets
+the correction `xᵀ(c − Aᵀz)` using the unit response `x`, observation
+`c` and the original unmerged matrix entries. The remaining error
+depends on both solve errors. The weak bridge gives −2.5 × 10⁻²² V/V.
+Input-referred noise stays unavailable with `uncertain_gain`.
+
 Widening every failed correction also disturbed the idle filter
 states of a terminated two-port at `d85c9ec`. Uniformly tiny terms
 on an undriven stage need the ordinary local correction. Replay

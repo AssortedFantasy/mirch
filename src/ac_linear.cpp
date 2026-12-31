@@ -424,10 +424,11 @@ bool tie_responses(const Entries& matrix, const Vec& drive, Vec& x, Vec& low,
 // voltage separately retains a weak shunt among large opposing terms.
 template<int parts>
 int defect(const Circuit& c, const Entries& matrix, const Vec& x, const Vec& tail,
-           const Vec& drive, Vec& rhs, bool refine, bool* cancelled = nullptr) {
+           const Vec& drive, Vec& rhs, bool refine, bool* cancelled = nullptr,
+           const vector<int>* contacts = nullptr) {
     struct Anchor {
         Sum coefficient;
-        double weight = -1;
+        double product = 0;
         int index = -1;
     };
     struct Row {
@@ -441,20 +442,29 @@ int defect(const Circuit& c, const Entries& matrix, const Vec& x, const Vec& tai
     };
     vector<Row> rows(x.size());
     auto low = [&](int i) -> long double { return tail.empty() ? 0 : tail[i]; };
-    // Choose the largest voltage product in each KCL row. A controlled
+    // Choose the largest voltage product in each row. A controlled
     // source may sense two remote voltages, both far from its output.
-    for (auto [r,j,g] : matrix) if (r/parts < c.nodes && j/parts < c.nodes) {
+    for (auto [r,j,g] : matrix) if ((contacts || r/parts < c.nodes) && j/parts < c.nodes) {
         auto& a = rows[r].common[j%parts];
-        double weight = std::abs(g*x[j]);
-        if (weight > a.weight) {
-            a.weight = weight;
+        double product = g*x[j];
+        if (a.index < 0 || std::abs(product) > std::abs(a.product)) {
+            a.product = product;
             a.index = j;
         }
     }
+    bool sensor = false;
     for (auto [r,j,g] : matrix) {
         auto& row = rows[r];
         auto& a = row.common[j%parts];
-        int ref = a.index;
+        int ref = r/parts < c.nodes ? a.index : -1;
+        // A branch equation can sense an almost balanced bridge while
+        // every KCL row has order-one terms. Refine opposing voltage
+        // products unless a common coordinate already carries their
+        // difference. Keep the original branch residual and scale.
+        if (ref < 0 && contacts && a.product && j/parts < c.nodes && !drive[r] &&
+            std::abs(g*x[j]+a.product) <= 1e-10*std::abs(a.product) &&
+            (contacts->empty() || (*contacts)[j/parts] != (*contacts)[a.index/parts]))
+            sensor = true;
         if (j/parts < c.nodes && ref >= 0 && std::abs(x[j]-x[ref]) <= .25*std::abs(x[ref])) {
             a.coefficient.add(g);
             row.add(g*((x[j]-x[ref]) + (low(j)-low(ref))));
@@ -501,8 +511,9 @@ int defect(const Circuit& c, const Entries& matrix, const Vec& x, const Vec& tai
         if (cancelled && (failed || !scale))
             for (int k=0; k<parts; ++k)
                 for (const auto& a : rows[r+k].common)
-                    if (a.weight > scale) *cancelled = true;
+                    if (std::abs(a.product) > scale) *cancelled = true;
     }
+    if (cancelled && sensor && bad < 0) *cancelled = true;
     if (bad >= 0 || refine) {
         rhs.resize(x.size());
         for (size_t i=0; i<x.size(); ++i) rhs[i] = -rows[i].residual.value();
@@ -588,7 +599,7 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
         // error need not resolve its *reflected* wave, so let the caller
         // ask for one correction even when the ordinary test passes.
         bool cancelled = false;
-        int bad = defect<parts>(c,matrix,x,tail,drive,rhs,refine,&cancelled);
+        int bad = defect<parts>(c,matrix,x,tail,drive,rhs,refine,&cancelled,pass ? nullptr : &group);
         if (bad >= 0 && !pass && tie_idle<parts>(c,drive,x,tail))
             bad = defect<parts>(c,matrix,x,tail,drive,rhs,refine);
         if (pass < 4 && cancelled && (bad >= 0 || !pass)) {
