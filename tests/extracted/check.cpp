@@ -249,6 +249,22 @@ int main(int argc,char** argv) {
         }
     }
 
+    // The capacitor and age fit in double, but the reciprocal
+    // interpolation shift exceeds its range. Keep the wide solve.
+    if constexpr (std::numeric_limits<Real>::max_exponent>1024) {
+        double t=std::ldexp(1.,-1021);
+        std::vector<rc::Cap> c{{0,-1,t}};
+        rc::Metric model(c,1);
+        model.root_r={1};
+        rc::Snapshot field(model,1);
+        assert(field.add(0,{1},0));
+        struct Segment { double start,end; int id; Real slope; };
+        std::vector<Segment> segments{{0,t,0,Real(1)/t}};
+        Row lag;
+        Real error=field.solve(segments,t,32*rc::Metric::residual_eps,lag);
+        assert(error<1e-10L && std::abs(lag[0]+std::expm1(Real(-1)))<=error);
+    }
+
     // Two floating capacitor islands. Only y0, y2 and y4 change
     // a stored voltage. Reversing the plates leaves this unchanged.
     for (int reverse=0; reverse<2; ++reverse) {

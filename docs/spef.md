@@ -341,7 +341,9 @@ Mirch checks every DC return before applying this rule.
   projection. The dispatch message gives the largest order used.
 - `rc-snapshot` shares the state across many probes at a few common
   `at=` times. For example, [read all 646 receivers](../bench/spef/snapshot.md)
-  at the instant of a crosstalk violation. A trace, peak or crossing
+  at the instant of a crosstalk violation or [sample current in every
+  wire](../bench/spef/snapshot.md#all-taps-of-a-distributed-bus).
+  A trace, peak or crossing
   also needs the trajectory between those observations.
 - `rc-mesh` and `rc-mesh-krylov` handle loops and resistive terminations.
   This includes [supply grids with switching current loads](../bench/spef/README.md#check-a-distributed-supply-and-return).

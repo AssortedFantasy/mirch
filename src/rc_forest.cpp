@@ -713,12 +713,30 @@ struct Modes : rc::Metric {
     vector<Contact> contacts;
 
     bool prepare_contacts() {
-        size_t work=0, terms=0;
+        size_t terms=0;
+        if (mesh) {
+            size_t meters=std::count_if(group.probes.begin(),group.probes.end(),
+                                        [](const auto& p){return p.first.current;});
+            if (meters*(n+mesh->spokes.size())>64000000) return false;
+        }
         for (const auto& [pins,_]:group.probes) {
             auto& out=contacts.emplace_back();
             if (!pins.current) continue;
-            work+=n+(mesh ? mesh->spokes.size() : 0);
-            if (work>64000000) return false;
+            // A tree resistor has its own normalized drop. Include
+            // the signed fraction of each parallel device without
+            // sweeping the whole tree once per ammeter.
+            if (!mesh) {
+                for (auto [a,b,r]:pins.terms) {
+                    int i=tree[a].local,j=tree[b].local;
+                    if (i==j) continue;
+                    if (i>=0 && parent[i]==j) out.terms.emplace_back(i,root_r[i]/r);
+                    else if (j>=0 && parent[j]==i) out.terms.emplace_back(j,-root_r[j]/r);
+                    else return false;
+                }
+                terms+=out.terms.size();
+                if (terms>3000000) return false;
+                continue;
+            }
             Row g=sensor(pins);
             for (int i=0; i<n; ++i) if (g[i]) {
                 if (++terms>3000000) return false;
@@ -873,7 +891,9 @@ struct Modes : rc::Metric {
         // voltage at every tap is its rail voltage. The normalized
         // drive has support only at the roots. Avoid constructing a
         // full state per launch or pairing every launch with every tap.
-        const bool pads=!mesh && !group.sensing && group.loads.empty() && group.plates.empty();
+        bool pads=!mesh && group.loads.empty() && group.plates.empty();
+        if (pads && group.sensing) for (const auto& [p,_]:group.probes) if (p.current)
+            for (auto [a,b,r]:p.terms) if (tree[a].rail!=tree[b].rail) pads=false;
         vector<int> roots;
         if (pads) {
             for (int i=0;i<n;++i) if (parent[i]<0 && tree[rail[i]].drive) roots.push_back(i);
@@ -899,14 +919,25 @@ struct Modes : rc::Metric {
                     }
                 Excitation change{*this,&move}, variation{*this,&span};
                 for (auto& r:batch.checks) {
-                    auto [a,b,_]=group.probes[r.probe].first.terms.front();
+                    const auto& probe=group.probes[r.probe].first;
+                    if (probe.current) continue; // no DC drop within one rail
+                    auto [a,b,_]=probe.terms.front();
                     int u=tree[a].rail,v=tree[b].rail;
                     r.value=change(u)-change(v);
                     r.error=eps*(4+segments.size()+patterns.size())*(variation(u)+variation(v));
                 }
             }
         }
-        if (group.sensing && !prepare_contacts()) return false;
+        // A mesh can have a long elimination path for each meter.
+        // When storing all the adjoint rows costs too much, use the
+        // shared nodal field and charge for cancellation explicitly.
+        vector<int> depth;
+        if (group.sensing && !prepare_contacts()) {
+            if (!mesh) return false;
+            contacts.clear();
+            depth.assign(n,0);
+            mesh->depth(depth);
+        }
         rc::PlateLift plates;
         if (!plates.build(*this,group.plates)) return false;
         rc::Snapshot solve(*this,patterns.size());
@@ -938,13 +969,29 @@ struct Modes : rc::Metric {
             Row lag;
             Real error=solve.solve(segments,t,rounding,lag);
             if (!std::isfinite(error)) return false;
-            Row x=voltage(lag);
+            Row x=voltage(lag),uncertainty;
+            if (!depth.empty()) {
+                // B has nonnegative entries. B |lag| bounds the
+                // absolute work at each terminal. Include the longest
+                // rounded path and the final drop and division.
+                Row magnitude=lag;
+                for (auto& v:magnitude) v=std::abs(v);
+                uncertainty=voltage(magnitude);
+                for (int i=0;i<n;++i) uncertainty[i]*=2*eps*(8+depth[i]);
+            }
             for (auto& r:batch.checks) {
                 const auto& probe=group.probes[r.probe].first;
                 Spectrum state;
                 Real before=dc(probe,r.probe,0,state);
-                Real drop=probe.current ? contacts[r.probe].apply(lag) :
-                          difference(probe,x,Excitation{*this});
+                Real drop;
+                if (probe.current && depth.empty()) drop=contacts[r.probe].apply(lag);
+                else {
+                    drop=difference(probe,x,Excitation{*this});
+                    if (probe.current) for (auto [a,b,resistance]:probe.terms) {
+                        if (int j=tree[a].local;j>=0) r.error+=uncertainty[j]/std::abs(resistance);
+                        if (int j=tree[b].local;j>=0) r.error+=uncertainty[j]/std::abs(resistance);
+                    }
+                }
                 r.value=before+(r.value-drop);
                 Real tol=c.opt.atol*(probe.current ? 1e-3L : 1);
                 state.charge(r.error+error*readout_gain(probe)+

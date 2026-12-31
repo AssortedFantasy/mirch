@@ -79,6 +79,14 @@ every node. Each application of $X=I-2(I+M/s)^{-1}$ uses the same sparse
 factor of $G+C/s$ for that band. The source and receiver counts do
 not multiply the number of factorizations.
 
+The sparse factor and triangular solves normally use binary64, even
+when the rest of the calculation uses wider arithmetic. Compute
+$r=(I+M/s)y-b$ from the original circuit. A large residual gets a
+correction with the same factor. A difficult shift can use a wider
+factor where available. The residual of the **actual** candidate
+bounds the state error because the smallest eigenvalue of $I+M/s$
+is at least one. The refinement trigger never decides acceptance.
+
 ### Bounding a missed mode
 
 Write $u=t/s$, $P_u(x)=m(1-e^{-t/m})/s$. To bound the Chebyshev
@@ -120,6 +128,15 @@ pass its own error test before any result is returned. If that fails,
 the regular projection and transient paths remain available. The
 roundoff allowances are numerical estimates. The interval certificate
 in `skew` applies to its separate continuous search.
+
+On machines with a 53-bit `long double`, a two-word cosine transform
+keeps its internal roundoff below that of the samples and the final
+cast. An error of norm at most $u$ per sample stacks to at most
+$\sqrt{N}u$. The DCT has norm $\sqrt{2/N}$. Cauchy-Schwarz over the
+$N$ contractions then costs another $\sqrt{N}$. The total allowance
+therefore scales as $\sqrt{2N}u$. The factor of 24 machine epsilons
+in the sample allowance is an estimate for kernel evaluation,
+compensated summation and rounding, not a bound on every math library.
 
 ## Independent checks
 
@@ -163,12 +180,31 @@ OPENBLAS_NUM_THREADS=1 python3 bench/spef/stagger.py 192 260 --seed 104 \
   --snapshot-ps 184 --plates
 ```
 
+Add `--ammeters` to any of those commands to check every resistor,
+including the bypasses, in SPEF endpoint order. A tree branch reads
+directly from its signed normalized drop. When a mesh would need too
+many separate current projections, read from the common nodal field
+and include a rounding allowance based on $B|y|$ at both terminals.
+
 On Linux x86-64 the first deck at `01f7d48` exceeded a 45 s timeout.
-With shared age bands and sparse launches the simulator returned all
+With shared age bands and sparse launches `0fc2db6` returned all
 245,760 readings in 7.7 s including JSON. Generating the input through
 reading the output took 12.9 s. The largest difference was 14 fV.
 This is a synthetic bus. Its separability helps the independent check.
 Mirch sees individual R and C cards, without the lane structure.
+
+On Linux ARM64, alternating two builds on the same machine gave these
+medians over three CLI runs each. Both builds use the direct tree meter.
+Only the shifted solves change precision. One voltage and one current
+run shared the machine. The largest discrepancy is across all taps.
+
+| 240 × 1,024, 290 ps | Wide factor | Binary64 with residual check | Largest discrepancy |
+|---|---:|---:|---:|
+| Voltage | 44.2 s | 19.3 s | 14.3 fV |
+| Current | 44.6 s | 18.7 s | 19.1 fA |
+
+These timings include reading the deck and decoding the JSON output,
+excluding SPEF generation and the independent calculation.
 
 Two limits matter here. A typical local minimum-degree order on this
 grid needs more than a billion pair updates. If it exceeds the work or

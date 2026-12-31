@@ -11,12 +11,30 @@ class Snapshot {
     static constexpr int count=96;
     using Coeff=std::array<Real,count>;
     static constexpr Real eps=Metric::eps;
-    struct Table {
+    template<bool narrow> struct Table {
+        using Wide=detail::DoubleDouble;
+        using Weight=std::conditional_t<narrow,Wide,Real>;
         Coeff rate;
-        std::array<Coeff,count> transform;
+        std::array<std::array<Weight,count>,count> transform;
         Table() {
             // The argument of cos is an integer multiple of pi/(2N).
-            // Reduce modulo 2pi first, including at the high orders.
+            // On binary64-only machines keep a second word through
+            // the transform. Generate its cosines from one small
+            // angle. At N=96 the next Taylor term is below 1e-36.
+            std::array<Weight,4*count> grid;
+            if constexpr (narrow) {
+                Wide angle=Wide(std::numbers::pi,1.2246467991473532e-16)/(2*count);
+                Wide z=-angle*angle, term=1, cosine=1;
+                for (int k=2;k<=14;k+=2) {
+                    term=term*z/(k*(k-1));
+                    cosine+=term;
+                }
+                grid[0]=1;
+                grid[1]=cosine;
+                for (int j=2;j<4*count;++j) grid[j]=2*cosine*grid[j-1]-grid[j-2];
+            } else {
+                for (int j=0;j<4*count;++j) grid[j]=std::cos(pi*j/(2*count));
+            }
             for (int j=0;j<count;++j) {
                 // tan^2(theta/2) avoids cancellation at the two
                 // endpoints. Evaluate only in the first octant.
@@ -25,7 +43,25 @@ class Snapshot {
                 rate[j]=j<count/2 ? t*t : 1/(t*t);
                 for (int k=0;k<count;++k) {
                     int l=((2*j+1)*k)%(4*count);
-                    transform[k][j]=std::cos(pi*l/(2*count))*(k ? 2 : 1)/count;
+                    transform[k][j]=grid[l]*(k ? 2 : 1)/count;
+                }
+            }
+        }
+
+        void coefficients(const Coeff& samples,Coeff& out) const {
+            for (int k=0;k<count;++k) {
+                if constexpr (narrow) {
+                    Wide sum;
+                    for (int j=0;j<count;++j) sum+=transform[k][j]*samples[j];
+                    out[k]=double(sum);
+                } else {
+                    Real sum=0,tail=0;
+                    for (int j=0;j<count;++j) {
+                        Real x=transform[k][j]*samples[j], next=sum+x;
+                        tail+=Metric::remainder(sum,x,next);
+                        sum=next;
+                    }
+                    out[k]=sum+tail;
                 }
             }
         }
@@ -45,7 +81,6 @@ class Snapshot {
     size_t entries=0;
     const Metric& system;
     Mesh graph;
-    Mesh::Factor<Real> factor;
     Real error=0;
 
     static Real norm(const Row& a) {
@@ -71,7 +106,7 @@ class Snapshot {
     // corners here leaves just one vector-valued series per band.
     using Weights=std::map<int,Coeff>;
     int weights(Real s,std::span<const Ramp> ramps,Weights& columns) {
-        static const Table table;
+        static const Table<Metric::narrow> table;
         if (!(s>0 && std::isfinite(1/s))) return 0;
         Real variation=0;
         Row scales(drives.size()),envelope(system.n);
@@ -97,16 +132,7 @@ class Snapshot {
             const auto& low=compensation.at(id);
             Coeff samples;
             for (int j=0;j<count;++j) samples[j]=column[j]+low[j];
-            for (int k=0;k<count;++k) {
-                const auto& row=table.transform[k];
-                Real sum=0,tail=0;
-                for (int j=0;j<count;++j) {
-                    Real x=samples[j]*row[j], next=sum+x;
-                    tail+=std::abs(sum)>=std::abs(x) ? (sum-next)+x : (x-next)+sum;
-                    sum=next;
-                }
-                column[k]=sum+tail;
-            }
+            table.coefficients(samples,column);
         }
         // Separate uniform interpolation error and a working precision
         // allowance for scalar kernel evaluation and the transform.
@@ -114,13 +140,18 @@ class Snapshot {
         // assembled vector. Bound each component before taking its
         // norm. Distinct pads need not have collinear errors. Keep
         // the independent interpolation bound per input kernel.
-        Real allowance=variation*5e-16L+64*count*eps*norm(envelope);
+        // With the two-word DCT, its working-precision errors are
+        // at the samples and the final cast. The DCT has 2-norm
+        // sqrt(2/N), and summing N contractions costs sqrt(N)
+        // times the coefficient 2-norm (Cauchy-Schwarz).
+        Real scalar=Metric::narrow ? 24*std::sqrt(Real(2*count)) : 64*count;
+        Real allowance=variation*5e-16L+scalar*eps*norm(envelope);
         // Discard only a tail with small *total* norm. Every T_k(X)
         // has norm at most one, even on a floating capacitor island.
         // Charge the omitted terms on top of interpolation error.
         // Keep the truncation itself close to interpolation noise
         // even if the working-precision estimate is much larger.
-        Real budget=std::min(allowance,variation*(5e-16L+count*eps));
+        Real budget=variation*5e-16L+eps*norm(envelope);
         Real tail=0;
         int terms=count;
         while (terms>1) {
@@ -135,22 +166,76 @@ class Snapshot {
         return std::isfinite(error) ? terms : 0;
     }
 
+    // The dense separator work need only produce a candidate.
+    // Check it in the original coordinates, where the shifted
+    // inverse has norm <= 1. Use the same factor for a correction.
+    // A stiff or out-of-range shift can still use a wide factor.
+    struct Shift {
+        const Metric& system;
+        const Mesh& graph;
+        Real s;
+        Mesh::Factor<double> factor;
+        Mesh::Factor<Real> wide;
+        Vec input,guess,scratch;
+
+        Shift(const Metric& m,const Mesh& g,Real scale)
+            : system(m),graph(g),s(scale),input(m.n),guess(m.n),scratch(m.n) {}
+
+        bool promote() {
+            factor={};
+            return !Metric::narrow && graph.factor<Real>(wide,nullptr,1/s);
+        }
+
+        bool build() {
+            return (1/s<=std::numeric_limits<double>::max() &&
+                    graph.factor<double>(factor,nullptr,double(1/s))) || promote();
+        }
+
+        Real solve(const Row& a,Row& x,Row& y) {
+            auto residual=[&] {
+                system.voltage(y,x);
+                Row r=system.residual(y,x,-s);
+                for (int i=0;i<system.n;++i) r[i]=r[i]/s-a[i];
+                return r;
+            };
+            Real scale=norm(a);
+            if (wide.root.empty()) {
+                std::copy(a.begin(),a.end(),input.begin());
+                system.shifted(graph,factor,input,scratch,guess);
+                std::copy(guess.begin(),guess.end(),y.begin());
+                Row r=residual();
+                Real res=norm(r);
+                // These thresholds only choose the arithmetic. The
+                // measured residual always enters the error account.
+                if (res>scale*1e-16L) {
+                    std::copy(r.begin(),r.end(),input.begin());
+                    system.shifted(graph,factor,input,scratch,guess);
+                    for (int i=0;i<system.n;++i) y[i]-=guess[i];
+                    res=norm(residual());
+                }
+                if (Metric::narrow || res<=32*std::numeric_limits<double>::epsilon()*scale)
+                    return res+4*eps*scale;
+                if (!promote()) return infinity;
+            }
+            system.shifted(graph,wide,a,x,y);
+            return norm(residual())+4*eps*scale;
+        }
+    };
+
     // X=I-2(I+M/s)^-1 is a contraction. An error in recurrence
     // row k amounts to perturbing coefficient k. It reaches the
     // answer through T_k(X), also a contraction. Check every solve
     // on the original capacitor stencil, including both plates.
     bool clenshaw(Real s,const Weights& columns,int terms,Row& lag,Real rounding) {
-        if (!graph.factor<Real>(factor,nullptr,1/s)) return false;
+        Shift shift(system,graph,s);
+        if (!shift.build()) return false;
         const int n=system.n;
-        Row a(n),b(n),y(n),x(n),work(n);
+        Row a(n),b(n),y(n),x(n),work(n),low(Metric::narrow ? n : 0);
         for (int k=terms-1;k>=0;--k) {
             Real mult=k ? 2 : 1;
             if (k!=terms-1) {
-                system.shifted(graph,factor,a,x,y);
-                system.voltage(y,x);
-                Row residual=system.residual(y,x,-s);
-                for (int i=0;i<n;++i) residual[i]=residual[i]/s-a[i];
-                Real local=norm(residual)+4*eps*norm(a);
+                Real local=shift.solve(a,x,y);
+                if (!std::isfinite(local)) return false;
                 for (int i=0;i<n;++i) work[i]=std::abs(y[i]);
                 system.voltage(work,x);
                 system.mass<true>(x,work);
@@ -167,11 +252,18 @@ class Snapshot {
                 const auto& d=drives[id];
                 for (size_t j=0;j<d.index.size();++j) {
                     Real value=c*d.value[j];
-                    b[d.index[j]]+=value;
-                    work[d.index[j]]+=std::abs(value);
+                    int i=d.index[j];
+                    Real sum=b[i]+value;
+                    if constexpr (Metric::narrow) low[i]+=Metric::remainder(b[i],value,sum);
+                    b[i]=sum;
+                    work[i]+=std::abs(value);
                 }
             }
-            error+=(4+columns.size())*eps*norm(work);
+            if constexpr (Metric::narrow) for (int i=0;i<n;++i) {
+                b[i]+=low[i];
+                low[i]=0;
+            }
+            error+=(Metric::narrow ? 6 : 4+columns.size())*eps*norm(work);
             if (!std::isfinite(error)) return false;
             b.swap(a);
         }

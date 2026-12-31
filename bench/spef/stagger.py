@@ -80,10 +80,15 @@ def circuit(args, wire, ohms, edges, samples):
         rows.append(f"{name} pulse({lo} {hi} {t}p {width}p {width}p 1n 2n)")
     rows.append(".tran to=300p")
     if args.snapshot_ps:
-        for i in range(args.lanes):
-            for j in range(1, args.sections+1):
-                node = f"y{i}" if j == args.sections else f"Xwire.{wire.nodes[f'd{i}:{j}']}"
-                rows.append(f".measure x{i}_{j} v({node}) at={args.snapshot_ps}p")
+        if args.ammeters:
+            for card in wire.components:
+                if card.name.startswith("R"):
+                    rows.append(f".measure i{card.line} i(Xwire.{card.name}) at={args.snapshot_ps}p")
+        else:
+            for i in range(args.lanes):
+                for j in range(1, args.sections+1):
+                    node = f"y{i}" if j == args.sections else f"Xwire.{wire.nodes[f'd{i}:{j}']}"
+                    rows.append(f".measure x{i}_{j} v({node}) at={args.snapshot_ps}p")
         return "\n".join(rows)+"\n.end\n"
     victim = f"v(y{args.lanes//2})"
     rows += [f".measure v{k} {victim} at={t}p" for k, t in enumerate(samples)]
@@ -168,6 +173,30 @@ def predict(args, ohms, edges, samples):
     return np.array(expected)
 
 
+def ammeters(args, wire, edges, target, actual):
+    # Compute I from the independent nodal solution in the original
+    # SPEF orientation, including bypasses and the pad-to-line contact.
+    def potential(node):
+        if node.startswith("d"):
+            lane, section = map(int, node[1:].split(":"))
+            return target[lane, section-1]
+        lane = int(node[1:])
+        if node.startswith("y"):
+            return target[lane, -1]
+        if args.current or args.plates:
+            return 0.
+        t, w, sign = edges[lane]
+        return int(sign < 0)+sign*min(1., max(0., (args.snapshot_ps-t)/w))
+
+    cards = [c for c in wire.components if c.name.startswith("R")]
+    measured = np.array([actual[f"i{c.line}"] for c in cards])
+    expected = np.array([(potential(c.a)-potential(c.b))/c.value for c in cards])
+    k = int(np.argmax(abs(measured-expected)))
+    return dict(snapshot_ps=args.snapshot_ps, observations=len(cards), worst_line=cards[k].line,
+                measured_A=measured[k], reference_A=expected[k],
+                worst_A=float(np.max(abs(measured-expected))))
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("lanes", type=int)
@@ -178,6 +207,7 @@ def main():
     drive.add_argument("--current", action="store_true", help="inject at the far ends")
     drive.add_argument("--plates", action="store_true", help="switch outside capacitor plates")
     cli.add_argument("--snapshot-ps", type=float, help="check every bus node at a common time (ps)")
+    cli.add_argument("--ammeters", action="store_true", help="check every resistor current at --snapshot-ps")
     cli.add_argument("--mesh", action="store_true", help="add longitudinal bypasses")
     cli.add_argument("--save", type=Path, help="new folder for the SPEF and native replay")
     cli.add_argument("--timeout", type=float, default=60.)
@@ -186,6 +216,8 @@ def main():
         cli.error("use 2..240 lanes and 2..1024 sections")
     if args.snapshot_ps is not None and not 0 < args.snapshot_ps <= 300:
         cli.error("request a snapshot time in (0,300] ps")
+    if args.ammeters and not args.snapshot_ps:
+        cli.error("--ammeters requires --snapshot-ps")
     start = time.perf_counter()
     ohms = [(1+.13*(i%4))*900/args.sections for i in range(args.lanes)]
     samples = [5, 10, 15, 20, 30, 50, 80, 125, 170, 240, 290]
@@ -205,28 +237,31 @@ def main():
         raise RuntimeError(proc.stderr or proc.stdout[:600])
     row = json.loads(proc.stdout)
     actual = {k: r["value"] for k, r in row["results"].items()}
-    if args.snapshot_ps:
-        measured = np.array([[actual[f"x{i}_{j}"] for j in range(1, args.sections+1)]
-                             for i in range(args.lanes)])
-    else:
-        measured = np.array([actual[f"v{i}"] for i in range(len(samples))])
     end = time.perf_counter()
     expected = predict(args, ohms, edges, samples)
-    worst = float(np.max(np.abs(expected-measured)))
-    if args.snapshot_ps:
-        i, j = map(int, np.unravel_index(np.abs(expected-measured).argmax(), expected.shape))
-        details = dict(snapshot_ps=args.snapshot_ps, observations=measured.size,
+    if args.ammeters:
+        details = ammeters(args, wire, edges, expected, actual)
+        worst = details["worst_A"]
+    elif args.snapshot_ps:
+        measured = np.array([[actual[f"x{i}_{j}"] for j in range(1, args.sections+1)]
+                             for i in range(args.lanes)])
+        error = np.abs(expected-measured)
+        i, j = map(int, np.unravel_index(error.argmax(), error.shape))
+        worst = float(error.max())
+        details = dict(snapshot_ps=args.snapshot_ps, observations=measured.size, worst_V=worst,
                        worst_lane=i, worst_section=j+1, measured_V=measured[i, j], reference_V=expected[i, j])
     else:
+        measured = np.array([actual[f"v{i}"] for i in range(len(samples))])
+        worst = float(np.max(np.abs(expected-measured)))
         details = dict(crest_V=actual["crest"], dip_V=actual["dip"], samples_ps=samples,
-                       measured_V=measured.tolist(), reference_V=expected.tolist())
+                       measured_V=measured.tolist(), reference_V=expected.tolist(), worst_V=worst)
     print(json.dumps(dict(lanes=args.lanes, sections=args.sections, seed=args.seed,
                           mesh=args.mesh, current=args.current, plates=args.plates, method=row["stats"]["method"],
                           dispatch=row["stats"].get("dispatch"), steps=row["stats"]["steps"],
-                          elapsed_s=end-start, solve_s=end-launch, **details, worst_V=worst)))
-    if not math.isfinite(worst) or worst > 1e-5 or (
-            row["stats"]["method"].startswith("rc-") and worst > 1e-8):
-        raise SystemExit("voltage discrepancy against the tensor-product control")
+                          elapsed_s=end-start, solve_s=end-launch, **details)))
+    budget = 1e-8 if row["stats"]["method"].startswith("rc-") else 1e-5
+    if not math.isfinite(worst) or worst > budget*(1e-3 if args.ammeters else 1):
+        raise SystemExit("discrepancy against the tensor-product control")
 
 
 if __name__ == "__main__":

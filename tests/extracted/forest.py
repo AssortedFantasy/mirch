@@ -877,6 +877,7 @@ Cm y z 50f
     for j, t in enumerate((267.123, 400)):
         for i in range(lanes):
             bus.append(f".measure at{j}y{i} v(y{i},ref) at={t}p")
+            bus.append(f".measure at{j}r{i} i(R{i}) at={t}p")
     data = solve("\n".join(bus)+"\n", "--extract")
     assert data["stats"]["method"] == "rc-snapshot", data["stats"]
     for j, t in enumerate((267.123, 400)):
@@ -886,6 +887,10 @@ Cm y z 50f
         mean = math.fsum(data["results"][f"at{j}y{i}"]["value"] for i in range(lanes))/lanes
         target = math.fsum(common(t-1-2*i) for i in range(lanes))/lanes
         assert abs(mean-target) < 1e-12, (t, mean, target)
+        for i in range(lanes):
+            pad = min(1., max(0., (t-1-2*i)/.5))
+            expected = (pad-data["results"][f"at{j}y{i}"]["value"])/1000
+            check(data["results"], f"at{j}r{i}", "A", expected, 1e-15)
 
     # KCL fixes the difference on the last arm at R*i, even with a
     # moving hub. A purely algebraic differential observation must
