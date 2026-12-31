@@ -76,7 +76,9 @@ print(time[-1], voltage[-1])  # 5 µs, about 48.77 mV
 ```
 
 By default the columns contain accepted sample times, then the **signals** of
-selected primitive observations. Here the signal of a crossing is a
+selected primitive observations. Pass their names in `probes`, for
+example `probes=["high"]` for the high crossing of `v(out)` in
+`examples/filter.mi`. Here the signal of a crossing is a
 voltage and the signal of a charge integral is a current. `statuses`
 describes the original scalar measurements over the full experiment.
 By default a time window filters output samples only. The

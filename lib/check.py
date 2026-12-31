@@ -21,6 +21,7 @@ def fails(fn, code=None):
         fn()
     except NativeError as e:
         assert (code is None or e.code == code) and e.message, e
+        return e.message
     else:
         raise AssertionError("expected an error")
 
@@ -115,6 +116,8 @@ def waveform():
         fails(lambda: f.trace(p, max_rows=1), "E_TRACE")
         fails(lambda: f.trace(p, window=(2e-6, 1e-6)), "E_WINDOW")
         fails(lambda: f.trace(p, probes=["rise"]), "E_PROBE")
+        hint = fails(lambda: f.trace(p, probes=["v(out)"]), "E_PROBE")
+        assert "by name" in hint and "use low" in hint, hint
         uniform = f.trace(p, points=41, window=(1e-6, 3e-6))
         assert uniform.samples.shape == (41, 3)
         for k, t in enumerate(uniform.column("time")):

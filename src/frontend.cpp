@@ -157,7 +157,16 @@ int BoundCase::observation(const string& name) const {
     const auto& queries = circuit().queries;
     for (size_t i=0; i<queries.size(); ++i)
         if (key(queries[i].name) == wanted) return static_cast<int>(i);
-    throw Error("E_PROBE", "Unknown observation " + name);
+    string hint;
+    if (name.find('(')!=string::npos) {
+        hint = ". Select an observation by name.";
+        for (const auto& q : queries) {
+            if (key(q.probe)!=wanted) continue;
+            hint += " For " + name + " use " + q.name + ".";
+            break;
+        }
+    }
+    throw Error("E_PROBE", "Unknown observation " + name + hint);
 }
 
 double BoundCase::quantity(const string& literal, mi::Dimension dim, std::string_view label) const {

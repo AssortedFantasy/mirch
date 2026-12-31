@@ -223,6 +223,8 @@ class NativeSession:
     def trace(self, x, *, probes=None, window=None, max_rows=1_000_000, points=None):
         """Record accepted samples in an optional inclusive window in seconds.
 
+        probes selects declared observation names (defaults to outputs).
+        Each column records the observation's underlying signal.
         For passive RC extractions, points=N instead evaluates N equally
         spaced points on the continuous solution, including both endpoints.
         """
