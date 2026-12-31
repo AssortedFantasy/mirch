@@ -316,12 +316,16 @@ struct Problem {
                     const auto& pins = d->physics->resolved_pins;
                     int p = pins[0], m = pins[1];
                     if (!fixed(p,m)) {
-                        if (d->physics->guarded) return false;
-                        Vec scratch, distances;
                         auto law = d->physics->model->build.target<BehaviorLaw>();
+                        if (law->dynamic_condition) return false;
+                        Vec scratch, distances;
                         double value = law->sample(*d->physics,arrival->left,nullptr,0,scratch,distances);
                         double held = get(arrival->left,p)-get(arrival->left,m);
                         double round = 64*std::numeric_limits<double>::epsilon()*(std::abs(value)+std::abs(held));
+                        // The scalar replay and a compiled KVL stamp can round
+                        // a nearly cancelled output differently. Apply the same
+                        // voltage residual floor as the held row below.
+                        if (!law->piecewise_constant()) round += 1e-12;
                         if (!(std::abs(value-held) <= round)) return false;
                         double cap = std::max(scale[network.find(p+1).root],scale[network.find(m+1).root]);
                         int k = network.join(*d,held);

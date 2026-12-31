@@ -53,6 +53,29 @@ R1 r 0 1k
         assert math.isclose(result["init"], -.006, rel_tol=1e-10), result
         assert math.isclose(result["final"], 3.006, rel_tol=1e-10), result
 
+    # A bound in the integrand still leaves a continuous phase. On
+    # release both integral rates drive the gate, then the clamp holds
+    # still. The 3 fF gate gains 0.8 V, including the first instant.
+    stages = ["Bphase phase 0 V={idt(1Meg*limit(v(ctrl),-.5,2)) + idt(1Meg,.2)}",
+              "Bgate gate 0 V={min(v(phase),1)}"]
+    for order in (stages, reversed(stages)):
+        result = solve("\n".join(order) + """
+V1 ctrl 0 1
+M1 0 gate 0 0 n
+.model n nmos (level=1 vto=.3 kp=100u cgs=2f cgd=1f)
+R1 n 0 10k
+.ic v(n)=.6
+.tran to=.8u maxstep=10n method=sdirk2
+.measure initial i(Bgate) at=0
+.measure early i(Bgate) at=.2u
+.measure late i(Bgate) at=.6u
+.measure area i(Bgate) integral
+""")
+        for key in ("initial", "early"):
+            assert math.isclose(result[key], -6e-9, rel_tol=1e-10), result
+        assert abs(result["late"]) < 1e-18, result
+        assert math.isclose(result["area"], -2.4e-15, rel_tol=1e-10), result
+
     # The inactive arm accumulates -0.5 us before the 1 us crossing.
     cap = """V1 in 0 PWL(0 0 2u 2)
 B1 out 0 V={%s}

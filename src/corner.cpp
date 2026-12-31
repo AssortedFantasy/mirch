@@ -189,7 +189,7 @@ struct SlopeCorners::Cutset {
 SlopeCorners::~SlopeCorners() = default;
 
 SlopeCorners::SlopeCorners(const Circuit& c, vector<int>* mapping, Use use)
-    : circuit(c), given(c.opt.given) {
+    : circuit(c), given(c.opt.given || c.prebias.release_at_zero) {
     // Stage quadrature integrates the raw displacement current. A
     // current integral alone does not need instantaneous interpolation.
     bool stage_charge = use == Use::StageCharge;
@@ -678,7 +678,10 @@ void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_ad
         case Kind::I: i |= d.source.wave != Wave::DC; break;
         case Kind::Physics:
             if (behavioral_voltage(d)) {
-                if (stage_adjoint || d.physics_count || !d.physics->current_inputs.empty()) return;
+                if (stage_adjoint || !d.physics->current_inputs.empty()) return;
+                if (d.physics_count && (mapping || std::ranges::any_of(
+                        d.physics->model->build.target<BehaviorLaw>()->states,
+                        &BehaviorLaw::State::differentiate))) return;
                 // Voltage knots use one-sided branches when projecting
                 // current. Phase and factor probes merely split trials.
                 if (d.physics->model->build.target<BehaviorLaw>()->unlatched_condition) return;
@@ -1038,7 +1041,14 @@ void SlopeCorners::Boundary::solve_slopes(double t, const Vec& x, Stats& stats, 
         // the explicit time partial cancels except on release from DC.
         for (auto& [d,row,columns,slope] : laws) {
             slope.evaluate(*d,x,t);
-            if (!jump || t == 0) rhs[row] += slope.value[slope.clock];
+            if (!jump || t == 0) {
+                rhs[row] += slope.value[slope.clock];
+                if (d->physics_count) {
+                    const auto& states = d->physics->model->build.target<BehaviorLaw>()->states;
+                    for (size_t i=0; i<states.size(); ++i)
+                        rhs[row] += slope.value[slope.partial[columns.size()+i]] * slope.value[states[i].input];
+                }
+            }
             for (size_t i=0; i<columns.size(); ++i) if (columns[i] >= 0)
                 matrix.push_back({row,columns[i],-slope.value[slope.partial[i]]});
         }

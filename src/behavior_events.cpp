@@ -780,6 +780,10 @@ double BehaviorEvents::boundary(const Vec& x, const Vec& first, const Vec& last,
             if (event >= target) continue;
             Bracket candidate;
             if (g.slot >= 0 && event > t && g.surface == BehaviorLaw::Surface::Knot) {
+                // A continuous knee can use the rounded root itself.
+                // Reserving an extra clock tick for a strict predicate
+                // can overshoot the held voltage by an entire slew*tick.
+                event = std::nextafter(event,t);
                 double left = t;
                 if (bracket.monitor == &m && bracket.index == j && bracket.begin == t &&
                     bracket.left < end) left = bracket.left;
