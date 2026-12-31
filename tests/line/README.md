@@ -30,6 +30,11 @@ experiment](../../lab/channel/network.md) reads a circuit through
 `inspect`, bounds reflections over arbitrary words and emits the
 worst witnesses as native transient decks.
 
+Window and event measurements use the same sampled meter on the
+piecewise-linear path. Adding an average of a voltage source current
+to a resistively terminated cascade preserves its reflection events.
+Use `--generic` to compare with the SDIRK2 propagation path.
+
 ## Transient sensitivities
 
 For fixed samples and integrals of voltages or solved branch currents,

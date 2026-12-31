@@ -158,7 +158,12 @@ Results simulate(const Circuit& c, const Request& request, RunStats& stats) {
         if (!request.races.empty())
             throw Error("E_RACE", "Window and event samples need a measured trajectory. Run --race separately.");
         Request sampled = request;
-        if (sampled.strategy != Strategy::StageCharge) sampled.strategy = Strategy::Generic;
+        // The line event solver emits every PWL corner on one time grid
+        // through the same meter. Even an average of a branch current is
+        // exact there. Respect explicit --generic and SDIRK2 requests.
+        if (sampled.strategy != Strategy::StageCharge &&
+            !(sampled.strategy == Strategy::Auto && has_line(c)))
+            sampled.strategy = Strategy::Generic;
         return local(c,sampled,stats);
     }
     if (!c.prebias && c.nodeset.empty() && !has_device_current(c) && request.strategy == Strategy::Auto &&

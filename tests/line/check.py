@@ -199,6 +199,13 @@ Rl f 0 144.026
     check(result, "back", .5)
     check(result, "far", 2/3)
     check(result, "supply", -1/216.039)
+    # An observed branch-current average still has a piecewise-linear
+    # waveform. Until the first return, the matched source drives 2 Z.
+    observed = run(deck + ".measure mean i(Vdrive) avg from=40p to=80p\n")
+    assert observed["stats"]["method"] == "line-pwl", observed
+    assert observed["stats"]["steps"] == result["stats"]["steps"]
+    check(observed, "supply", -1/216.039)
+    check(observed, "mean", -.5/(2*72.013))
     # A small impedance step still produces a real first reflection.
     # Adding a shunt produces a larger one of the opposite sign.
     short = deck.split(".tran")[0]
