@@ -70,6 +70,12 @@ Keep the `fb_` names private. Only the generated source may use command
 parameters, and only the transient stop may use `fb_stop`. Reusing a
 future command as a component value could change the past.
 
+Use a fixed maximum step, for example `.tran to={fb_stop} maxstep=20n`.
+A positional `.tran 200n {fb_stop}` can change the integration limit from
+20 ns to 40 ns as the horizon grows from 1 µs to 2 µs. The replay checks
+the effective limit in each record before comparing earlier decisions.
+It still requires every earlier reading to agree exactly.
+
 ## When prediction helps
 
 The default `lookahead=1` solves through the next tick. With a longer

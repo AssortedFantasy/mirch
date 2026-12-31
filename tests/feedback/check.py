@@ -168,6 +168,20 @@ class FeedbackTest(unittest.TestCase):
             self.assertEqual(run.answer.status("never"), "no_crossing_in_window")
             self.assertEqual(run.answer.value("fb_y6", "V"), run.samples[-1].value)
 
+    def test_moving_step_limit(self):
+        deck = circuit().replace(".tran to={fb_stop} maxstep=80u rtol=1e-6 atol=1e-8",
+                                 ".tran 200u {fb_stop}")
+        with self.plant(deck) as rc:
+            with self.assertRaisesRegex(ValueError, r"maxstep changed .*to=\{fb_stop\} maxstep="):
+                regulate(rc)
+            with self.assertRaisesRegex(ValueError, "maxstep changed"):
+                DRIVE.run(rc, probe="v(y)", unit="V", decide=lambda _: 0, lookahead=3)
+            # A positional output interval below every horizon's limit
+            # or an explicit override both keep the integration bound fixed.
+            fixed = regulate(rc.edit("tran.maxstep", "10u"))
+        with self.plant(deck.replace("200u", "10u")) as steady:
+            self.assertEqual(regulate(steady).samples, fixed.samples)
+
     def test_future_dependency(self):
         # Removing a hold knot leaves the controller reading a chord that
         # extends into the next interval.

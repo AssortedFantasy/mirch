@@ -132,9 +132,11 @@ class PwlDrive:
         for field, setting in self._clock():
             design = design.edit(field, setting)
         calls = steps = discarded = 0
+        maxstep = None
         if initial_reading is None:
             held = tuple(Sample(t, self.initial_drive, 0.) for t in (0., self.period))
             answer = _replay(design, held, probe)
+            maxstep = answer.row["record"]["experiment"]["maxstep"]
             initial_reading = _reading(answer, "fb_y0", unit, 0.)
             calls = 1
             steps = answer.row["stats"]["steps"]
@@ -151,6 +153,14 @@ class PwlDrive:
                 trial += (Sample(i * self.period, command, estimate),)
 
             answer = _replay(design, trial, probe)
+            # A positional .tran can derive maxstep from the moving
+            # horizon, changing earlier integration intervals on replay.
+            limit = answer.row["record"]["experiment"]["maxstep"]
+            if maxstep is not None and maxstep != limit:
+                raise ValueError(f"Feedback maxstep changed from {maxstep} to {limit} s "
+                                 f"at tick {end}. Use .tran to={{fb_stop}} maxstep=... "
+                                 "with a fixed step limit for every replay.")
+            maxstep = limit
             calls += 1
             steps += answer.row["stats"]["steps"]
 
