@@ -282,6 +282,25 @@ Iload a b pulse(1m 11m 10p 1p 1p 100p 1n)
     check(joined["results"], "b", "V", 2*delta, 1e-11)
     check(joined["results"], "ba", "V", 3*delta, 1e-11)
 
+    # 100 aA in parallel with cancelling ampere-scale sources. The
+    # 1.5 A ramp also tests normalization by a nonbinary mantissa.
+    small = """I1 0 x pwl(0 1 1 2)
+Is 0 x pwl(0 1e-16 1 2e-16)
+I2 0 x pwl(0 .5 1 1)
+I3 x 0 pwl(0 1.5 1 3)
+R1 x 0 1e15
+C1 x 0 1f
+.tran to=3
+.measure dc v(x) at=0
+.measure ramp v(x) at=1
+.measure hold v(x) at=3
+"""
+    row = solve(small, "--extract")
+    assert row["stats"]["method"] == "rc-forest", row
+    check(row["results"], "dc", "V", .1, 1e-13)
+    check(row["results"], "ramp", "V", .1*(1+math.exp(-1)), 1e-13)
+    check(row["results"], "hold", "V", .2+.1*math.expm1(-1)*math.exp(-2), 1e-13)
+
     # Monitor both a known rail and its drop without adding the
     # other supply branches to the solve. An independent input pad
     # changes inside the measurement window, but drives no loads.

@@ -356,9 +356,18 @@ struct Modes : rc::Metric {
     // The conductance term at a driven terminal is g*V. For a
     // resistor mesh the DC profile need not equal any single rail.
     template<class V,class I> void bias(V voltage_at,I current_at,Row& step,Row& drive) const {
+        // A small injection can sit between cancelling rail and load
+        // currents many orders larger. Sum the physical RHS before
+        // taking it into conductance coordinates.
+        Row tail(mesh || !group.loads.empty() ? n : 0);
+        auto add=[&](int i,Real x) {
+            Real a=drive[i], next=a+x;
+            tail[i]+=std::abs(a)>=std::abs(x) ? (a-next)+x : (x-next)+a;
+            drive[i]=next;
+        };
         if (mesh) {
             for (const auto& w:group.wires)
-                if (w.rail>=0) drive[w.a]+=w.g*voltage_at(w.rail);
+                if (w.rail>=0) add(w.a,w.g*voltage_at(w.rail));
         } else if (group.loads.empty()) {
             for (int i=0; i<n; ++i) {
                 step[i]=parent[i]>=0 ? step[parent[i]] : voltage_at(rail[i]);
@@ -372,9 +381,10 @@ struct Modes : rc::Metric {
         for (size_t j=0; j<group.loads.size(); ++j) {
             auto [a,b,d]=group.loads[j];
             Real i=current_at(j,*d);
-            if (a>=0) drive[a]-=i;
-            if (b>=0) drive[b]+=i;
+            if (a>=0) add(a,-i);
+            if (b>=0) add(b,i);
         }
+        for (int i=0; i<n; ++i) drive[i]+=tail[i];
         transpose(drive);
         Metric::voltage(drive,step);
     }
@@ -509,6 +519,14 @@ struct Modes : rc::Metric {
                 pattern.add(d,start,rail_id==d.pin[0] ? 1 : -1);
             }
             for (const auto& load:group.loads) pattern.add(*load.source,start,1);
+            // Preserve exact cancellation of synchronized injections.
+            // Dividing 1 and .5 by a common 1.5 before summing can
+            // leave a false sensor current in a high-impedance region.
+            if (!group.loads.empty() && pattern.scale) {
+                auto& r=pattern.largest;
+                r.delta=std::copysign(std::scalbn(Real(1),std::ilogb(r.delta)),r.delta);
+                pattern.scale=r.delta/r.width;
+            }
             if (!std::isfinite(pattern.scale)) return false;
             int id=-1;
             if (pattern.scale) {
