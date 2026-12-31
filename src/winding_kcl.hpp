@@ -4,6 +4,7 @@
 #include "junction_diode.hpp"
 #include "node_groups.hpp"
 #include "system.hpp"
+#include "wide_float.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -103,4 +104,76 @@ inline void winding_increments(const Entries& kcl, const Vec& dx, Vec& rhs) {
     for (auto [i,j,v] : kcl) rhs[i]-=v*dx[j];
 }
 
+// On a shunted winding an ulp of absolute drive or winding current
+// can generate R*ulp(I) of false terminal voltage. Between source knots
+// KCL gives G*dv + di = h*I'. Use it for the correction only, preserving
+// the absolute endpoint tests. Restrict this to fixed passive networks
+// so that no stored charge or switch event can alter these rows.
+class DrivenWindingKCL {
+    struct Row {
+        int node;
+        vector<std::pair<const Source*,double>> drives;
+        vector<std::pair<int,double>> terms;
+    };
+    vector<Row> rows;
+
+public:
+    explicit DrivenWindingKCL(const Circuit& c) {
+        if (!winding_storage_only(c) || std::none_of(c.devices.begin(),c.devices.end(),
+                [](const Device& d) { return d.kind==Kind::I && d.source.wave!=Wave::DC; })) return;
+        NodeGroups paths(c.nodes+1);
+        struct Pins { bool winding=false, resistance=false, ramp=false; int row=-1; };
+        vector<Pins> pins(c.nodes);
+        for (const auto& d : c.devices) {
+            if (d.kind==Kind::K) continue;
+            if (d.model.relay || (d.kind==Kind::R && d.value<=0) ||
+                (d.kind==Kind::L && d.source.wave!=Wave::DC) || d.source.wave==Wave::Sin) return;
+            if (d.kind==Kind::R || d.kind==Kind::V) paths.join(d.pin[0]+1,d.pin[1]+1);
+            for (int i : {d.pin[0],d.pin[1]}) if (i>=0) {
+                auto& p=pins[i];
+                p.winding |= d.kind==Kind::L;
+                p.resistance |= d.kind==Kind::R;
+                p.ramp |= d.kind==Kind::I && d.source.wave!=Wave::DC;
+            }
+        }
+        for (int i=0; i<c.nodes; ++i) {
+            auto& p=pins[i];
+            if (!p.winding || !p.resistance || !p.ramp || paths.find(i+1)) continue;
+            p.row=rows.size();
+            rows.push_back({i,{},{}});
+        }
+        for (const auto& d : c.devices) if (d.kind!=Kind::K) {
+            for (int k : {0,1}) if (int i=d.pin[k]; i>=0 && pins[i].row>=0) {
+                auto& r=rows[pins[i].row];
+                double sign=k ? 1. : -1.;
+                if (d.kind==Kind::I) r.drives.emplace_back(&d.source,sign);
+                else if (d.branch>=0) r.terms.emplace_back(d.branch,sign);
+                else {
+                    r.terms.emplace_back(i,-1/d.value);
+                    if (d.pin[1-k]>=0) r.terms.emplace_back(d.pin[1-k],1/d.value);
+                }
+            }
+        }
+    }
+
+    // The resistive path to a reference makes these voltages continuous
+    // even at a change in drive slope. Two settled stages can miss a
+    // fast but resolvable transient if mistaken for an algebraic jump.
+    void continuous(vector<bool>& dynamic) const {
+        for (const auto& r : rows) dynamic[r.node]=true;
+    }
+
+    void clear(Vec& rhs) const {
+        for (const auto& r : rows) rhs[r.node]=0;
+    }
+
+    void apply(Vec& rhs, const Vec* dx, double t, double h) const {
+        for (const auto& r : rows) {
+            detail::ProductSum sum{0};
+            for (auto [source,sign] : r.drives) sum.add(sign*h*source->right_slope(t));
+            if (dx) for (auto [j,v] : r.terms) sum.product(v,(*dx)[j]);
+            rhs[r.node]=sum.value();
+        }
+    }
+};
 } // namespace mirch

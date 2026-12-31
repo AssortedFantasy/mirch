@@ -124,6 +124,7 @@ class Integrator {
     StageCharge* charge;
     const SlopeCorners* cutset = nullptr;
     Entries branch_kcl = winding_branch_kcl(c);
+    DrivenWindingKCL driven_kcl{c};
     // An RC filter with a weak neutral return can carry large winding
     // currents. KCL summed over the filter cancels every internal branch.
     // Correct its sum using changes from the accepted point, so one ulp
@@ -855,6 +856,8 @@ class Integrator {
             first[i] = gamma * forcing[i];
         }
         correct(first);
+        driven_kcl.apply(first,nullptr,t,gamma*(end-t));
+        driven_kcl.apply(last,nullptr,t,end-t);
         if (driven.active()) driven.lift(first,last,t,end,alpha);
         if (cutset) cutset->current_constraints(first,nullptr,1/alpha);
         {
@@ -1162,6 +1165,7 @@ class Integrator {
             if (try_average || end-t <= std::sqrt(eps)*t)
                 winding_increments(branch_kcl,dx,rhs);
             if (!filters.empty()) filter_increments(dx);
+            driven_kcl.apply(rhs,&dx,t,(second ? 1 : gamma)*(end-t));
             // Modified Newton within this attempted step only. The two
             // stages have identical alpha. When Q depends explicitly on t,
             // never reuse a tangent across distinct stage times (t0 -> t1 -> t2).
@@ -1918,6 +1922,7 @@ public:
         if (allow_jump) {
             std::fill(dynamic.begin(), dynamic.end(), false);
             for_each_dq(sys, [&](int, int col, double) { dynamic[col] = true; });
+            driven_kcl.continuous(dynamic);
         }
         double error = 0;
         // Compare once per test family, outside the per-node reductions.

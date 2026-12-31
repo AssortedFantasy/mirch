@@ -51,6 +51,24 @@ sources and level 1 channels with continuous terminal differences have
 no instantaneous change in their static current. For inductive jumps
 these devices must lie inside a contracted island for this shortcut.
 
+## A continuous attosecond transient
+
+A 1 µH winding in parallel with 1 TΩ obeys
+`(L/R) dv/dt + v = L dI/dt`. The time constant is 1 as. A 0 to 1 mA
+ramp in 10 ns gives 63.212 mV after 1 as, 100 mV at the corner and
+36.788 mV another 1 as later. The check samples both edges, then
+reverses the drive, adds a 1 A bias and splits the return resistor.
+
+At 1 mA a single current ulp across 1 TΩ is about 0.22 µV. Repeatedly
+correcting that rounded difference once stalled SDIRK2 and BDF.
+For a ramp-driven winding node with a fixed resistive return, the
+[correction](../../src/winding_kcl.hpp) now balances changes in branch
+currents against source slope times step length. The absolute endpoint
+KCL check still applies. SDIRK2 also keeps its interpolation test on
+these continuous voltages even when both stages land past the decay.
+This path covers passive linear RL networks with affine sources between
+knots. It excludes switching and time-dependent inductance.
+
 ## A floating FinFET tank
 
 The Ronna 06 reproducer drives a cross-coupled CMG 107 pair from two

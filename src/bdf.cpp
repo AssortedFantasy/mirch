@@ -939,6 +939,7 @@ class BDF {
     const bool winding_only = winding_storage_only(c);
     vector<int> algebraic_kcl;
     Entries branch_kcl = winding_branch_kcl(c);
+    DrivenWindingKCL driven_kcl{c};
     DrivenOverdrive gate_bias{c};
     bool nonlinear = false;
     std::optional<DevicePlan> plan;
@@ -1674,6 +1675,7 @@ class BDF {
             // common-mode drive across the compact body network.
             if (compact && corners.fixes_current()) corners.current_constraints(rhs,&dense,f.h);
             if (average) winding_increments(branch_kcl,dense,rhs);
+            driven_kcl.apply(rhs,&dense,a.t,f.h);
             // Never accept the extrapolation without a correction.
             // A sub-tolerance initial seed can drive a full swing.
             // At cutoff a sub-tolerance current can move the floating
@@ -1726,6 +1728,7 @@ class BDF {
             // is not a current defect.
             for (int i : constraints) rhs[i]=0;
             for (auto e : branch_kcl) rhs[e.row]=0;
+            driven_kcl.clear(rhs);
             {
                 TransientTimer timer(profile ? &profile->linear : nullptr);
                 linear.resolve(rhs,stats);

@@ -582,6 +582,32 @@ L1 rail 0 1u
 """, dict(near=.001*(1-math.exp(-1))), ["early"], tolerance=1e-6)
 
 
+def shunted_winding():
+    # The 1 as time constant is still over 600,000 clock ticks at the
+    # 10 ns corner. A completed run can miss both continuous transients.
+    after = 1e-8 + 1e-18
+    for method in ("auto", "sdirk2", "bdf", "trap"):
+        for source, shunt, bias, sign in (
+            ("I1 0 x pwl(0 0 10n 1m)", "R1 x 0 1e12", 0, 1),
+            ("I1 x 0 pwl(0 1 10n 1.001)", "R1 x y 5e11\nR2 y 0 5e11", -1, -1),
+            # The same 1 mA ramp must survive opposing current drives.
+            ("I2 0 x pwl(0 0 10n 1e14)\nI1 0 x pwl(0 0 10n 1m)\nI3 x 0 pwl(0 0 10n 1e14)",
+             "R1 x 0 1e12", 0, 1),
+        ):
+            check(f"""{source}
+L1 x 0 1u ic={bias}
+{shunt}
+.tran to=100n init=given method={method}
+.measure start v(x) at=1e-18
+.measure corner v(x) at=10n
+.measure decay v(x) at={after}
+.measure done v(x) at=100n
+.measure final i(L1) at=100n
+""", dict(start=-sign*.1*math.expm1(-1), corner=sign*.1,
+          decay=sign*.1*math.exp(-(after-1e-8)/1e-18), done=0,
+          final=bias+sign*.001), tolerance=3e-5, abs_tol=1e-10)
+
+
 if __name__ == "__main__":
     inductor()
     capacitor()
@@ -594,6 +620,7 @@ if __name__ == "__main__":
     unsupported()
     clipped_windows()
     continuous()
+    shunted_winding()
     small_jump()
     feedback()
     adjacent()
