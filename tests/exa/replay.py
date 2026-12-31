@@ -3,6 +3,7 @@ import argparse
 import concurrent.futures
 import json
 import math
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -25,7 +26,7 @@ REFUSALS = {
     1: ("E_NEWTON", "nearly singular BSIM4 private charge matrix"),
     2: ("E_NEWTON", "possible gate charge discontinuity"),
     11: ("E_TIME_RESOLUTION", "Eamp has differential input"),
-    21: ("E_STEP", "intrinsic Vds="),
+    21: ("E_STEP", "Check the BSIM4 bias range"),
     25: ("E_TIME_RESOLUTION", "possible gate charge discontinuity"),
     32: ("E_HB_ORDER", "gate current"),
 }
@@ -94,7 +95,9 @@ def check(args, i, work):
     row = invoke(mode, path, *options, code=1 if i in REFUSALS or i == 39 else 0)
     if i in REFUSALS:
         code, hint = REFUSALS[i]
-        require(row["solve"] == "failed" and row["error"]["code"] == code
+        # The last retry may hit either the step limit or two adjacent times.
+        codes = (code, "E_TIME_RESOLUTION") if i == 21 else (code,)
+        require(row["solve"] == "failed" and row["error"]["code"] in codes
                 and hint in row["error"]["message"], row)
         if i in (1, 2, 25):
             text = path.read_text()
@@ -111,6 +114,9 @@ def check(args, i, work):
                                "Bamp vbg0 0 V={limit(200*(v(c2)-v(c1)),0,5)}"))
             near(invoke("run", control)["results"]["vbg_v"]["value"], 5*2/1002, 1e-7)
         if i == 21:
+            bias = re.search(r"Ms9 has intrinsic Vds=(\S+) V", row["error"]["message"])
+            require(bias, row)
+            near(float(bias[1]), 888.05349, absolute=.1)
             bounded = invoke("run", CASES.parent / "bounded_filter.cir",
                              "tran.rtol=1e-4", "tran.atol=1e-7")
             for key, value in (("v20", .872344), ("v100", .772505), ("vo", .726119)):
@@ -157,7 +163,7 @@ def check(args, i, work):
                 for name, node, harmonic in (("fund", "d", 100), ("im3", "d", 99), ("gate", "g", 100)):
                     peak = reference[f"four.v({node})"]["harmonics"][harmonic-1]["magnitude"]
                     near(solved[name]["value"], peak, tolerance)
-        return "unresolved " + code
+        return "unresolved " + row["error"]["code"]
     require(row["solve"] == "ok", row)
     if i in PERIOD:
         near(row["period_s"], PERIOD[i], relative=.002)
