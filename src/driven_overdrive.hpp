@@ -1,12 +1,14 @@
 #pragma once
 #include "circuit.hpp"
 #include "level1_bias.hpp"
+#include "system.hpp"
+#include "junction_diode.hpp"
 
 namespace mirch {
 
 // PWL or PULSE value at t + dt, measured relative to target. Stay on
 // the affine segment starting at t, including for a sub-tick dt.
-double affine_overdrive(const Device&, double t, double target, double dt);
+detail::DoubleDouble affine_overdrive(const Device&, double t, double target, double dt);
 
 // A floating driver fixes Vgs exactly. Close to threshold, rounding
 // Vg and Vs separately before subtracting Vto destroys the derivative
@@ -17,6 +19,13 @@ class DrivenOverdrive {
         double sign;
     };
     vector<Control> controls;
+    bool charged=false;
+    struct Correction {
+        const Device* mos;
+        double gain, offset;
+        bool knee;
+    };
+    vector<Correction> fixes;
 public:
     explicit DrivenOverdrive(const Circuit& c) {
         auto candidate=[](const Device& d) {
@@ -45,45 +54,97 @@ public:
                 if (v->pin[1]==g) controls.push_back({&d,v,-1});
             }
         }
+        charged=!controls.empty() && std::any_of(c.devices.begin(),c.devices.end(),
+            [](const Device& d){ return junction_diode(d) && junction_storage(d); });
     }
+    bool charged_winding() const { return charged; }
 
-    // A trapezoidal step straddling turn-on would carry the wrong
-    // arriving winding voltage into the following step.
+    // Restart the history at the change in slope of the winding
+    // voltage. Trap also carries the arriving voltage into the next step.
     double boundary(double t, double end) const {
         for (auto [d,v,s] : controls) {
             double slope=v->source.right_slope(t);
             if (!slope) continue;
-            double when=t-affine_overdrive(*v,t,d->model.vto*s,0)/slope;
+            double when=t-double(affine_overdrive(*v,t,d->model.vto*s,0))/slope;
             if (when>t) end=std::min(when,end);
         }
         return end;
     }
 
+    // A small allowed Newton voltage error can still put the entering
+    // winding current above the square-law ceiling. A following step
+    // would turn the excess into a spurious L*delta(I)/h spike.
+    bool resolved(const Vec& dx) const {
+        for (auto [d,g,offset,knee] : fixes)
+            if (knee && std::abs(get(dx,d->pin[0])-get(dx,d->pin[2]))>1e-10) return false;
+        return true;
+    }
+
+    // With a prescribed Vgs its correction has already been included
+    // in I(Vgs,Vds). Cancel the two gm entries before factorization.
+    // Otherwise subtracting two large, nearly equal node corrections
+    // can lose the winding drive entirely. Keep the gate's own KVL.
+    void eliminate(System& sys, Vec& rhs) const {
+        sys.layout.reset();
+        sys.csc.reset();
+        for (auto [d,g,offset,knee] : fixes) {
+            auto cancel=[&](int row,double sign) {
+                if (row<0) return;
+                if (d->pin[1]>=0) sys.df.push_back({row,d->pin[1],-sign*g});
+                sys.df.push_back({row,d->pin[2],sign*g});
+                rhs[row]+=sign*offset;
+            };
+            cancel(d->pin[0],1);
+            cancel(d->pin[2],-1);
+        }
+    }
     struct Tick {
         const Vec &residual, &drive;
         double remaining;
     };
     bool correct(const Vec& x, Vec& flow, Vec* currents, double t, double dt,
-                 const Vec* tail=nullptr, const Tick* tick=nullptr) const {
+                 const Vec* tail=nullptr, const Tick* tick=nullptr, const Vec* low=nullptr) {
+        fixes.clear();
         constexpr double eps=std::numeric_limits<double>::epsilon();
         bool near=false;
         for (auto [d,v,s] : controls) {
             auto bias=level1_bias(*d,x,nullptr,tail);
             double scale=std::abs(get(x,d->pin[1]))+std::abs(get(x,d->pin[2]))+std::abs(d->model.vto);
-            if (bias.vds<0 || std::abs(bias.over)>std::cbrt(eps)*scale) continue;
-            double over=(d->kind==Kind::NMOS ? s : -s)*affine_overdrive(*v,t,s*d->model.vto,dt);
+            // On the saturation side and the adjacent half of the
+            // triode region the two squares below do not nearly cancel.
+            bool near_saturation=charged && bias.vds>=.5*bias.over && bias.over>0 && !d->model.lambda;
+            if (bias.vds<0 || (!near_saturation && std::abs(bias.over)>std::cbrt(eps)*scale)) continue;
+            auto exact=(d->kind==Kind::NMOS ? s : -s)*affine_overdrive(*v,t,s*d->model.vto,dt);
+            double over=double(exact);
             // Substitute the prescribed difference only when it agrees
             // with the Newton iterate to terminal rounding error.
             if (std::abs(over-bias.over)>64*eps*scale) continue;
             near=true;
+            bool knee=near_saturation && bias.vds<over && over-bias.vds<1e-4*scale;
             auto old=level1_channel(*d,bias);
             bias.over=over;
             double now=level1_channel(*d,bias).current;
             double delta=now-old.current;
-            // Sub-tick Newton uses absolute KVL and includes G*tail.
-            // Eliminate the gate correction with its voltage-source
-            // row so that the prescribed drop is counted only once.
-            if (tick)
+            // i = beta/2 * (u^2 - max(u-Vds,0)^2). Retain both
+            // words through the subtraction of the original stamp.
+            if (near_saturation && over>0) {
+                double beta=d->model.kp*(d->w/d->l);
+                auto excess=exact-bias.vds;
+                if (excess.hi<0) excess={};
+                auto current=(exact*exact-excess*excess)*((d->kind==Kind::NMOS ? .5 : -.5)*beta);
+                delta=double(current-old.current);
+            }
+            // Remove the gate contribution to G*tail. BDF may also
+            // have replaced the channel current with a refined stamp.
+            if (charged) {
+                auto leading=level1_bias(*d,x);
+                auto raw=level1_channel(*d,leading);
+                if (leading.vds<0) raw.gm=-raw.gm;
+                double offset=0;
+                if (low) offset=raw.gm*(get(*low,d->pin[1])-get(*low,d->pin[2]))-
+                    (tail ? old.current-raw.current : 0.);
+                fixes.push_back({d,raw.gm,offset,knee});
+            } else if (tick)
                 delta+=s*old.gm*(tick->residual[v->branch]+tick->drive[v->branch]*tick->remaining);
             auto update=[&](int i,double change) {
                 if (i<0) return;

@@ -39,6 +39,60 @@ def check(row, key, expected, budget):
         raise AssertionError(f"{key} got {actual:.17g}, expected {expected:.17g} ± {budget}")
 
 
+# A source-referenced MOS1 drives a coupled winding and a charged diode bridge.
+def charged_bridge(method="auto", coupling=.99, snubber=False, reverse=False, rtol=1e-5):
+    driver = "Vgate p g pulse(0 -10" if reverse else "Vgate g p pulse(0 10"
+    deck = f"""Vrail in 0 pulse(0 12 0 5n 5n 500n 1u)
+{driver} 0 5n 5n 500n 1u)
+.model pass nmos level=1 kp=.1 vto=1
+Mdrive in g p p pass w=100u l=1u
+Lp p 0 10u
+{"Rdamp p 0 1k" if snubber else ""}
+Ls a b 10u
+Klink Lp Ls {coupling}
+.model rect d is=1e-14 rs=.1 n=1 cjo=20p tt=0
+Dap a bus rect
+Dbp b bus rect
+Dan 0 a rect
+Dbn 0 b rect
+Cbus bus 0 10u
+Rbus bus 0 10
+.tran to=3u method={method} rtol={rtol} atol=1e-9
+.measure primary v(p) at=509n
+.measure secondary v(a,b) at=509n
+.measure winding i(Lp) at=509n
+.measure first v(bus) at=1u
+.measure last v(bus) at=3u
+.end
+"""
+    row = run(deck, method="trap" if method == "trap" else "bdf")
+    values = {k: v["value"] for k, v in row["results"].items()}
+    # On the falling ramp at 509 ns Vd=2.4 V and Vgs-Vto=1 V.
+    # The weaker coupling keeps the switch in triode at this time.
+    vp = values["primary"]
+    vds = 2.4 - vp
+    channel = values["winding"] + (vp / 1000 if snubber else 0)
+    if coupling == .9:
+        assert 0 < vds < 1 and abs(channel - 10*vds*(1 - vds/2)) < 2e-4, values
+    else:
+        assert vds > 1 and abs(channel - 5) < 2e-4, values
+        if not snubber:
+            # i=beta*u^2/2, di/dt=beta*u*(-2 V/ns). Eliminate di_s/dt
+            # from the two winding equations, keeping the signed M term.
+            leakage = 10e-6 * (1 - coupling**2)
+            assert abs(vp - coupling*values["secondary"] - leakage*(-2e10)) < .02, values
+    return values["first"], values["last"]
+
+
+reference = charged_bridge("bdf", rtol=1e-6)
+assert .54 < reference[0] < .56 and 1.54 < reference[1] < 1.56, reference
+for trial in (charged_bridge(), charged_bridge(reverse=True), charged_bridge("trap")):
+    assert max(abs(a-b) for a,b in zip(trial, reference)) < 3e-5, (trial, reference)
+charged_bridge(coupling=.95)
+charged_bridge(coupling=.9)
+charged_bridge(snubber=True)
+
+
 # Active G-C states can amplify a sub-atol ramp. In ns and nV,
 # x' = x + min(t,1). A single large implicit step can erase this seed.
 growing = """V1 a 0 pwl(0 0 1n 1n)

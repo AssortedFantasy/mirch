@@ -137,12 +137,12 @@ double Source::at(double t, double dc) const {
     return args[0];
 }
 
-double affine_overdrive(const Device& v, double t, double target, double dt) {
+detail::DoubleDouble affine_overdrive(const Device& v, double t, double target, double dt) {
     using detail::DoubleDouble;
     const auto& args=v.source.args;
     auto value=[&](double left,double right,double a,double b) {
         DoubleDouble s=(DoubleDouble(b)-a)/(DoubleDouble(right)-left);
-        return double((DoubleDouble(a)-target)+s*(DoubleDouble(t)-left+dt));
+        return (DoubleDouble(a)-target)+s*(DoubleDouble(t)-left+dt);
     };
     if (v.source.wave==Wave::PWL) {
         auto i=upper(args,t);

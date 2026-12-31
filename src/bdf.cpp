@@ -1102,7 +1102,7 @@ class BDF {
     double boundary(double t) const {
         double end = c.opt.stop;
         for (auto d : drives) end = std::min(end, d->source.next(t));
-        if (trap) end=gate_bias.boundary(t,end);
+        if (trap || gate_bias.charged_winding()) end=gate_bias.boundary(t,end);
         auto next = std::upper_bound(breaks.begin(),breaks.end(),t);
         return next==breaks.end() ? end : std::min(end,*next);
     }
@@ -1582,7 +1582,8 @@ class BDF {
                 for (auto d : channels)
                     refine_channel(*d,x,tail,sys.f,currents,&refined);
             }
-            bool near_cutoff=gate_bias.correct(x,sys.f,&currents,a.t,f.h,pass>=3 ? &tail : nullptr);
+            bool near_cutoff=gate_bias.correct(x,sys.f,&currents,a.t,f.h,
+                pass>=3 ? &tail : nullptr,nullptr,average && pass>0 ? &tail : nullptr);
             double worst = 0;
             for (int i=0; i<c.size(); ++i) {
                 double dynamic = f.alpha*rhs[i] + history[i];
@@ -1703,7 +1704,11 @@ class BDF {
             {
                 TransientTimer timer(profile ? &profile->linear : nullptr);
                 // Retain modified Newton only while both tests improve.
-                if (pass%2 && gain==1 && update<prior_update && worst<prior_residual)
+                if (near_cutoff && gate_bias.charged_winding()) {
+                    System reduced=sys;
+                    gate_bias.eliminate(reduced,rhs);
+                    linear.solve(c,reduced,f.alpha,rhs,stats,x,end);
+                } else if (pass%2 && gain==1 && update<prior_update && worst<prior_residual)
                     linear.resolve(rhs,stats,&x);
                 else linear.solve(c,sys,f.alpha,rhs,stats,x,end);
             }
@@ -1713,7 +1718,7 @@ class BDF {
             for (int i=0; i<c.size(); ++i)
                 update = std::max(update,std::abs(rhs[i])/tol(i,x[i]));
             if (log) log->trial.update = update;
-            if (pass > 0 && worst <= 1 && update <= .1) {
+            if (pass > 0 && worst <= 1 && update <= .1 && gate_bias.resolved(rhs)) {
                 trial_residual = worst;
                 return;
             }
@@ -1746,6 +1751,7 @@ class BDF {
             for (int i : behavior_constraints) rhs[i]=0;
             branch_kcl.clear_rows(rhs);
             driven_kcl.clear(rhs);
+            if (gate_bias.charged_winding()) for (int i : algebraic_kcl) rhs[i]=0;
             {
                 TransientTimer timer(profile ? &profile->linear : nullptr);
                 linear.resolve(rhs,stats);
@@ -1771,7 +1777,11 @@ class BDF {
                     worst=std::max(worst,drop(rhs)/budget);
                 }
             }
-            return worst;
+            // At turn-on I grows quadratically. Euler returns the
+            // average winding voltage, so even an arbitrarily short
+            // next step sees half the first voltage swing as a defect.
+            // Leave room for both that error and the predictor.
+            return gate_bias.charged_winding() ? 8*worst : worst;
         }
         const auto& a = past[0].x;
         auto allowance = [&](int i) {
@@ -2248,7 +2258,7 @@ public:
                     commutating[i]=true;
                 }
         }
-        if (trap && !winding_only) algebraic_kcl = algebraic_trap_nodes(c);
+        if ((trap || gate_bias.charged_winding()) && !winding_only) algebraic_kcl = algebraic_trap_nodes(c);
         if (project_sine && (regular_passive(c) || driven_channels(c))) project_sine=false;
         sine_steps.spectrum(c.queries);
         if (!corners.supported()) check_open_motion(c);
@@ -2749,6 +2759,9 @@ public:
                 --quadratic_steps;
                 ringing=true;
             }
+            // After a commutation, a nearly prescribed winding
+            // current amplifies high-order history noise through L/h.
+            if (gate_bias.charged_winding() && f.h<std::sqrt(eps)*t) ringing=true;
             if (ringing && order_limit>2) ++stats.bdf_order_drops;
             order_limit=ringing ? 2 : stats.bdf_order_limit;
             while (int(past.size())>order_limit+1) past.pop_back();

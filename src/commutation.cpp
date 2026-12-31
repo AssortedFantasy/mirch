@@ -1,4 +1,5 @@
 #include "commutation.hpp"
+#include "differential_charge.hpp"
 #include "driven_overdrive.hpp"
 #include "device_plan.hpp"
 #include "junction_diode.hpp"
@@ -19,7 +20,7 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                       Stats& stats, Vec& finish, Vec& unresolved,
                       const Vec* start_tail, Vec* end_tail) {
     if (std::nextafter(t,end)!=end) return false;
-    bool winding=false, diode=false, channel=false;
+    bool winding=false, diode=false, channel=false, storage=false;
     Vec drive(c.size());
     for (const auto& d:c.devices) {
         if (continuous_switch(d)) continue;
@@ -28,7 +29,8 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
             channel=true;
             continue;
         }
-        if (d.kind==Kind::D || (junction_diode(d) && !junction_storage(d) && !junction_breakdown(d))) {
+        if (d.kind==Kind::D || (junction_diode(d) && !junction_breakdown(d))) {
+            storage |= junction_diode(d) && junction_storage(d);
             diode=true;
             continue;
         }
@@ -51,13 +53,17 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
             winding |= d.kind==Kind::L;
             continue;
         }
-        // In particular no hidden history, discrete events or nonlinear Q.
+        // No hidden history or discrete events.
         return false;
     }
     if (!winding || !(diode || channel)) return false;
 
-    DevicePlan plan(c);
     DrivenOverdrive gate_bias(c);
+    if (storage && !gate_bias.charged_winding()) return false;
+    DevicePlan plan(c);
+    DifferentialCharge diff;
+    System source;
+    Vec delta(storage ? c.size() : 0);
     plan.split_storage();
     System s;
     NodalLinear linear;
@@ -112,6 +118,7 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
             // conditioned even when subtracting two absolute fluxes
             // would return zero. Include the tail of x in static KCL.
             std::fill(dx.begin(),dx.end(),0);
+            if (storage) plan.evaluate(base,end,source);
             bool retry=false;
             double prior=infinity;
             for (int it=0;;++it) {
@@ -130,8 +137,17 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                     norm[i]+=std::abs(g*x[j]);
                 }
                 DrivenOverdrive::Tick tick{s.f,drive,remaining};
-                gate_bias.correct(x,rhs,nullptr,t,(end-t)*(1-remaining),nullptr,&tick);
-                for (auto [i,j,v]:s.dq) rhs[i]+=alpha*v*dx[j];
+                bool constrained=gate_bias.correct(x,rhs,nullptr,t,(end-t)*(1-remaining),
+                                                   nullptr,&tick,&low);
+                // A junction stores nonlinear charge behind its
+                // contact. Use BDF's checked tangent integral when
+                // subtracting endpoint charges loses the increment.
+                if (storage) {
+                    for (int i=0;i<c.size();++i) delta[i]=s.q[i]-source.q[i];
+                    plan.add_storage(dx,delta);
+                    diff.apply(c,plan,source,s,base,x,dx,delta,false,alpha);
+                    for (int i=0;i<c.size();++i) rhs[i]+=alpha*delta[i];
+                } else for (auto [i,j,v]:s.dq) rhs[i]+=alpha*v*dx[j];
                 bool balanced=true;
                 for (int i=0;i<c.size();++i) {
                     double budget=.01*((i<c.nodes ? 1e-3 : 1.)*c.opt.atol+c.opt.rtol*std::abs(s.f[i]))
@@ -148,7 +164,11 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                 }
                 if (adapt && balanced && prior<.1) break;
                 try {
-                    linear.solve(c,s,alpha,rhs,stats,x,end);
+                    if (storage && constrained) {
+                        System reduced=s;
+                        gate_bias.eliminate(reduced,rhs);
+                        linear.solve(c,reduced,alpha,rhs,stats,x,end);
+                    } else linear.solve(c,s,alpha,rhs,stats,x,end);
                 } catch (const Error& e) {
                     if (e.code!="E_BACKWARD" || !adapt) throw;
                     if (h*n<=1./subdivisions) failed=true;
@@ -158,7 +178,7 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                 double update=0;
                 for (int i=0;i<c.size();++i)
                     update=std::max(update,std::abs(rhs[i])/tolerance(i,x[i]));
-                if (balanced && update<.1 && it) break;
+                if (balanced && update<.1 && it && gate_bias.resolved(rhs)) break;
                 prior=update;
                 if (it>=(channel ? 96 : 48)) {
                     if (!adapt) return false;

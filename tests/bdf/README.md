@@ -1741,3 +1741,31 @@ The short check does not validate individual commutations over the
 full run. Adding 50 pF of depletion capacitance restores a fast
 electrical mode and disables this local integration. The 200 µs
 charged case still exceeds the default step limit.
+
+### Ideal gate on an unshunted primary
+
+Run `python3 tests/bdf/check.py out/mirch`. The Yocto V8-04 bridge
+at `9cc8025` stopped with `E_STEP` at 0.5 ns. The floating driver
+prescribes the gate overdrive exactly. In saturation the MOS1 square
+law fixes primary current, so even tiny current errors produce large
+voltage errors through L/h. BDF now starts a fresh history at cutoff
+for these windings with junction charge. It keeps both words of the
+prescribed current and removes the prescribed gate drop from the
+Newton correction. When the transition falls inside one clock tick,
+the local Euler solves include diode charge. Consecutive refinements
+still have to agree on the entire endpoint and pass the excursion test.
+
+In `charged_bridge` at 509 ns the overdrive is 1 V and falls at
+2 V/ns. With no shunt and k = 0.99 the saturation law gives 5 A and
+−20 GA/s. The two winding equations predict
+Vp − k Vs = L(1 − k²) dIp/dt = −3980 V. The computed primary voltage
+is −3976.788 V with 3.244 V on the secondary. This kilovolt transient
+belongs to the idealized model. The shunt control changes primary
+current, while k = 0.9 leaves the channel in triode at the same time.
+
+The unchanged report reaches 0.54754133 V at 1 µs and 1.55248069 V
+at 3 µs with auto and explicit BDF. Trap differs by 21.4 µV at 3 µs.
+Only the winding check has an independent physical prediction.
+Explicit SDIRK2 still stops at turn-on. Setting CJO to zero leaves
+this new charged-junction path and can fail there too. Tightening
+only atol to 1e−10 can still stall BDF on a later switching edge.
