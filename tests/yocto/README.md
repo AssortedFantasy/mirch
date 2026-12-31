@@ -1,5 +1,7 @@
 # Yocto V1–V7 circuit checks
 
+[V8](v8.md) covers the next 24 reports and two additional cases.
+
 The external archive for `9b484b9` has 57 reports. Several exercise the
 same circuit through different analyses. Of the 139 commands marked
 `expect_ok` or `expect_fail`, 52 controls ran on both builds and
