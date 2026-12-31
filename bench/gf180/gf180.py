@@ -46,7 +46,7 @@ def files(root, fetch=False):
 
 
 def number(text, params):
-    """Only literals, names, +, -, *, / and the noise switch comparison."""
+    """Evaluate the arithmetic and corner predicates used by the pinned cards."""
     def read(node):
         if isinstance(node, ast.Constant) and type(node.value) in (int, float):
             return float(node.value)
@@ -58,18 +58,29 @@ def number(text, params):
             op = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul}.get(type(node.op))
             if op:
                 return op(read(node.left), read(node.right))
+            if isinstance(node.op, ast.Pow) and read(node.left) == 10:
+                exponent = read(node.right)
+                require(-300 <= exponent <= 300, 'GF180 corner exponent out of range')
+                return 10.0 ** exponent
             if isinstance(node.op, ast.Div):
                 denominator = read(node.right)
                 require(denominator != 0, f'zero divisor in GF180 expression {text!r}')
                 return read(node.left) / denominator
-        if isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], ast.Eq):
-            return float(read(node.left) == read(node.comparators[0]))
+        if isinstance(node, ast.Compare) and len(node.ops) == 1:
+            compare = {ast.Eq: operator.eq, ast.Gt: operator.gt, ast.LtE: operator.le}.get(type(node.ops[0]))
+            if compare:
+                return float(compare(read(node.left), read(node.comparators[0])))
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+            # Consume every operand even when the first one is true.
+            predicates = [read(value) for value in node.values]
+            return float(any(predicates))
         raise ValueError(f'unsupported GF180 expression {text!r}')
 
     try:
         value = float(text)
     except ValueError:
-        value = read(ast.parse(text.strip("'"), mode='eval').body)
+        expr = re.sub(r'(?<![\w.])(\d+(?:\.\d+)?)u\b', r'\1e-6', text.strip("'"))
+        value = read(ast.parse(expr.replace("||", " or "), mode='eval').body)
     require(math.isfinite(value), f'nonfinite GF180 operand {text!r}')
     return value
 

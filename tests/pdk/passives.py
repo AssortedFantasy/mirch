@@ -119,6 +119,36 @@ def check_cli(cache, exe):
 
     with TemporaryDirectory() as tmp:
         path = Path(tmp) / 'plates.cir'
+        junction = """.temp 25
+V1 a 0 .52
+D1 a 0 np_6p0 area=6p pj=10u
+.op
+.measure current i(V1)
+"""
+        path.write_text(junction)
+        currents = []
+        for corner in ('typical', 'ff', 'ss'):
+            native = run('pdk', 'gf180', path, '--cache', cache, '--diode', corner)
+            assert 'EPSMIN' in native and 'diode_'+corner in native, native
+            current = json.loads(run('-', source=native))['results']['current']['value']
+            assert current < 0, current
+            currents.append(current)
+        assert len(set(currents)) == 3, currents
+        path.write_text(junction.replace('np_6p0', 'nwp_3p3'))
+        failed = subprocess.run([exe, 'pdk', 'gf180', path, '--cache', cache],
+                                capture_output=True, text=True, timeout=20)
+        assert failed.returncode and 'nonpositive BV' in failed.stderr and not failed.stdout, failed
+        # Even a forward local declaration of the rejected sibling must
+        # keep its own meaning and stay local in the presence of D1.
+        path.write_text(""".subckt demo a
+Dlocal a 0 nwp_3p3
+.model nwp_3p3 d is=1f
+.ends demo
+""" + junction)
+        native = run('pdk', 'gf180', path, '--cache', cache)
+        assert native.count('.model nwp_3p3') == 1
+        close(json.loads(run('-', source=native))['results']['current']['value'], currents[0])
+
         base = """.temp 85
 Vlo lo 0 2
 Xc hi lo mim_1p5fF c_length=20u c_width=20u

@@ -80,7 +80,7 @@ m=out/mirch-bsim4
 Supply one literal `.temp` in Celsius. Write each call on one line
 with both drawn dimensions in metres, optionally using m, u, n or p.
 Each corner defaults independently to `typical`. MOS allows ff, ss, fs
-and sf. Passives allow ff and ss.
+and sf. Passives and `--diode` allow ff and ss.
 
 ```text
 Xwire in mid rm1 r_length=2000u r_width=.5u
@@ -89,16 +89,33 @@ Xcap rc ref mim_1p5fF c_length=30u c_width=40u
 Xn out rc 0 0 nmos_3p3 w=1.2u l=280n
 ```
 
-Other supported names are `rm2`, `rm3`, `ppolyf_u_2k`, `mim_1p0fF`
-and the other four GF180 MOS families below. Layout, multiplicity and
-local temperature offsets use the pinned wrapper defaults. Statistics
-are off. The MIM uses [differential capacitance](physics-ir.md#five-checks-by-hand)
-at the instantaneous plate voltage. The host evaluates geometry and passive
-temperature factors once. **Regenerate after changing temperature, geometry
-or corner.** Pure passive decks record the consumed temperature in a comment
-and use the default solver temperature for the resulting numeric elements.
-Use a BSIM4 build for MOS devices. This command resolves calls in the
-specified file. It does not traverse includes or import a general SPICE deck.
+Select junctions by their model name, for example
+`D1 pad vss np_3p3 area=6p pj=10u`. Use `--diode ss` independently
+of `--res`, `--mim` and `--mos`. The [device grid](../bench/gf180/README.md#device-grid)
+covers these families alongside the five BSIM4 MOS families below.
+
+| Device | Supported names |
+|---|---|
+| Three-terminal poly | `ppolyf_u_1k`, `ppolyf_u_2k`, their `_6p0` variants, `ppolyf_u_3k`, `npolyf_s`, `npolyf_u`, `ppolyf_s`, `ppolyf_u` |
+| Three-terminal diffusion and well | `nplus_u`, `pplus_u`, `nplus_s`, `pplus_s`, `nwell` |
+| Metal | `rm1`, `rm2`, `rm3`, `tm6k`, `tm9k`, `tm11k`, `tm30k` |
+| MIM | `mim_1p0fF`, `mim_1p5fF`, `mim_2p0fF` |
+| Level 3 junction | `np_3p3`, `pn_3p3`, `np_6p0`, `pn_6p0`, `nwp_6p0`, `dnwpw`, `dnwps`, `sc_diode` |
+
+The third terminal retains the substrate capacitance or junctions. Separate
+contacts keep their own temperature response. The MIM uses
+[differential capacitance](physics-ir.md#five-checks-by-hand) at the instantaneous
+plate voltage and the 2 fF/µm² model includes leakage. The host binds
+geometry and MIM temperature coefficients once. **Regenerate after changing
+temperature, geometry or corner.** A pure capacitive deck records the consumed
+temperature in a comment. Resistors and junctions retain ambient temperature.
+
+The pinned `nwp_3p3` has zero breakdown voltage with nonzero breakdown current
+and is rejected on use. The adapter reports any knee current disabled by the
+pinned ngspice distribution's `1e-28` cutoff. This rule is local to GF180.
+Statistics are off and X calls use the wrapper defaults for other fields.
+Use a BSIM4 build for MOS devices. The adapter resolves literal calls in one
+file. It respects explicit local declarations and does not traverse includes.
 
 ## Run one design at several corners
 

@@ -1,4 +1,4 @@
-"""Bind deterministic GF180MCU passives and MOS X devices in a Mirch deck."""
+"""Bind deterministic GF180MCU junctions, passive networks and MOS wrappers."""
 import math
 import re
 
@@ -9,9 +9,11 @@ else:
 
 fields, number, require = gf180.fields, gf180.number, gf180.require
 CORNERS = ('typical', 'ff', 'ss')
-POLY = ('ppolyf_u_1k', 'ppolyf_u_2k')
-METAL = ('rm1', 'rm2', 'rm3')
-MIM = ('mim_1p5ff', 'mim_1p0ff')
+POLY = ('ppolyf_u_1k', 'ppolyf_u_2k', 'ppolyf_u_1k_6p0', 'ppolyf_u_2k_6p0',
+        'ppolyf_u_3k', 'npolyf_s', 'npolyf_u', 'ppolyf_s', 'ppolyf_u')
+DIFFUSION = ('nplus_u', 'pplus_u', 'nplus_s', 'pplus_s', 'nwell')
+METAL = ('rm1', 'rm2', 'rm3', 'tm6k', 'tm9k', 'tm11k', 'tm30k')
+MIM = ('mim_1p5ff', 'mim_1p0ff', 'mim_2p0ff')
 
 
 def section(lines, dependencies, params):
@@ -38,66 +40,113 @@ def assignments(line, prefix):
     return fields(line[len(prefix)+1:])
 
 
-def resistor(lines, p, family, substrate):
-    head, params, body, terminal, fox, rt1, c1, rb, rt2, c2 = wrapper(lines, family)
-    require(assignments(head, f'.subckt {family} 1 2 3') ==
-            dict(r_length='l', r_width='w', dtemp='0', par='1', s='1'), 'resistor defaults')
-    section([params], [], p)
-    length, width = p['r_l'], p['r_w']
-    require(length > 0 and width > 0, 'nonpositive effective resistor dimensions')
-    require(body.startswith(f'.model {family}_body r '), 'resistor body model')
-    end = assignments(terminal, f'.model {family}_t r')
-    dt = p['temper'] - number(end['tnom'], p)
-    correction = 1 + dt*(number(end['tc1'], p) + dt*number(end['tc2'], p))
-    for line, pins in [(rt1, 'rt1 1 11'), (rt2, 'rt2 21 2')]:
-        require(assignments(line, pins + f' {family}_t') ==
-                dict(l="'s*1u'", w='r_w', dtemp='dtemp'), 'unexpected terminal geometry')
-    contact = correction * number(end['rsh'], p) * 1e-6 / width
-    for line, pins in [(c1, 'c1 1 3'), (c2, 'c2 2 3')]:
-        require(assignments(line, pins + ' fox_sub') ==
-                dict(l="'r_l/2'", w='r_w', dtemp='dtemp'), 'unexpected substrate geometry')
-    shunt = number(assignments(fox, '.model fox_sub c')['cox'], p) * length * width / 2
-    rb_fields = assignments(rb, f'rb 11 21 {family}_body')
-    expr = rb_fields.pop('r')
-    require(rb_fields == dict(l='r_l', w='r_w'), 'unexpected body geometry')
-    require(p['r_vc1'] == p['r_vc2'] == 0, 'voltage-dependent poly resistor')
-    body_ohm = number(expr.replace('abs(v(11,21))', '0'), p)
-    require(contact > 0 and body_ohm > 0, 'nonpositive contact or body resistance')
-    return dict(family=family, substrate=substrate, length_m=p['r_length'], width_m=p['r_width'],
-                effective_length_m=length, effective_width_m=width, sheet_ohm=p['r_rsh0'],
-                body_ohm=body_ohm, terminal_each_ohm=contact, total_ohm=body_ohm + 2*contact,
-                substrate_each_F=shunt)
+def card(line, kind, p):
+    directive, name, tag, tail = line.split(maxsplit=3)
+    require(directive == '.model' and tag == kind, f'expected a {kind} card')
+    return name, {k: number(v, p) for k, v in fields(tail).items()}
 
 
-def metal(lines, p, family):
-    head, body = wrapper(lines, family)
-    params = assignments(head, f'.subckt {family} 1 2')
+def model(name, kind, values):
+    return f'.model {name} {kind} ' + ' '.join(f'{k}={v}' for k, v in values.items())
+
+
+def resistor(lines, p, family, substrate, native):
+    """Keep every contact, substrate junction and noise source in the emitted deck."""
+    metal, diff = family in METAL, family in DIFFUSION
+    head, *body = wrapper(lines, family)
+    ports = '1 2' if metal else '1 2 3'
+    params = assignments(head, f'.subckt {family} {ports}')
     for key, value in dict(r_length='l', r_width='w', dtemp='0', par='1', s='1').items():
-        require(params.pop(key) == value, 'metal defaults')
+        require(params.pop(key) == value, f'{family} defaults')
     for key, expr in params.items():
         p[key] = number(expr, p)
-    require(p['r_vc1'] == p['r_vc2'] == 0, 'voltage-dependent metal resistor')
-    expr = assignments(body, 'rb 1 2')
-    require(list(expr) == ['r'], 'unexpected metal resistor fields')
-    value = number(expr['r'].replace('abs(v(1,2))', '0'), p)
-    return dict(family=family, length_m=p['r_length'], width_m=p['r_width'],
-                sheet_ohm=p['r_rsh0'], total_ohm=value)
+    if body[0].startswith('.param '):
+        section([body.pop(0)], [], p)
+    length, width = p['r_l'], p['r_w']
+    require(length > 0 and width > 0, 'nonpositive effective resistor dimensions')
+    require(p['r_vc1'] == p['r_vc2'] == 0, 'voltage-dependent resistor')
+    values = dict(family=family, length_m=p['r_length'], width_m=p['r_width'],
+                  effective_length_m=length, effective_width_m=width, sheet_ohm=p['r_rsh0'])
+    sheet = dict(rsh=p['r_rsh0'], tc1=p['r_tc1'], tc2=p['r_tc2'], tnom=p['r_tnom'])
+    if metal:
+        rb, = body
+        args = assignments(rb, 'rb 1 2')
+        pins, control = 'a b', '1,2'
+    else:
+        if not diff:
+            name, noise = card(body.pop(0), 'r', p)
+            require(noise.keys() <= {'af', 'kf', 'noise'}, 'unexpected body model')
+            sheet.update(noise)
+        terminal, sub, rt1, shunt1, rb, rt2, shunt2 = body
+        contact_name, end = card(terminal, 'r', p)
+        dt = p['temper'] + p['dtemp'] - end['tnom']
+        contact = (1 + dt*(end['tc1'] + dt*end['tc2'])) * end['rsh'] * 1e-6 / width
+        require(contact > 0, 'nonpositive contact resistance')
+        for line, leads in [(rt1, 'rt1 1 11'), (rt2, 'rt2 21 2')]:
+            require(assignments(line, leads + ' ' + contact_name) ==
+                    dict(l="'s*1u'", w='r_w', dtemp='dtemp'), 'unexpected terminal geometry')
+        native.extend([model('contact', 'r', end), f'Rt1 a left contact l=1u w={width}',
+                       f'Rt2 right b contact l=1u w={width}'])
+        values.update(substrate=substrate, terminal_each_ohm=contact)
+        pins, control = 'left right', '11,21'
+        if diff:
+            local, junction = card(sub, 'd', p)
+            native.append(model('junction', 'd', junction))
+            anode = family.startswith('pplus')
+            for i, pin, line in [(1, 'a', shunt1), (2, 'b', shunt2)]:
+                ends = f'{i} 3' if anode else f'3 {i}'
+                args = assignments(line, f'd{i} {ends} {local}')
+                require(set(args) == {'area', 'pj', 'dtemp'} and args['dtemp'] == 'dtemp', 'substrate diode')
+                area, pj = (number(args[k], p) for k in ('area', 'pj'))
+                ends = f'{pin} sub' if anode else f'sub {pin}'
+                native.append(f'D{i} {ends} junction area={area} pj={pj}')
+            args = assignments(rb, 'rb 11 21')
+        else:
+            for line, leads in [(shunt1, 'c1 1 3'), (shunt2, 'c2 2 3')]:
+                require(assignments(line, leads + ' fox_sub') ==
+                        dict(l="'r_l/2'", w='r_w', dtemp='dtemp'), 'unexpected substrate geometry')
+            fox = assignments(sub, '.model fox_sub c')
+            require(set(fox) == {'cox'}, 'substrate model')
+            cox = number(fox['cox'], p)
+            values['substrate_each_F'] = cox * length * width / 2
+            native.extend([f'.model fox c cox={cox}', f'C1 a sub fox l={length/2} w={width}',
+                           f'C2 b sub fox l={length/2} w={width}'])
+            args = assignments(rb, f'rb 11 21 {name}')
+            require(args.pop('l') == 'r_l' and args.pop('w') == 'r_w', 'body geometry')
+    require(set(args) == {'r'}, 'unexpected resistor fields')
+    # Zero voltage coefficients are checked above. Prove that the native
+    # sheet law gives the full deterministic expression at this temperature.
+    body_ohm = number(args['r'].replace(f'abs(v({control}))', '0'), p)
+    dt = p['temper'] + p['dtemp'] - sheet['tnom']
+    predicted = sheet['rsh']*length/width*(1+dt*(sheet['tc1']+dt*sheet['tc2']))
+    require(body_ohm > 0 and math.isclose(predicted,body_ohm,rel_tol=2e-14), 'unsupported body law')
+    native.extend([model('strip', 'r', sheet), f'Rb {pins} strip l={length} w={width}'])
+    return dict(values, body_ohm=body_ohm, total_ohm=body_ohm + 2*values.get('terminal_each_ohm',0))
 
 
-def capacitor(lines, p, family, bias_v):
-    head, params, device = wrapper(lines, family)
+def capacitor(lines, p, family, bias_v, native):
+    head, *params = wrapper(lines, family)
     require(assignments(head, f'.subckt {family} 1 2') ==
             dict(c_length='l', c_width='w', dtemp='0', par='1'), 'MIM defaults')
-    section([params], [], p)
+    leak = params.pop() if params[-1].startswith('r_leak ') else None
+    device = params.pop()
+    section(params, [], p)
     (field, expr), = assignments(device, 'c_cap 1 2').items()
     mc = 'mc_c_cox_' + family.removeprefix('mim_')
     require(field == 'c' and expr.replace(' ', '') ==
             f"'c_c0*(1+c_vcr1*v(1,2)+c_vcr2*v(1,2)*v(1,2))*(1+{mc})'", 'MIM law')
     c0, a, b = p['c_c0']*(1+p[mc]), p['c_vcr1'], p['c_vcr2']
     value = c0*(1 + bias_v*(a + b*bias_v))
-    return dict(family=family[:-1]+'F', length_m=p['c_length'], width_m=p['c_width'],
-                area_F=p['c_area']*p['c_cox'], perimeter_F=p['c_peri']*p['c_capsw'],
-                c0_F=c0, vc1=a, vc2=b, total_F=value)
+    native.append(f'C_cap a b c0={c0} vc1={a} vc2={b}')
+    result = dict(family=family[:-1]+'F', length_m=p['c_length'], width_m=p['c_width'],
+                  area_F=p['c_area']*p['c_cox'], perimeter_F=p['c_peri']*p['c_capsw'],
+                  c0_F=c0, vc1=a, vc2=b, total_F=value)
+    if leak:
+        args = assignments(leak, 'r_leak 1 2')
+        require(set(args) == {'r', 'tc1', 'tc2', 'dtemp'}, 'unexpected MIM leak fields')
+        result['leak_nominal_ohm'] = number(args['r'],p)
+        native.append('R_leak a b ' + ' '.join(f'{k}={number(v,p)}' for k,v in args.items()))
+    return result
 
 
 def dimension(token):
@@ -107,36 +156,83 @@ def dimension(token):
     return float(token)
 
 
+def declarations(lines):
+    """Index explicit definitions in this file, including forward references."""
+    scopes = [set()]
+    visible = {}
+    for i, line in enumerate(lines):
+        words = line.lower().split()
+        if not words:
+            continue
+        if words[0] in ('.subckt', '.model'):
+            require(len(words) >= 2, f'missing name at line {i+1}')
+            scopes[-1].add(tuple(words[:2]))
+            if words[0] == '.subckt':
+                scopes.append(set())
+        elif words[0] == '.ends':
+            require(len(scopes) > 1, f'unmatched .ends at line {i+1}')
+            scopes.pop()
+        elif words[0].startswith(('d', 'x')):
+            visible[i] = tuple(scopes)
+    require(len(scopes) == 1, 'missing .ends')
+    return visible
+
+
 class Passives:
     def __init__(self, root):
         self.root = root
         self.sections, self.defaults = gf180.source_sections(root)
+        # The pinned file calls the closing section "diode" and its
+        # opening section "dio". Use the verified section index, never
+        # rewrite a cache file or relax the general library reader.
+        self.junctions = {}
+        for row in self.sections['dio']:
+            prefix, name, kind, _ = row.split(maxsplit=3)
+            require(prefix=='.model' and kind=='d' and name not in self.junctions, 'unexpected junction card')
+            self.junctions[name] = row
 
-    def device(self, family, corner, length_m, width_m, *, temp_c=25, bias_v=0, substrate='0'):
+    def diode(self, family, corner):
+        """Only materialize requested cards. A defective sibling cannot change their laws."""
+        require(corner in CORNERS, 'unknown diode corner')
+        require(family in self.junctions, f'unknown GF180 diode {family}')
+        p = {}
+        section(self.sections['diode_'+corner], ['dio'], p)
+        name, values = card(self.junctions[family], 'd', p)
+        require(values['level']==3, f'unsupported {name} diode level')
+        require(values.get('bv',values.get('vb',1))>0,
+                f'{name} has nonpositive BV in diode_{corner}. Cannot apply a breakdown current at zero bias.')
+        # This cache is the ngspice distribution. Its 1e-30 IKR
+        # sentinel is below the 1e-28 EPSMIN in the pinned simulator.
+        # Retain an audit trail instead of suppressing reverse leakage.
+        notes = []
+        for field in ('ik','ikf','ikr','ikp'):
+            if 0 < values.get(field,0) < 1e-28:
+                notes.append(f'* {name} {field}={values[field]} disabled below ngspice EPSMIN=1e-28')
+                values[field] = 0
+        return '\n'.join([*notes, model(name, 'd', values)])
+
+    def device(self, family, corner, length_m, width_m, *, temp_c=25, bias_v=0, substrate='0', into=None):
+        native = [] if into is None else into
         family = family.lower()
-        require(family in POLY + METAL + MIM, f'unknown GF180 passive {family}')
+        require(family in POLY + DIFFUSION + METAL + MIM, f'unknown GF180 passive {family}')
         require(corner in CORNERS, f'choose passive corner from {CORNERS}')
         require(all(math.isfinite(x) and x > 0 for x in (length_m, width_m)), 'invalid passive dimensions')
         require(math.isfinite(temp_c) and temp_c > -273.15 and math.isfinite(bias_v), 'invalid conditions')
-        p = dict(temper=temp_c, dtemp=0, s=1, sw_stat_global=0,
+        p = dict(temper=temp_c, dtemp=0, s=1, sw_stat_global=0, sw_stat_mismatch=0,
                  res_mc_skew=float(self.defaults['res_mc_skew']))
         if family in MIM:
             name = 'mimcap_' + corner
             section(self.sections[name], ['mim_cap'], p)
             p.update(c_length=length_m, c_width=width_m)
-            result = capacitor(self.sections['mim_cap'], p, family, bias_v)
+            result = capacitor(self.sections['mim_cap'], p, family, bias_v, native)
             values = [result['total_F'], result['c0_F']]
         else:
             name = 'res_' + corner
             section(self.sections[name], ['res', 'efuse', 'res_statistical_par'], p)
             section(self.sections['res_statistical_par'], [], p)
             p.update(r_length=length_m, r_width=width_m)
-            if family in POLY:
-                result = resistor(self.sections['res'], p, family, substrate)
-                values = [result['total_ohm'], result['substrate_each_F']]
-            else:
-                result = metal(self.sections['res'], p, family)
-                values = [result['total_ohm']]
+            result = resistor(self.sections['res'], p, family, substrate, native)
+            values = [result['total_ohm'], result.get('substrate_each_F',1)]
         require(all(math.isfinite(x) and x > 0 for x in values), 'invalid effective passive value')
         return dict(section=name, **result)
 
@@ -148,9 +244,9 @@ class Passives:
         c = self.device('mim_1p5ff', mim, c_length_m, c_width_m, temp_c=temp_c, bias_v=bias_v)
         return dict(analysis=analysis, temp_c=temp_c, bias_V=bias_v, resistor=r, capacitor=c)
 
-    def circuit(self, source, *, mos='typical', res='typical', mim='typical'):
+    def circuit(self, source, *, mos='typical', res='typical', mim='typical', diode='typical'):
         """Resolve literal GF180 X calls. Preserve external pins, hierarchy and user analyses."""
-        require(mos in gf180.CORNERS and res in CORNERS and mim in CORNERS, 'unknown corner')
+        require(mos in gf180.CORNERS and {res,mim,diode} <= set(CORNERS), 'unknown corner')
         lines = source.splitlines()
         temperatures = [i for i, s in enumerate(lines) if s.lower().split()[:1] == ['.temp']]
         require(len(temperatures) == 1, 'supply one literal .temp in C')
@@ -158,21 +254,30 @@ class Passives:
         _, literal = lines[index].split()
         temp = float(literal)
         require(math.isfinite(temp) and temp > -273.15, 'invalid .temp')
-        headers = [f'* GF180MCU {gf180.REVISION} res_{res} mimcap_{mim} at {temp} C']
+        headers = [f'* GF180MCU {gf180.REVISION} res_{res} mimcap_{mim} diode_{diode} at {temp} C']
+        selected = set()
+        visible = declarations(lines)
         used_mos = other_thermal = False
         for i, line in enumerate(lines):
             token = line.lstrip().lower()
+            if token.startswith('d'):
+                words = token.split()
+                if (len(words) >= 4 and words[3] in self.junctions and words[3] not in selected
+                        and not any(('.model', words[3]) in scope for scope in visible[i])):
+                    headers.append(self.diode(words[3],diode))
+                    selected.add(words[3])
             if not token.startswith('x'):
                 # Retain .temp for all potentially temperature-dependent native models,
                 # including any external or user-defined subcircuits.
-                other_thermal |= token.startswith(('m', 'd', 'q', '.include', '.lib')) or (
-                    token.startswith('r') and len(token.split()) > 4)
+                other_thermal |= token.startswith(('m','d','r','q','j','n','.include','.lib')) or (
+                    token.startswith('c') and len(token.split()) > 4)
                 continue
             # Xname pins family [name=value ...]. Other subcircuits remain for Mirch.
             parts = re.split(r'\s+(?=\w+\s*=)', line.strip(), maxsplit=1)
             name, *pins, family = parts[0].split()
             family = family.lower()
-            if family not in POLY + METAL + MIM + gf180.DEVICES:
+            if (family not in POLY + DIFFUSION + METAL + MIM + gf180.DEVICES
+                    or any(('.subckt', family) in scope for scope in visible[i])):
                 other_thermal = True
                 continue
             args = fields(parts[1].lower()) if len(parts) == 2 else {}
@@ -182,7 +287,7 @@ class Passives:
             require(set(args) == {w, l}, f'{name} requires only literal {w} and {l}')
             width, length = dimension(args[w]), dimension(args[l])
             require(all(math.isfinite(x) and x > 0 for x in (length, width)), f'{name} invalid dimensions')
-            ports = 'd g s b' if fet else 'a b sub' if family in POLY else 'a b'
+            ports = 'd g s b' if fet else 'a b sub' if family in POLY + DIFFUSION else 'a b'
             require(len(pins) == len(ports.split()), f'{name} needs {ports}')
             cell = f'gf180_{family}_{i}'
             headers.append(f'.subckt {cell} {ports}')
@@ -191,22 +296,16 @@ class Passives:
                 layout = ' '.join(f'{k}={v}' for k, v in gf180.LAYOUT.items())
                 headers.append(f'M0 {ports} {family} w={width} l={length} {layout}')
             else:
-                v = self.device(family, mim if family in MIM else res, length, width, temp_c=temp)
-                if family in MIM:
-                    headers.append(f"C_cap a b c0={v['c0_F']} vc1={v['vc1']} vc2={v['vc2']}")
-                elif family in METAL:
-                    headers.append(f"Rb a b {v['total_ohm']}")
-                else:
-                    rt, ce = v['terminal_each_ohm'], v['substrate_each_F']
-                    headers += [f'Rt1 a left {rt}', f'C1 a sub {ce}', f"Rb left right {v['body_ohm']}",
-                                f'Rt2 right b {rt}', f'C2 b sub {ce}']
+                v = self.device(family, mim if family in MIM else res, length, width,
+                                temp_c=temp, into=headers)
+                other_thermal |= family not in MIM or 'leak_nominal_ohm' in v
             headers.append(f'.ends {cell}')
             lines[i] = ' '.join([name, *pins, cell])
-        require(len(headers) > 1, 'no GF180 X devices found')
+        require(len(headers) > 1, 'no GF180 X devices or D models found')
         if used_mos:
             headers.append(gf180.library(self.root, mos))
         elif not other_thermal:
-            # Pure passives have already consumed .temp. No native model remains
-            # to accept a second temperature application.
+            # A pure nonlinear MIM has already consumed .temp.
+            # Leave ambient intact whenever an R or junction remains.
             lines[index] = '* evaluated ' + lines[index]
         return '\n'.join(headers + lines) + '\n'

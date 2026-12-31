@@ -8,7 +8,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from bench.gf180.passives import Passives, wrapper, assignments, CORNERS, POLY
+from bench.gf180.passives import Passives, wrapper, assignments, CORNERS
 
 
 def deck(reader, family, prediction, temp):
@@ -37,7 +37,9 @@ def main():
     binary = sys.argv[1] if len(sys.argv) > 1 else ROOT/"out/mirch"
     cache = Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT/"out/process/cache/gf180"
     reader = Passives(cache)
-    for family in POLY:
+    # These raw-wrapper controls share the exact .param block below.
+    # The full family sweep runs against original cards in the GF180 bench.
+    for family in ("ppolyf_u_1k","ppolyf_u_2k"):
         for corner in CORNERS:
             for temp in (-40, 25, 125):
                 predicted = reader.device(family, corner, 20e-6, 1e-6, temp_c=temp)

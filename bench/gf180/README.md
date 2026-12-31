@@ -80,6 +80,39 @@ both devices in both simulators. The two hosts share BSIM4 equations.
 This checks wrapper arithmetic and instance scope. It does not establish
 silicon yield or reproduce another simulator's random sequence.
 
+## Device grid
+
+The [device adapter](../../docs/pdk.md#bind-gf180-resistors-capacitors-and-transistors)
+uses the original cache. This opt-in check needs only a core binary and
+ngspice 47. Choose a new report path for each run.
+
+```sh
+python3 bench/gf180/devices.py "$cache" --mirch out/mirch \
+    --ngspice "$NGSPICE" --report out/gf180-devices.json
+```
+
+All 1,152 operating points passed the checks in [devices.py](devices.py).
+Each of 32 device families runs at typical, FF and SS at −40, 25 and 125 °C
+with four bias and MIM dimension combinations. The report retains DC and
+complex AC source currents for both simulators, including disagreements.
+
+* At 25 °C typical, the 20 × 1 µm `ppolyf_u_1k` should have about twenty
+  squares plus contacts. The original ngspice wrapper gives 176.113 Ω.
+  Moving the explicit resistance before the dimensions in a temporary copy
+  gives 20,786.091 Ω, agreeing with the sheet law and Mirch. The harness
+  keeps both controls for every poly family. It never edits the cache.
+* At FF, 125 °C and −0.5 V the `sc_diode` conductance is 18.313 nS
+  in Mirch and 22.033 nS in ngspice. A scalar junction solve and the
+  differential admittance predict each result separately. Mirch retains
+  the exponential law. The reference uses a cubic reverse continuation
+  and different thermal constants.
+* For MIM, compare the quadrature current to the original wrapper.
+  Check DC leakage and the real admittance independently of the
+  reference's extra numerical conductance.
+
+This grid checks device equations and binding. The receiver below adds
+an electrical decision with interacting MOS and passive corners.
+
 ## Does the receiver switch by 1.7 ns?
 
 Use [pdk gf180](../../docs/pdk.md#bind-gf180-resistors-capacitors-and-transistors)
