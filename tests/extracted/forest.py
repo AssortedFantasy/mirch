@@ -161,6 +161,27 @@ Cx x 0 1f
         assert row["results"]["event"]["status"] == "no_crossing_in_window", row
         assert row["results"]["end"]["value"] == 2.0-1.9
 
+    # The query opens far after an abrupt but resolved input. The
+    # finite ramp leaves a difference of two aged ramp errors. Counting
+    # them at their individual peaks sent this line to time integration.
+    n = 256
+    line = ["Va s0 0 pwl(0 0 1p 0 1.01p 1)"]
+    for j in range(1, n+1):
+        line += [f"R{j} s{j-1} s{j} 100", f"C{j} s{j} 0 10f"]
+    line += [".tran to=45n", f".measure end v(s{n}) at=40n",
+             f".measure start v(s{n}) at=0", f".measure mid v(s{n}) at=25n"]
+    row = solve("\n".join(line)+"\n", "--extract")
+    assert row["stats"]["method"] == "rc-krylov", row["stats"]
+    check(row["results"], "start", "V", 0., 1e-12)
+    for name, t in (("end", 40000), ("mid", 25000)):
+        terms = []
+        for k in range(n):
+            angle = (2*k+1)*math.pi/(2*n+1)
+            rate = 4*math.sin(angle/2)**2
+            factor = 2*math.sin(n*angle)/((2*n+1)*math.tan(angle/2))
+            terms.append(factor*math.exp(-rate*(t-1.01))*(-math.expm1(-rate*.01))/(rate*.01))
+        check(row["results"], name, "V", 1-math.fsum(terms), 2e-10)
+
     # A 191-pin bus with independently timed launches at opposite ends.
     # Grounded conductances are identical (some split between two vias).
     # The path Laplacian of the mutual plates has known cosine modes.

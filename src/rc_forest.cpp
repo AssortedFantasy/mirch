@@ -395,7 +395,18 @@ struct Modes : rc::Metric {
                 if (id>=0) {
                     const auto& err=blocks[id].error;
                     Real factor=gain*std::abs(scale);
-                    state.charge(factor*err.value,factor*err.slope);
+                    // Apply a tighter estimate only if every remaining
+                    // observation starts after this entire ramp. Earlier
+                    // observations are already complete at this point.
+                    double first=c.opt.stop;
+                    for (size_t j:indices) {
+                        auto& q=c.queries[j];
+                        if (q.metric==mirch::Metric::Value) {
+                            if (q.at>start) first=std::min(first,q.at);
+                        } else if (q.to>=start) first=std::min(first,q.from);
+                    }
+                    Real bound=err.after(width,Real(first)-end);
+                    state.charge(factor*bound,factor*err.slope);
                 }
                 if (!state.within(c.opt.atol)) return false;
                 for (size_t j:indices)

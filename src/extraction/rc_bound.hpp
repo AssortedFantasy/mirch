@@ -16,6 +16,16 @@ namespace mirch::extraction::rc {
 // projection useful. Keep signed sums along the dominant residual axis.
 struct Bound {
     Real value=0, slope=0;
+    // If E is the error on an unbounded ramp, a finite ramp leaves
+    // E(t) - E(t-width). After the falling slope corner, integrate
+    // |E'(s)| <= slope/s over that interval. The ordinary uniform
+    // estimate is still necessary on and near the ramp. A zero slope
+    // field means no derivative estimate was computed (direct modes).
+    Real after(Real width, Real age) const {
+        if (!(age>0 && slope>0)) return value;
+        return std::min(value,slope*std::log1p(width/age));
+    }
+
     void add(Real amplitude,Real scaled_derivative=0) {
         value+=amplitude;
         slope+=2*(amplitude+scaled_derivative);
