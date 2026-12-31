@@ -1,5 +1,6 @@
 #include "noise_contour.hpp"
 #include "error.hpp"
+#include "magnetics.hpp"
 #include "node_groups.hpp"
 #include "ac_ports.hpp"
 
@@ -40,7 +41,7 @@ NodeGroups current_paths(const Circuit& c) {
     NodeGroups path(c.devices.size());
     for (size_t i=0;i<c.devices.size();++i) {
         const auto& d=c.devices[i];
-        if (d.kind==Kind::I) continue;
+        if (d.kind==Kind::I || d.kind==Kind::K) continue;
         for (int pin:{d.pin[0],d.pin[1]}) {
             auto& pair=incident[pin+1];
             if (++pair.count==1) pair.first=i;
@@ -52,22 +53,21 @@ NodeGroups current_paths(const Circuit& c) {
     return path;
 }
 
-// A lossless mode has zero voltage across every resistor. Independent
-// voltage sources are shorts, but unlike the resistors they can carry
-// current. Merge only actual shorts into KCL supernodes. On the nonzero
-// imaginary axis a lone remaining C or L at a supernode must carry zero
-// current and hence have zero voltage. Repeating this implication can
-// prove damping even when an inductor breaks the resistive path to ground.
+// On the nonzero imaginary axis a lossless mode has zero voltage and
+// zero current at every resistor. Merge ideal voltage sources into KCL
+// supernodes, leaving the resistors as voltage equalities only. In any
+// homogeneous equation with one unknown left, that unknown must be zero.
+// Keeping separate winding currents matters: an open winding can have
+// nonzero induced voltage, and a shorted winding can carry current.
 //
-// For a reciprocal transform, short a voltage probe or open a current
-// meter. Both can expose lossless modes hidden in the original network.
-// In the signal-null test, assume only equal probe voltages (no short)
-// and withhold KCL at the two ends of the unknown driving current.
-// With a drive resistance but no probe, test the network with the
-// entire series source branch disconnected (zero source current).
+// For a reciprocal transform, short a voltage probe or open the input
+// ammeter. In the signal-null test, impose only the probe null and omit
+// KCL at the ends of the unknown driving current. With a drive resistance
+// but no probe, disconnect the entire series branch (zero source current).
 bool equal_potentials(const Circuit& c, const Port* probe=nullptr,
                       const Device* drive=nullptr) {
-    NodeGroups wires(c.nodes+1);
+    const int offset=c.nodes+1;
+    NodeGroups wires(offset);
     for (const auto& d:c.devices) {
         switch (d.kind) {
         case Kind::R:
@@ -79,62 +79,78 @@ bool equal_potentials(const Circuit& c, const Port* probe=nullptr,
         case Kind::C: case Kind::L:
             if (!(d.value>0)) return false;
             break;
-        case Kind::I: break;
+        case Kind::I: case Kind::K: break;
         default: return false;
         }
     }
     if (probe && !probe->part && !drive) wires.join(probe->p+1,probe->n+1);
-    struct Node {
-        vector<int> equal, storage;
-        bool seen=false, driven=false;
-        int left=0, neighbor=0;
+    int p=-1,n=-1;
+    if (drive && probe) {
+        p=wires.find(drive->pin[0]+1);
+        n=wires.find(drive->pin[1]+1);
+        if (p==n) return false;
+    }
+
+    // Node rows enforce KCL, device rows enforce the branch laws.
+    // Unknowns are node potentials and C/L currents, respectively.
+    struct Row { int left=0, last=0; };
+    struct Unknown { vector<int> rows; bool zero=false; };
+    vector<Row> rows(offset+c.devices.size());
+    vector<Unknown> vars(rows.size());
+    auto term=[&](int row,int var) {
+        vars[var].rows.push_back(row);
+        ++rows[row].left;
+        rows[row].last^=var; // XOR leaves the last unknown in O(1)
     };
-    vector<Node> nodes(c.nodes+1);
-    for (const auto& d:c.devices) {
+    for (int k=0;k<int(c.devices.size());++k) {
+        const auto& d=c.devices[k];
+        if (d.kind==Kind::K && d.value) {
+            auto [i,j]=d.windings;
+            term(offset+i,offset+j);
+            term(offset+j,offset+i);
+            continue;
+        }
+        bool storage=d.kind==Kind::L || d.kind==Kind::C;
+        if (!storage && !(d.kind==Kind::R && !drive)) continue;
         int a=wires.find(d.pin[0]+1), b=wires.find(d.pin[1]+1);
+        int branch=offset+k;
+        if (storage) term(branch,branch);
         if (a==b) continue;
-        if (d.kind==Kind::R && !drive) {
-            nodes[a].equal.push_back(b);
-            nodes[b].equal.push_back(a);
-        } else if (d.kind==Kind::C || d.kind==Kind::L) {
-            for (int i:{a,b}) {
-                int j=i==a ? b : a;
-                nodes[i].storage.push_back(j);
-                ++nodes[i].left;
-                nodes[i].neighbor^=j; // XOR leaves the last endpoint in O(1)
-            }
+        for (int i:{a,b}) {
+            term(branch,i);
+            if (storage && i!=p && i!=n) term(i,branch);
         }
     }
     vector<int> queue;
-    auto visit=[&](int i) {
-        if (!nodes[i].seen) {
-            nodes[i].seen=true;
+    auto zero=[&](int i) {
+        if (!vars[i].zero) {
+            vars[i].zero=true;
             queue.push_back(i);
         }
     };
-    if (drive && probe) {
-        int a=wires.find(drive->pin[0]+1), b=wires.find(drive->pin[1]+1);
-        if (a==b) return false;
-        nodes[a].driven=nodes[b].driven=true;
-        visit(wires.find(probe->p+1));
-        visit(wires.find(probe->n+1));
-    } else visit(0);
-    auto force=[&](const Node& n) {
-        if (n.seen && !n.driven && n.left==1) visit(n.neighbor);
-    };
+    if (drive && probe && (!probe->part || probe->part->kind==Kind::V)) {
+        // Use the common probe potential as the voltage reference.
+        zero(wires.find(probe->p+1));
+        zero(wires.find(probe->n+1));
+    } else {
+        zero(0);
+        if (drive && probe) zero(offset+int(probe->part-c.devices.data()));
+    }
+    for (const auto& row:rows) if (row.left==1) zero(row.last);
     for (size_t k=0;k<queue.size();++k) {
         int i=queue[k];
-        auto& n=nodes[i];
-        for (int j:n.equal) visit(j);
-        for (int j:n.storage) {
-            --nodes[j].left;
-            nodes[j].neighbor^=i;
-            force(nodes[j]);
+        for (int j:vars[i].rows) {
+            auto& row=rows[j];
+            row.last^=i;
+            if (--row.left==1) zero(row.last);
         }
-        force(n);
     }
-    for (int i=0;i<=c.nodes;++i)
-        if (!nodes[wires.find(i)].seen) return false;
+    for (int i=0;i<offset;++i)
+        if (!vars[wires.find(i)].zero) return false;
+    // Even at zero voltage a rank-deficient winding block can carry a
+    // current. Prove that no such current could balance a Norton drive.
+    if (drive && probe) for (int k=0;k<int(c.devices.size());++k)
+        if (c.devices[k].kind==Kind::L && !vars[offset+k].zero) return false;
     return true;
 }
 
@@ -162,7 +178,7 @@ bool single_loss(const Circuit& c,const Device& input,const Port& port) {
         int tap=std::max(p,n);
         if (a!=tap && b!=tap) return false;
         for (const auto& d:c.devices) {
-            if (&d==&input || &d==resistor || d.kind==Kind::I) continue;
+            if (&d==&input || &d==resistor || d.kind==Kind::I || d.kind==Kind::K) continue;
             if (d.pin[0]==tap || d.pin[1]==tap) return false;
         }
         // At zero series current the remaining network would have to
@@ -244,6 +260,12 @@ struct Response {
                 if (d.kind==Kind::R) loss+=std::norm(u)/d.value;
                 else electric+=std::norm(u)*d.value;
             } else if (d.kind==Kind::L) magnetic+=std::norm(read(d.branch))*d.value;
+            else if (d.kind==Kind::K && d.value) {
+                // Both off-diagonal entries of the real symmetric L matrix.
+                auto [i,j]=d.windings;
+                auto a=read(c.devices[i].branch), b=read(c.devices[j].branch);
+                magnetic+=2.L*mutual_inductance(c,d)*(std::conj(a)*b).real();
+            }
         }
         long double power=loss+real*(electric+magnetic);
         if (q.current) {
@@ -343,7 +365,7 @@ long double collocated(const Circuit& c,const Device& input,const Query& q) {
     int node=std::max(p,n);
     long double r=0;
     for (const auto& d:c.devices) {
-        if (&d==&input || d.kind==Kind::I) continue;
+        if (&d==&input || d.kind==Kind::I || d.kind==Kind::K) continue;
         int a=d.pin[0],b=d.pin[1];
         if (a!=node && b!=node) continue;
         if (d.kind!=Kind::R || r || !match(a==node ? b : a,-1)) return 0;

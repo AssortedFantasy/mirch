@@ -351,12 +351,20 @@ the observation with the independent sources zeroed. The
 [contour solver](../../src/noise_contour.cpp) must rule out undamped modes.
 A lossless LC pole could contribute a residue with no resistor source.
 In such a mode every resistor must have zero voltage and zero current.
-Merge ideal voltage sources into supernodes. At a known potential, if all
-but one attached reactive branch have zero voltage, Kirchhoff's current
-law forces the last one to have zero voltage at any nonzero frequency.
-Propagate these equalities from ground. Reaching all nodes suffices to
-rule out such modes, even across inductors. Failure to prove this leaves
-the sampled estimate in place.
+Merge ideal voltage sources into supernodes. At any nonzero frequency,
+if all but one term of a current balance or a branch equation vanish,
+the remaining term must vanish too. Propagate those zeros from ground.
+For coupled windings, the voltage depends on every current with a
+nonzero mutual inductance to that winding. An open winding can still
+have an induced voltage. Reaching all node potentials rules out a
+lossless resonance. Failure to prove this leaves the sampled estimate
+in place.
+
+The [winding tests](../../tests/noise/check.py) include a 1 nF capacitor
+behind two coupled 1 µH windings at 300.15 K. With coupling ±0.8, three
+samples from 100 Hz to 10 GHz miss most of its noise. Contour integration
+recovers 2.035686 µV RMS, within 0.000001% of the full-band `sqrt(kT/C)`.
+The power check includes `2 M Re(conj(I₁) I₂)` for each winding pair.
 
 In complex frequency z measured in Hz, use the impedance at `s = 2πz`.
 Cauchy's theorem gives

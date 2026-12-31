@@ -89,6 +89,86 @@ def check_resonance():
     assert raw["input_integration"] == "possible_gain_null"
 
 
+def check_windings():
+    # The series secondary has Q=10,000 before coupling. None of the
+    # requested points resolves the peak. The secondary loop, including
+    # reflected loss, has Re Z <= R(1+k²). Bound |Im Z| in the two tails
+    # by 1/(wC)-wL below and wL(1-k²)-1/(wC) above the band. Integrating
+    # 4kT Re(1/Z) then misses <2e-7 of kT (L^-1)[2,2], and dividing the
+    # spectrum by (wC)^2 misses <1e-8 of kT/C.
+    args = ("--input", "Vin", "--band", 100, "10G", 3, "-")
+    resistance = math.sqrt(1e-6/1e-9)/10000
+
+    def transformer(k, load):
+        return f"""Vin in 0 ac 1
+Rp in p {resistance}
+Lp p 0 1u
+Ls s 0 1u
+K1 Lp Ls {k}
+{load}
+C1 out 0 1n
+.ac freq=1Meg
+.measure cap v(out) mag
+.measure winding i(Ls) mag
+"""
+
+    load = f"Rs s out {resistance}"
+    for k in (0, .8, -.8):
+        deck = transformer(k, load)
+        traces = run(*args, deck=deck, code=1)["results"]
+        for t in traces.values():
+            assert t["output_integration"] == "passive_contour"
+            assert t["input_status"] == ("possible_gain_null" if k else "zero_gain")
+        close(traces["cap"]["output_rms"]**2, K*T/1e-9, 1e-8)
+        close(traces["winding"]["output_rms"]**2, K*T/(1e-6*(1-k*k)), 2e-7)
+    sampled = run("--sampled", *args, deck=transformer(.8, load))["results"]["cap"]
+    assert sampled["output_integration"] == "trapezoidal_psd_hz"
+    assert sampled["output_rms"]**2 < K*T/1e-9/4
+
+    # With no secondary resistance the primary still damps the mode:
+    # Ip=Vp=0 would force Is=0 through the mutual flux term.
+    induced = transformer(.8, "Vs s out 0")
+    t = run(*args, deck=induced)["results"]["cap"]
+    assert t["output_integration"] == "passive_contour"
+    close(t["output_rms"]**2, K*T/1e-9, 1e-8)
+
+    # But M = Ls permits a lossless oscillation with Ip = V(n) = 0
+    # and both winding voltages equal to V(x). Treating Lp as an
+    # uncoupled branch would infer V(x)=0 and integrate a false residue.
+    hidden = """Itest 0 n 0 ac 1
+R1 n 0 4
+Lp x n 4u
+Ls x 0 1u
+C1 x 0 1n
+K1 Lp Ls .5
+.ac freq=1k
+.measure diff v(n,x) mag
+"""
+    diff = run("--input", "Itest", "--band", 100, "10G", 3, "-", deck=hidden)["results"]["diff"]
+    assert diff["output_integration"] == "trapezoidal_psd_hz"
+
+    # Series-connected windings reduce to L=sum(Li)+2 sum(Mij).
+    # Integrate the real part of 1/(R+jwL) over the actual finite band.
+    for mutual in (.25, -.25):
+        series = f"""Vin in 0 ac 1
+R1 in a 10
+L1 a b 1u
+L2 b c 4u
+L3 c 0 9u
+K12 L1 L2 .4
+K23 L2 L3 .4
+K13 L1 L3 {mutual}
+.ac freq=1k
+.measure amps i(L3) mag
+"""
+        t = run(*args, deck=series)["results"]["amps"]
+        assert t["output_integration"] == "passive_contour"
+        inductance = (14 + 2*(.4*2 + .4*6 + mutual*3))*1e-6
+        scale = math.tau*inductance
+        angle = math.atan(scale*1e10/10) - math.atan(scale*100/10)
+        close(t["output_rms"]**2, 4*K*T*angle/scale)
+
+
 def check_series():
     # 519 MHz bond-wire resonance between samples. A lossless L separates
     # the observed node from the only dissipative element in the filter.
@@ -663,6 +743,7 @@ def test():
     close(wide["output_rms"], math.sqrt(4*K*T*1000*(math.pi/2-math.atan(low))/low))
     check_resonance()
     check_series()
+    check_windings()
     check_passive_currents()
     check_noiseless()
 
