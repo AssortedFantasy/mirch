@@ -214,7 +214,19 @@ the 1 V drives now give 0.666665204507862 V output magnitude. The
 common-mode return ratio is 2 mS divided by the load admittance
 (1 mS + jω × 1 µF), giving 120° phase margin at 275.664447711 Hz.
 The differential test adds 4 mS to the denominator. A one-sided load
-in the AC test forces real current through the bridge.
+in the AC test forces current through the bridge.
+
+As a numerical stress test, add `Gextra no 0 nf 0 1e-21`. At 1 Hz
+the old probe current was off by 4.7%. At 70 Hz a first solve even
+returned zero. Both outputs can pass a relative check while their
+difference is wrong. When balance fails or the first pass shows a
+zero current scale from cancelling nonzero terms, Mirch now retains
+product and sum tails on every row to form a correction. The original
+balance checks still decide acceptance. The two supernode equations
+predict −100.56666 − j21.01889 yA at 70 Hz. The observed relative
+error was 6.91 × 10⁻¹⁵ or less. The two-word response still limits
+resolution. At 10⁻²⁴ S, 24 of 101 log-spaced points from 1 Hz to
+1 MHz gave `E_RESIDUAL` on the same circuit.
 
 This sufficient test can miss equalities. A loaded divider can round
 both terminals to the same high word. When that would leave just a

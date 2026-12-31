@@ -294,9 +294,12 @@ Gp po 0 pf 0 2m
 Gn no 0 nf 0 2m
 Rtail pf nf 500
 """
-    y = 1e-3 + 1j*math.tau*1e-6
     g = 1/500
-    for shunt, extra in ((0, 0), (1e-4, 0), (0, 1e-4)):
+    # At 70 Hz the first solve gave exactly zero bridge current despite
+    # a real perturbation below one ulp of gm. At 1 Hz it was 4.7% off.
+    for hz, shunt, extra in ((1, 0, 0), (1, 1e-4, 0), (1, 0, 1e-4),
+                             (1, 0, 1e-21), (70, 0, 1e-21)):
+        y = 1e-3 + 1j*math.tau*hz*1e-6
         devices = pair
         if shunt:
             devices += "Rpd pf 0 10k\nRnd nf 0 10k\n"
@@ -309,7 +312,7 @@ Rtail pf nf 500
         current = g*drop + shunt*pf
         for generic in (False, True):
             def read(probe, unit="V"):
-                return phasor(devices, math.tau, probe, unit, generic=generic)
+                return phasor(devices, math.tau*hz, probe, unit, generic=generic)
             close("bridged output", read("v(po)"), 1+pf, 1e-13)
             close("bridged feedback", read("v(pf)"), pf, 1e-13)
             close("bridge drop", read("v(pf,nf)"), drop, 1e-13 if shunt else abs(drop)*1e-10)

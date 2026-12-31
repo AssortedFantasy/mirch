@@ -403,7 +403,7 @@ bool tie_responses(const Entries& matrix, const Vec& drive, Vec& x, Vec& low,
 // voltage separately retains a weak shunt among large opposing terms.
 template<int parts>
 int defect(const Circuit& c, const Entries& matrix, const Vec& x, const Vec& tail,
-           const Vec& drive, Vec& rhs, bool refine) {
+           const Vec& drive, Vec& rhs, bool refine, bool* idle = nullptr) {
     struct Anchor {
         Sum coefficient;
         double weight = -1;
@@ -468,6 +468,12 @@ int defect(const Circuit& c, const Entries& matrix, const Vec& x, const Vec& tai
             error += std::abs(row.residual.value());
             scale += row.magnitude;
         }
+        // A bridge can appear idle when a small asymmetry was rounded
+        // out on another row. Check this zero against a wider correction.
+        if (idle && !scale)
+            for (int k=0; k<parts; ++k)
+                for (const auto& a : rows[r+k].common)
+                    if (a.weight > 0) *idle = true;
         // A fixed ampere allowance could accept an entirely missing
         // current when the AC drive is small.
         if (bad < 0 && (!(error <= 1e-10L*scale) || !std::isfinite(scale))) bad = r/parts;
@@ -477,6 +483,25 @@ int defect(const Circuit& c, const Entries& matrix, const Vec& x, const Vec& tai
         for (size_t i=0; i<x.size(); ++i) rhs[i] = -rows[i].residual.value();
     }
     return bad;
+}
+
+// Retain product tails on *all* rows for a correction. In a nearly
+// symmetric circuit a load below one ulp on a well-balanced output can
+// determine the entire bridge current. Outside the product exponent
+// range keep the original correction from defect().
+Vec expanded_residual(const Entries& matrix, const Vec& drive, const Vec& x, const Vec& tail) {
+    vector<detail::Expansion> sums(drive.size());
+    for (size_t i=0; i<drive.size(); ++i) if (drive[i]) sums[i].add(drive[i]);
+    for (auto [r,j,g] : matrix) if (g) {
+        if (x[j] && !sums[r].product(-g,x[j])) return {};
+        if (!tail.empty() && tail[j] && !sums[r].product(-g,tail[j])) return {};
+    }
+    Vec rhs(drive.size());
+    for (size_t i=0; i<rhs.size(); ++i) {
+        rhs[i] = sums[i].value();
+        if (!std::isfinite(rhs[i])) return {};
+    }
+    return rhs;
 }
 
 // In a differential circuit the entire response to a series injection
@@ -495,14 +520,8 @@ bool exact_source_response(const Circuit& c, const Entries& matrix, const Vec& d
                 if (b) trial[2*d.pin[end]+k] = end ? -b : b;
             }
         }
-        vector<detail::Expansion> sums(drive.size());
-        for (size_t r=0; r<drive.size(); ++r) if (drive[r]) sums[r].add(-drive[r]);
-        bool valid = true;
-        for (auto [r,j,g] : matrix) if (g && trial[j] && !sums[r].product(g,trial[j])) {
-            valid = false;
-            break;
-        }
-        if (valid && std::all_of(sums.begin(),sums.end(),[](const auto& s) { return s.value() == 0; })) {
+        auto rhs = expanded_residual(matrix,drive,trial,{});
+        if (!rhs.empty() && std::all_of(rhs.begin(),rhs.end(),[](double r) { return r == 0; })) {
             x.swap(trial);
             return true;
         }
@@ -543,9 +562,17 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
         // A port can be almost perfectly matched. A small relative KCL
         // error need not resolve its *reflected* wave, so let the caller
         // ask for one correction even when the ordinary test passes.
-        int bad = defect<parts>(c,matrix,x,tail,drive,rhs,refine);
+        bool idle = false;
+        int bad = defect<parts>(c,matrix,x,tail,drive,rhs,refine,pass ? nullptr : &idle);
         if (bad >= 0 && !pass && tie_idle<parts>(c,drive,x,tail))
             bad = defect<parts>(c,matrix,x,tail,drive,rhs,refine);
+        if (pass < 4 && (bad >= 0 || idle)) {
+            auto correction = expanded_residual(matrix,drive,x,tail);
+            if (!correction.empty()) {
+                rhs.swap(correction);
+                refine = true;
+            }
+        }
         if (bad < 0 && (!refine || std::all_of(rhs.begin(),rhs.end(),[](double v){return v == 0;})))
             return tail;
         refine = false;
