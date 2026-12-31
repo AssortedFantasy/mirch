@@ -413,6 +413,9 @@ struct Modes : rc::Metric {
                 if (start>=last) break;
                 Real width=Real(end)-start;
                 state.advance(id<0 ? nullptr : &changes[id],scale*width,width);
+                // Recover the exact static baseline on a plateau. Only
+                // the decaying terms depend on the route taken to it.
+                if (id<0) state.constant=dc(a,start)-dc(b,start);
                 if (id>=0) {
                     const auto& err=blocks[id].error;
                     Real factor=gain*std::abs(scale);

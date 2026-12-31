@@ -161,6 +161,19 @@ Cx x 0 1f
         assert row["results"]["event"]["status"] == "no_crossing_in_window", row
         assert row["results"]["end"]["value"] == 2.0-1.9
 
+    # A tiny launch skew changes the slopes, but after both PWL
+    # sources arrive their DC difference vanishes. Accumulating the
+    # rounded widths instead gave a definite band violation at 2 ms.
+    skew = ["Va a0 0 pwl(0 0 1m 1)", "Vb b0 0 pwl(0 0 10p 0 1m 1)"]
+    for side in "ab":
+        for k in range(1,26):
+            skew.extend([f"R{side}{k} {side}{k} {side}{k-1} 1k", f"C{side}{k} {side}{k} 0 100f"])
+    skew += [".tran to=2m", ".measure gap v(a25,b25) at=2m",
+             ".measure held v(a25,b25) settled lower=-1e-17 upper=1e-17 from=1.9m"]
+    row = solve("\n".join(skew)+"\n", "--extract")
+    check(row["results"], "gap", "V", 0., 1e-18)
+    check(row["results"], "held", "s", .0019, 1e-17)
+
     # The query opens far after an abrupt but resolved input. The
     # finite ramp leaves a difference of two aged ramp errors. Counting
     # them at their individual peaks sent this line to time integration.
