@@ -574,7 +574,6 @@ R2 a 0 quiet 4k
         ("V1 a 0 +1e+3.2", "E_NUMBER"),
         ("V1 a 0 1e-310f", "E_NUMBER"),
         ("V1 a 0 1\nv1 b 0 2", "E_DUPLICATE"),
-        ("R1 a 0 1k rth=100\n.measure bad i(R1)", "E_PROBE"),
         ("C1 a 0 1n ic=1", "E_IC"),
         ("D1 a 0 n\n.model n nmos (level=1)", "E_MODEL"),
         ("D1 a 0 n\n.model n d (typo=1)", "E_FIELD"),
@@ -582,6 +581,10 @@ R2 a 0 quiet 4k
         ("V1 a 0 1\n.tran to=1u", "E_ANALYSIS"),
     ]:
         run(binary, deck, text + "\n.op\n", error=code)
+    run(binary, deck, "R1 a 0 1k rth=100\n.measure bad i(R1)\n.op\n",
+        error="E_PROBE", detail="i(Vsense)")
+    run(binary, deck, "R1 a 0 1k rth=100 tc1=1m\n.op\n", error="E_FIELD", detail="beta")
+    run(binary, deck, "L1 a 0 1u rser=1\n.op\n", error="E_FIELD", detail="resistor in series")
     run(binary, deck, "V1 a 0 pwl(0 0 1u 1)\n.tran to=1u\n", "V1.dc=2", error="E_OVERRIDE")
 
 

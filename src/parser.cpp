@@ -472,10 +472,15 @@ struct Observations {
                 if (!bind_power(q,c,it->second,analysis))
                     fail("no electrical terminal power for " + string(pin) +
                          " in this analysis. Use a supported .op, .dc or .tran device.", "E_PROBE");
-            } else if (!bind_current(q,c,it->second,analysis))
+            } else if (!bind_current(q,c,it->second,analysis)) {
+                const auto& d = c.devices[it->second];
+                if (d.physics && d.physics->model==&thermal_resistor_model())
+                    fail("For current through self-heating " + string(pin) +
+                         ", insert a 0 V series source Vsense and measure i(Vsense).", "E_PROBE");
                 fail("current through " + string(pin) + " requires a solved branch, R, fixed C, C(V) or G "
                      "in .ac, .op or .tran, I, F or an ordinary diode in .op or .tran, "
                      "or a MOS drain in .op, .ac or .tran", "E_PROBE");
+            }
         } else if (type == "v") {
             auto lookup = [&](View name) {
                 auto key = lower(name);
@@ -1867,6 +1872,9 @@ struct Binding : CardBinding {
                     break;
                 }
                 if (tag != 'r') initial(fields.take("ic"));
+                if (tag=='l' && !fields.take("rser").empty())
+                    fail("Linear " + d.name + " needs an explicit resistor in series for winding loss. "
+                         "The rser field belongs to the saturating l0/isat law.", "E_FIELD");
                 if (tag != 'l')
                     passive_fields(fields, d.model, nominal_temp, true, [&](View, View token) { return value(token); });
                 fields.finish();

@@ -12,6 +12,10 @@ void thermal_resistor(Fields& fields, Device& d, double ohms, Read read, double 
     auto field = [&](const string& key, double fallback, bool required = false) {
         return read(key,fields.take(key,required),fallback);
     };
+    for (const auto& [key,_] : fields.items)
+        if (key=="tc1" || key=="tc2" || key=="tce")
+            fail(d.name + " uses self-heating. " + key + " is a fixed-temperature coefficient. "
+                 "Omit rth/cth for that law or use beta for an NTC thermistor.", "E_FIELD");
     double r = positive(field("rth",0,true), "rth");
     double c = field("cth",0), beta = field("beta",0), tnom = field("tnom",nominal_temp);
     fields.finish();
