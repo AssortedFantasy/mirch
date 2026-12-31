@@ -914,3 +914,31 @@ K12 L1 L2 {k}
 
 
 snubber_transient()
+
+def bare_rectifier():
+    # Over one closed period the net flux and capacitor charge vanish.
+    source = """Vdrive p 0 sin(0 5 1Meg)
+R1 p a 10
+L1 a 0 10u
+L2 b 0 40u
+K1 L1 L2 .95
+D1 b out rect
+R2 out 0 500
+C1 out 0 10n
+.model rect d is=1e-14 n=1.1 rs=1
+.tran to=40u maxstep=5n rtol=1e-7 atol=1e-12
+"""
+    args = [binary, "pss", "-", "--period", "1u", "--warmup", "20u", "--probe", "out"]
+    trial = subprocess.run(args, input=source, text=True, capture_output=True, timeout=30)
+    row = json.loads(trial.stdout)
+    assert trial.returncode == 0 and row["stats"]["commutation_steps"] > 0, row
+    states = row["states"]
+    for node in ("a", "b"):
+        assert abs(states[node]["mean"]) < 1e-8, row
+    assert abs(states["i(L2)"]["mean"]+row["mean_v"]/500) < 1e-10, row
+    assert abs(row["mean_v"]-5.959761) < 5e-6, row
+    settled = run(source+".measure late v(out) at=40u\n")
+    assert abs(settled["results"]["late"]["value"]-states["out"]["start"]) < 2e-6, settled
+
+
+bare_rectifier()

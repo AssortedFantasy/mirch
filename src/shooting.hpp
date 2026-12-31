@@ -1,6 +1,7 @@
 #pragma once
 
 #include "analysis.hpp"
+#include "commutation.hpp"
 #include <complex>
 
 namespace mirch {
@@ -8,7 +9,8 @@ namespace mirch {
 // Restart at the left boundary of a periodic orbit. The Newton iterate
 // supplies x and Q(x), including private device unknowns.
 using StageObserver = std::function<void(double,const Vec&,const Vec&)>;
-void shooting_stages(const Circuit&, const Vec&, const Sample&, const Sample&, const StageObserver&, Stats&, const Vec& grid = {});
+using TickObserver = std::function<void(double,CommutationTape&&)>;
+void shooting_stages(const Circuit&, const Vec&, const Sample&, const Sample&, const StageObserver&, Stats&, const Vec& grid, const TickObserver&);
 
 void shooting_warmup(const Circuit&, const Sample&, Stats&);
 
@@ -26,6 +28,7 @@ struct Shooting {
 struct OrbitPoint {
     double time;
     Vec first, end;
+    CommutationTape local;
 };
 struct PeriodicNoise {
     string name, law;
@@ -47,6 +50,8 @@ struct Orbit {
     Stats stats;
     Vec start, min, max, mean;
     vector<OrbitPoint> steps;
+    bool allow_ticks=false;
+    size_t local_steps=0;
     vector<std::complex<double>> gains;
     double output_psd = 0;
     vector<PeriodicNoise> contributors;

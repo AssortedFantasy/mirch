@@ -2504,7 +2504,8 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                       const Sample& jump, const UnresolvedSample& unresolved, InitialTangent* tangent,
                       StageCharge* charge = nullptr, Profile* profile = nullptr, Switches* switches = nullptr,
                       const Vec* restart_state = nullptr, MosSamples* mos = nullptr,
-                      std::span<const Device> histories = {}, std::span<const double> grid = {}) {
+                      std::span<const Device> histories = {}, std::span<const double> grid = {},
+                      const TickObserver& local = {}) {
     if (original.opt.projected())
         throw Error("E_OPTION", "Projected methods require a direct transient run. "
                     "Use tran.method=auto for this workflow.");
@@ -2702,7 +2703,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                 right_pending = false;
             }
             marker = false;
-            unresolved(end,changes,mean);
+            if (unresolved) unresolved(end,changes,mean);
             x.swap(trial);
             step.invalidate_limit();
             if (verify) verify(end,x);
@@ -2715,9 +2716,12 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             predicted_error = 0;
             events = 0;
         };
-        if (one_tick && !switches && !right_pending) {
+        const bool orbit_tick = local && std::nextafter(t,end)==end && end<corner && !holding;
+        if ((one_tick || orbit_tick) && !switches && !right_pending) {
             Vec trial,changes;
-            if (commutation_tick(c,x,t,end,stats,trial,changes)) {
+            CommutationTape tape;
+            if (commutation_tick(c,x,t,end,stats,trial,changes,nullptr,nullptr,orbit_tick ? &tape : nullptr)) {
+                if (orbit_tick) local(end,std::move(tape));
                 accept_tick(trial,changes,{});
                 h *= 2;
                 continue;
@@ -2938,8 +2942,8 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
 }
 
 void shooting_stages(const Circuit& c, const Vec& start, const Sample& sample,
-                     const Sample& jump, const StageObserver& observe, Stats& stats, const Vec& grid) {
-    integrate(c,sample,stats,observe,jump,{},nullptr,nullptr,nullptr,nullptr,&start,nullptr,{},grid);
+                     const Sample& jump, const StageObserver& observe, Stats& stats, const Vec& grid, const TickObserver& local) {
+    integrate(c,sample,stats,observe,jump,{},nullptr,nullptr,nullptr,nullptr,&start,nullptr,{},grid,local);
 }
 
 void delayed_transient(const Circuit& network, std::span<const Device> histories, Switches* switches,

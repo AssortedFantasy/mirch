@@ -1,4 +1,6 @@
 #include "commutation.hpp"
+#include "transient_feedback.hpp"
+#include "sine.hpp"
 #include "differential_charge.hpp"
 #include "driven_overdrive.hpp"
 #include "device_plan.hpp"
@@ -18,9 +20,10 @@ namespace mirch {
 // (including the departing algebraic voltage) to agree under refinement.
 bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                       Stats& stats, Vec& finish, Vec& unresolved,
-                      const Vec* start_tail, Vec* end_tail) {
+                      const Vec* start_tail, Vec* end_tail, CommutationTape* tape) {
     if (std::nextafter(t,end)!=end) return false;
     bool winding=false, diode=false, channel=false, storage=false;
+    bool sine=false;
     Vec drive(c.size());
     for (const auto& d:c.devices) {
         if (continuous_switch(d)) continue;
@@ -40,7 +43,15 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
             // the affine source in local coordinates, without rounding a
             // substep time back to either endpoint.
             if (d.source.wave==Wave::DC) continue;
-            if (d.source.wave!=Wave::Pulse && d.source.wave!=Wave::PWL) return false;
+            if (d.source.wave==Wave::Sin) {
+                // Bound the local chord error by h^2 max |V''| / 8.
+                // Use only voltage drives whose curvature is negligible
+                // even on the absolute KVL budget.
+                const auto& a=d.source.args;
+                long double phase=(end-t)*std::hypot(sine::tau*a[2],sine::damping(a));
+                if (d.kind!=Kind::V || !(std::abs(a[1])*phase*phase/8 < .01*c.opt.atol)) return false;
+                sine=true;
+            } else if (d.source.wave!=Wave::Pulse && d.source.wave!=Wave::PWL) return false;
             double diff=d.source.at(t,d.value)-d.source.at(end,d.value);
             if (d.kind==Kind::V) drive[d.branch]-=diff;
             else {
@@ -57,6 +68,7 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
         return false;
     }
     if (!winding || !(diode || channel)) return false;
+    if ((tape && !sine) || (sine && (channel || storage))) return false;
 
     DrivenOverdrive gate_bias(c);
     if (storage && !gate_bias.charged_winding()) return false;
@@ -81,7 +93,10 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
     // inside the tick. Bisect locally on junction motion. Both
     // refinements still integrate the complete circuit from start.
     const bool adapt=!contacts.empty();
+    if (sine && !adapt) return false;
     constexpr int subdivisions=65536, max_grid=131072;
+
+    Vec dx1, first;
     bool graded=false;
     for (int n=1;;n*=2) {
         if (n>(adapt ? max_grid : 512)) {
@@ -91,6 +106,7 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
             previous.clear();
             n=64;
         }
+        if (tape) tape->clear();
         base=start;
         Vec lo=start, hi=start;
         Vec carry=start_tail ? *start_tail : Vec(c.size());
@@ -113,86 +129,104 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                 remaining*=remaining;
                 alpha/=2*(1-u)-h;
             }
+            // A first-order endpoint test alone can take over a million
+            // subdivisions near the logarithmic knee. Use SDIRK2 on
+            // the smooth approach. Finish an unresolved steep descent
+            // with a monotone backward Euler step on the finest cells.
+            const bool sd=sine && h*n>1./subdivisions;
+            if (sd) alpha/=sdirk::gamma;
             if (!std::isfinite(alpha)) return false;
-            // Solve backward Euler in increments. L*di + M*dj is well
+            // Solve in increments. L*di + M*dj is well
             // conditioned even when subtracting two absolute fluxes
             // would return zero. Include the tail of x in static KCL.
             std::fill(dx.begin(),dx.end(),0);
             if (storage) plan.evaluate(base,end,source);
             bool retry=false;
-            double prior=infinity;
-            for (int it=0;;++it) {
-                ++stats.newton;
-                for (int i=0;i<c.size();++i) {
-                    double add=dx[i]+carry[i];
-                    x[i]=base[i]+add;
-                    double high=x[i]-base[i];
-                    low[i]=(base[i]-(x[i]-high))+(add-high);
+            const double duration=1/(alpha*(sd ? sdirk::gamma : 1));
+            auto stage=[&](double remaining, bool second) {
+                double prior=infinity;
+                for (int it=0;;++it) {
+                    ++stats.newton;
+                    for (int i=0;i<c.size();++i) {
+                        double add=dx[i]+carry[i];
+                        x[i]=base[i]+add;
+                        double high=x[i]-base[i];
+                        low[i]=(base[i]-(x[i]-high))+(add-high);
+                    }
+                    plan.evaluate(x,end,s);
+                    for (int i=0;i<c.size();++i) rhs[i]=s.f[i]+drive[i]*remaining;
+                    std::fill(norm.begin(),norm.end(),0);
+                    for (auto [i,j,g]:s.df) {
+                        rhs[i]+=g*low[j];
+                        norm[i]+=std::abs(g*x[j]);
+                    }
+                    DrivenOverdrive::Tick tick{s.f,drive,remaining};
+                    bool constrained=gate_bias.correct(x,rhs,nullptr,t,(end-t)*(1-remaining),
+                                                       nullptr,&tick,&low);
+                    // A junction stores nonlinear charge behind its
+                    // contact. Use BDF's checked tangent integral when
+                    // subtracting endpoint charges loses the increment.
+                    if (storage) {
+                        for (int i=0;i<c.size();++i) delta[i]=s.q[i]-source.q[i];
+                        plan.add_storage(dx,delta);
+                        diff.apply(c,plan,source,s,base,x,dx,delta,false,alpha);
+                        for (int i=0;i<c.size();++i) rhs[i]+=alpha*delta[i];
+                    } else for (auto [i,j,v]:s.dq)
+                        rhs[i]+=alpha*v*(dx[j]-(second ? sdirk::ratio*dx1[j] : 0));
+                    bool balanced=true;
+                    for (int i=0;i<c.size();++i) {
+                        double budget=.01*((i<c.nodes ? 1e-3 : 1.)*c.opt.atol+c.opt.rtol*std::abs(s.f[i]))
+                                      +64*std::numeric_limits<double>::epsilon()*norm[i];
+                        // In a floating dead-time interval the channel can
+                        // carry less than a tick's change in winding current.
+                        // Require the same tighter KCL as the entering step.
+                        if (channel && i<c.nodes)
+                            budget=std::min(budget,1e-5*c.opt.atol*std::sqrt(std::numeric_limits<double>::epsilon())
+                                           +64*std::numeric_limits<double>::epsilon()*norm[i]);
+                        if (!std::isfinite(rhs[i]) || !std::isfinite(budget)) return false;
+                        balanced &= std::abs(rhs[i])<=budget;
+                        rhs[i]=-rhs[i];
+                    }
+                    if (adapt && balanced && prior<.1) break;
+                    try {
+                        if (storage && constrained) {
+                            System reduced=s;
+                            gate_bias.eliminate(reduced,rhs);
+                            linear.solve(c,reduced,alpha,rhs,stats,x,end);
+                        } else linear.solve(c,s,alpha,rhs,stats,x,end);
+                    } catch (const Error& e) {
+                        if (e.code!="E_BACKWARD" || !adapt) throw;
+                        if (h*n<=1./subdivisions) failed=true;
+                        retry=true;
+                        break;
+                    }
+                    double update=0;
+                    for (int i=0;i<c.size();++i)
+                        update=std::max(update,std::abs(rhs[i])/tolerance(i,x[i]));
+                    if (balanced && update<.1 && it && gate_bias.resolved(rhs)) break;
+                    prior=update;
+                    if (it>=(channel ? 96 : 48)) {
+                        if (!adapt) return false;
+                        if (sd) retry=true; else failed=true;
+                        break;
+                    }
+                    // Avoid an exponential overflow on a trial that
+                    // swings from reverse bias into forward conduction.
+                    // The full undamped correction sets convergence.
+                    for (int i : contacts) {
+                        rhs[i]=std::min(rhs[i],std::max(.1,-x[i]));
+                    }
+                    for (int i=0;i<c.size();++i) dx[i]+=rhs[i];
                 }
-                plan.evaluate(x,end,s);
-                for (int i=0;i<c.size();++i) rhs[i]=s.f[i]+drive[i]*remaining;
-                std::fill(norm.begin(),norm.end(),0);
-                for (auto [i,j,g]:s.df) {
-                    rhs[i]+=g*low[j];
-                    norm[i]+=std::abs(g*x[j]);
-                }
-                DrivenOverdrive::Tick tick{s.f,drive,remaining};
-                bool constrained=gate_bias.correct(x,rhs,nullptr,t,(end-t)*(1-remaining),
-                                                   nullptr,&tick,&low);
-                // A junction stores nonlinear charge behind its
-                // contact. Use BDF's checked tangent integral when
-                // subtracting endpoint charges loses the increment.
-                if (storage) {
-                    for (int i=0;i<c.size();++i) delta[i]=s.q[i]-source.q[i];
-                    plan.add_storage(dx,delta);
-                    diff.apply(c,plan,source,s,base,x,dx,delta,false,alpha);
-                    for (int i=0;i<c.size();++i) rhs[i]+=alpha*delta[i];
-                } else for (auto [i,j,v]:s.dq) rhs[i]+=alpha*v*dx[j];
-                bool balanced=true;
-                for (int i=0;i<c.size();++i) {
-                    double budget=.01*((i<c.nodes ? 1e-3 : 1.)*c.opt.atol+c.opt.rtol*std::abs(s.f[i]))
-                                  +64*std::numeric_limits<double>::epsilon()*norm[i];
-                    // In a floating dead-time interval the channel can
-                    // carry less than a tick's change in winding current.
-                    // Require the same tighter KCL as the entering step.
-                    if (channel && i<c.nodes)
-                        budget=std::min(budget,1e-5*c.opt.atol*std::sqrt(std::numeric_limits<double>::epsilon())
-                                       +64*std::numeric_limits<double>::epsilon()*norm[i]);
-                    if (!std::isfinite(rhs[i]) || !std::isfinite(budget)) return false;
-                    balanced &= std::abs(rhs[i])<=budget;
-                    rhs[i]=-rhs[i];
-                }
-                if (adapt && balanced && prior<.1) break;
-                try {
-                    if (storage && constrained) {
-                        System reduced=s;
-                        gate_bias.eliminate(reduced,rhs);
-                        linear.solve(c,reduced,alpha,rhs,stats,x,end);
-                    } else linear.solve(c,s,alpha,rhs,stats,x,end);
-                } catch (const Error& e) {
-                    if (e.code!="E_BACKWARD" || !adapt) throw;
-                    if (h*n<=1./subdivisions) failed=true;
-                    retry=true;
-                    break;
-                }
-                double update=0;
-                for (int i=0;i<c.size();++i)
-                    update=std::max(update,std::abs(rhs[i])/tolerance(i,x[i]));
-                if (balanced && update<.1 && it && gate_bias.resolved(rhs)) break;
-                prior=update;
-                if (it>=(channel ? 96 : 48)) {
-                    if (!adapt) return false;
-                    failed=true;
-                    break;
-                }
-                // Avoid an exponential overflow on a trial that
-                // swings from reverse bias into forward conduction.
-                // The full undamped correction sets convergence.
-                for (int i : contacts) {
-                    rhs[i]=std::min(rhs[i],std::max(.1,-x[i]));
-                }
-                for (int i=0;i<c.size();++i) dx[i]+=rhs[i];
+                return true;
+            };
+            if (sd) {
+                if (!stage(remaining+(1-sdirk::gamma)*duration/(end-t),false)) return false;
+                dx1=dx;
+                first=x;
+                for (int i : contacts) retry |= std::abs(dx1[i])>voltage_step;
             }
+            if (!failed && !retry && !stage(remaining,sd)) return false;
             if (failed) break;
             if (retry) { h*=.5; continue; }
             if (adapt && h*n>1./subdivisions) {
@@ -200,12 +234,20 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                 for (int i : contacts) refine |= std::abs(dx[i])>voltage_step;
                 if (refine) { h*=.5; continue; }
             }
+            if (tape) {
+                if ((tape->size()+1)*c.size()>commutation_limit) return false;
+                tape->push_back({duration,sd ? first : Vec{},x});
+            }
             // Dyadic fractions hit the grid exactly. After crossing
             // the narrow knee, grow back toward the base grid.
             u+=h;
             if (u==double(k)/n) ++k;
             h=std::min(2*h,double(k)/n-u);
             for (int i=0;i<c.size();++i) {
+                if (sd) {
+                    lo[i]=std::min(lo[i],first[i]);
+                    hi[i]=std::max(hi[i],first[i]);
+                }
                 lo[i]=std::min(lo[i],x[i]);
                 hi[i]=std::max(hi[i],x[i]);
             }
@@ -227,7 +269,9 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                     if (std::abs(x[i]-start[i])>tolerance(i,x[i])) unresolved[i]=x[i]-start[i];
                 finish=x;
                 if (end_tail) *end_tail=low;
-                const char* note=channel ? " Refined MOS commutation inside one time tick with backward Euler."
+
+                const char* note=sine ? " Refined diode commutation inside one time tick with SDIRK2 and backward Euler."
+                                : channel ? " Refined MOS commutation inside one time tick with backward Euler."
                                          : " Refined diode commutation inside one time tick with backward Euler.";
                 if (stats.dispatch.find(note)==string::npos) stats.dispatch+=note;
                 return true;

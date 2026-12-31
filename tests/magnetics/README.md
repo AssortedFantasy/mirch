@@ -333,3 +333,22 @@ than 16 µA and 34 nA. The test also reverses coupling to −0.999999 and
 samples after 100 fs. The ideal switch model omits winding capacitance,
 so this checks the equations at short times without predicting a
 physical switch's bandwidth.
+
+### Rectifier without a shunt capacitance
+
+Run `python3 tests/magnetics/check.py out/mirch-models`. Zepto Z1-18
+failed at adjacent timestamps on `d643c49`.
+
+* In Z1-18 a sinusoidal transformer secondary feeds a series-contact
+  diode with zero stored charge. Near reverse saturation SDIRK2 refines
+  the approach within a tick, with backward Euler for the finest cells.
+  The local chord of a SIN voltage must satisfy an absolute curvature
+  bound. Driven shooting records the accepted stages and replays their
+  tangents with local durations. The `commutation_steps` count excludes
+  rejected refinements. This replay covers orbit closure only. Periodic
+  AC and noise still require a conventional stage grid.
+
+The rectifier mean is 5.95976116 V. The mean secondary current cancels
+the load current of 11.9195223 mA, and both winding voltages integrate
+to zero within 10 nV of mean voltage. After 40 µs, a separate BDF
+transient gives 5.68981352 V, within 30 nV of the orbit start. The check cannot resolve the physical switching time within one clock increment.

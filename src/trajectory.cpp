@@ -447,7 +447,7 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
     bool nmos = false, pmos = false, compact = false, storage = false;
     bool voltage = false, current = false, winding = false, transconductance = false;
     bool timed = false, sine = false, bipolar_or_jfet = false, analog = false;
-    bool extra_laws = false, diode_filter = true, coupled = false, junction = false;
+    bool extra_laws = false, diode_filter = true, coupled = false, junction = false, rectifier = false;
     bool bipolar_charge = false, bipolar_network = true, contacted = true;
     for (const auto& d : c.devices) {
         if (moving_storage(d))
@@ -457,6 +457,7 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
         timed |= d.physics && d.physics->reads_time;
         sine |= d.source.wave == Wave::Sin;
         junction |= d.kind == Kind::D || junction_diode(d);
+        rectifier |= junction_diode(d) && !junction_breakdown(d);
         // A sinusoidally voltage-driven diode filter has smooth forcing
         // and stiff junction storage. Exclude active devices, switching
         // edges and current drives that can constrain a winding slope.
@@ -584,9 +585,9 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
         // can defeat the BDF endpoint projection even with smooth drive.
         // For additional storage laws require the same full-rank
         // rectifier and resistive contacts as the converter controls.
-        if (winding && storage && sine && analog &&
+        if (winding && storage && sine && (analog || rectifier) &&
             (diode_filter ? !coupled || validate_couplings(c) : coupled && sine_rectifier(c)))
-            return choose(TranMethod::Bdf,"Sinusoidal diode network with junction charge and LC filtering.");
+            return choose(TranMethod::Bdf,"Sinusoidal diode network with LC filtering.");
     }
     if ((voltage || current) && storage && (nmos || pmos || bipolar_or_jfet || analog)) {
         if (c.prebias || extra_laws || coupled)
@@ -644,6 +645,11 @@ void shooting_warmup(const Circuit& input, const Sample& sample, Stats& stats) {
         MosSamples mos(c);
         bdf(c,meter,[&](double t,const Vec& x) { meter.sample(t,x); sample(t,x); },
             [&](double t,const Vec& x) { meter.jump(t,x); },stats,nullptr,mos);
+    } else if (std::any_of(input.devices.begin(),input.devices.end(),
+                   [](const Device& d){ return d.source.wave==Wave::Sin; })) {
+        // A driven seed consumes the final state only. It needs no
+        // crossing interpolation inside a refined commutation tick.
+        transient(input,sample,stats,{},[](double,const Vec&,const Vec&){});
     } else transient(input,sample,stats);
 }
 

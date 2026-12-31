@@ -63,7 +63,7 @@ double orbit_delay(const Vec& a) {
 }
 
 constexpr int direct_limit = 128;
-constexpr size_t tape_limit = 8000000;
+constexpr size_t tape_limit = commutation_limit;
 
 void validate(const Circuit& c, const Shooting& p) {
     require(c.opt.analysis == Analysis::Tran && !c.opt.projected() && c.cascades.empty(),
@@ -235,6 +235,23 @@ struct Tangent {
     void replay(const Orbit& o, Excite excite, Observe observe) {
         double t = 0;
         for (const auto& step : o.steps) {
+            // Local cells only occur in a driven state transition.
+            // Time enters these networks through independent sources,
+            // so their Jacobians depend only on the recorded states.
+            if (!step.local.empty()) {
+                for (const auto& cell : step.local) {
+                    if (cell.first.empty()) {
+                        stage(step.time,cell.end,1/cell.h,false,excite);
+                        q.swap(q1);
+                    } else {
+                        double a=1/(sdirk::gamma*cell.h);
+                        stage(step.time,cell.first,a,false,excite);
+                        stage(step.time,cell.end,a,true,excite);
+                    }
+                }
+                t=step.time;
+                continue;
+            }
             const double h = step.time-t;
             const double a = 1/(sdirk::gamma*h);
             double mid = t+sdirk::gamma*h;
@@ -281,6 +298,7 @@ Vec trajectory(const Circuit& c, Orbit& o, bool check_departure, size_t previous
     // drift can be smaller than the rounding error in one endpoint.
     vector<long double> drift(c.size());
     double t = 0;
+    o.local_steps=0;
     auto sample = [&](double end, const Vec& x) {
         if (!end) return;
         auto& step = o.steps.back();
@@ -288,7 +306,7 @@ Vec trajectory(const Circuit& c, Orbit& o, bool check_departure, size_t previous
         for (int i=0; i<c.size(); ++i) {
             o.min[i] = std::min(o.min[i],x[i]);
             o.max[i] = std::max(o.max[i],x[i]);
-            o.mean[i] += ((end-t)/o.period)*std::lerp(step.first[i],x[i],sdirk::gamma);
+            if (step.local.empty()) o.mean[i] += ((end-t)/o.period)*std::lerp(step.first[i],x[i],sdirk::gamma);
         }
         t = end;
     };
@@ -333,7 +351,7 @@ Vec trajectory(const Circuit& c, Orbit& o, bool check_departure, size_t previous
             ++o.stats.rejected;
             throw Error("E_TIME_RESOLUTION","Oscillator restart cannot resolve its first stage at the cycle period.");
         }
-        require((o.steps.size()+1)*c.size() <= tape_limit, "Orbit tape too large. Check period and tolerances.");
+        require((o.steps.size()+o.local_steps+1)*c.size() <= tape_limit, "Orbit tape too large. Check period and tolerances.");
         const auto& x = !departure.empty() ? departure : o.steps.empty() ? o.start : o.steps.back().end;
         Vec stage(first);
         for (int i=0; i<c.size(); ++i) {
@@ -341,9 +359,24 @@ Vec trajectory(const Circuit& c, Orbit& o, bool check_departure, size_t previous
             drift[i] += last[i];
         }
         departure.clear();
-        o.steps.push_back({end,std::move(stage),{}});
+        o.steps.push_back({end,std::move(stage),{},{}});
     };
-    shooting_stages(c,o.start,sample,jump,observe,o.stats,grid);
+    TickObserver local;
+    if (o.allow_ticks) local=[&](double end,CommutationTape&& tape) {
+        o.local_steps+=tape.size();
+        require((o.steps.size()+o.local_steps+1)*c.size() <= tape_limit, "Orbit tape too large. Check period and tolerances.");
+        const auto& x = !departure.empty() ? departure : o.steps.empty() ? o.start : o.steps.back().end;
+        for (int i=0;i<c.size();++i) {
+            drift[i]+=(long double)tape.back().end[i]-x[i];
+            for (const auto& cell:tape) {
+                double mean=cell.first.empty() ? cell.end[i] : std::lerp(cell.first[i],cell.end[i],sdirk::gamma);
+                o.mean[i]+=(cell.h/o.period)*mean;
+            }
+        }
+        departure.clear();
+        o.steps.push_back({end,{},{},std::move(tape)});
+    };
+    shooting_stages(c,o.start,sample,jump,observe,o.stats,grid,local);
     return Vec(drift.begin(),drift.end());
 }
 
@@ -546,7 +579,7 @@ Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
             }
         if (p.phase>=0) matrix.push_back({n,p.phase,1});
         if (p.phase<0 && o.residual<=1)
-            o.contracting_power = contracting_power(std::move(flow.state),o.steps.size());
+            o.contracting_power = contracting_power(std::move(flow.state),o.steps.size()+o.local_steps);
         const auto size = matrix.size();
         return advance([&](double shift) {
             matrix.resize(size);
@@ -918,6 +951,7 @@ Orbit shoot(Circuit c, const Shooting& p) {
     validate(c,p);
     Orbit o;
     o.matrix_free = c.size()>direct_limit;
+    o.allow_ticks = p.phase<0 && p.source<0 && !p.noise;
     std::optional<Circuit> startup;
     if (p.phase>=0 && p.warmup<c.opt.stop) startup.emplace(c);
     o.start = seed(c,p,o);
