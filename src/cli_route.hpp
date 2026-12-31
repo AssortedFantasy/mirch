@@ -35,7 +35,8 @@ inline void route_command(int& argc, char** argv) {
     int i = after_shared_options(argc,argv,1);
     if (i == argc) return;
     std::string_view arg = argv[i];
-    if (arg.starts_with('-') && !help::option(arg) && arg!="--version" && arg!="--quantity" &&
+    const bool stream = arg=="--stream" || arg=="--batch";
+    if (!stream && arg.starts_with('-') && !help::option(arg) && arg!="--version" && arg!="--quantity" &&
         arg!="--noise" && arg!="--fault" && arg!="--tolerance" && arg!="--disturb" && arg!="--skew")
         return;
 
@@ -47,7 +48,7 @@ inline void route_command(int& argc, char** argv) {
         argv[2] = argv[next];
         argc = 3;
         argv[argc] = nullptr;
-    } else if (i>1 && !help::option(arg)) {
+    } else if (!stream && i>1 && !help::option(arg)) {
         // Preserve all options, operands and their order for validation.
         std::rotate(argv+1,argv+i,argv+i+1);
     }

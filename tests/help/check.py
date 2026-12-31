@@ -59,8 +59,7 @@ with tempfile.TemporaryDirectory() as tmp:
             line, = [s for s in result.splitlines() if s.startswith("  ") and
                      (" bench/" in s or " tests/" in s or " examples/" in s)]
             invoke(*shlex.split(line)[1:])
-        if topic != "stream":
-            assert result == invoke("--json", spelling, "--help", cwd=tmp)
+        assert result == invoke("--json", spelling, "--help", cwd=tmp)
         assert result == invoke("--osdi", "missing", "--help", topic, cwd=tmp)
     assert invoke("--json", "--help", cwd=tmp) == invoke("--help", cwd=tmp)
     assert not invoke("--help", "nonsense", code=2, cwd=tmp)
@@ -221,6 +220,9 @@ assert read("-", stdin=missing, code=1, diagnostic=False)["results"]["end"]["sta
 assert read("-", stdin=missing.replace("dec", "lin"))["results"]["end"]["value"] == 0
 err = read("-", "--ask", "g db(v(in))", stdin=ac, code=1)["error"]
 assert err["code"] == "E_PROBE" and "v(out) db" in err["message"]
+err = read("-", stdin=ac + ".meas ac g find db(v(in)) at=10Meg\n", code=1)["error"]
+assert err["code"] == "E_SYNTAX" and "find vdb(out)" in err["message"]
+assert read("-", stdin=ac + ".meas ac g find v(in) db at=10Meg\n")["results"]["g"]["value"] == 0
 err = read("-", "R1=2k", stdin=ac, code=1)["error"]
 assert err["code"] == "E_OVERRIDE" and "R1.r=2k" in err["message"]
 assert "R1.r" not in read("-", "typo=2k", stdin=ac, code=1)["error"]["message"]

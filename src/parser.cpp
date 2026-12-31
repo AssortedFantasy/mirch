@@ -540,9 +540,7 @@ struct Observations {
             q.metric = phasor(type);
             if (q.metric != Metric::Value) type.resize(1);
         }
-        if (c.opt.analysis == Analysis::AC &&
-            (type == "db" || type == "mag" || type == "real" || type == "imag" ||
-             type == "phase" || type == "unwrapped"))
+        if (c.opt.analysis == Analysis::AC && projection(type))
             fail("put the AC probe first, e.g. .measure gain v(out) " + type +
                  ". On a sweep try .meas ac g find vdb(out) at=1k", "E_PROBE");
         bind_probe(in,q,type);

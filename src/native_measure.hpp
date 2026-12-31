@@ -16,6 +16,11 @@ inline Metric phasor(View type) {
     return Metric::Value;
 }
 
+inline bool projection(View type) {
+    return type == "db" || type == "mag" || type == "phase" ||
+           type == "real" || type == "imag" || type == "unwrapped";
+}
+
 inline Metric reduction(View mode) {
     if (mode == "min") return Metric::Min;
     if (mode == "max") return Metric::Max;
@@ -112,6 +117,13 @@ inline Measurement measurement(Cursor& in) {
     // 'targ' and 'when' are also legal node and device names.
     auto end = probe.text.find(')');
     if (end == View::npos) fail("expected ')' after measurement probe");
+    if (mode == "find") {
+        Cursor look = probe;
+        auto type = lower(look.word());
+        if (projection(type) && look.eat('('))
+            fail("put the AC probe first, e.g. find v(out) " + type +
+                 " at=1k or find vdb(out) at=1k");
+    }
     Cursor fields{probe.text.substr(end + 1)};
     while (!fields.empty()) {
         size_t size = probe.text.size() - fields.text.size();
@@ -123,8 +135,7 @@ inline Measurement measurement(Cursor& in) {
             return m;
         }
         // A native projection, e.g. FIND v(n) phase WHEN v(n) db=0.
-        if (field == "mag" || field == "db" || field == "phase" ||
-            field == "unwrapped" || field == "real" || field == "imag") continue;
+        if (projection(field)) continue;
         if (mode != "trig") break;
         fields.require('=');
         fields.field_value();
