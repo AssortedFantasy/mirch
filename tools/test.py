@@ -273,7 +273,7 @@ SHARED = {
     "device stamp": "device compiler diode bipolar magnetics gradients",
     "linear csc contact_schur": "linear ac dc ports session",
     "wide_float": "linear ac dc ports session behavior mi",
-    "main model_setup": "help terminal record frontend trace stability profile",
+    "main model_setup windows_host": "help terminal record frontend trace stability profile",
     "parser": "parser hierarchy sections current drain amplifier trig_targ import_spice model_scope calculator mi_wrappers",
     "query": "meter settled current trig_targ",
     "simulate": "smoke session trace current profile",

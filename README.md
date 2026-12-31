@@ -33,6 +33,7 @@ The [wheels](https://pypi.org/project/mirch/) and [standalone archives](https://
 include BSIM4 on Linux (glibc 2.28+, x86-64 and ARM64) and Apple Silicon
 (macOS 15+). Linux uses OpenSSL 3 for hashes. Bring your own [PDKs](docs/pdk.md)
 and [OSDI modules](docs/models.md).
+[Windows x64 preview builds](docs/platforms.md#windows-x64) include BSIM4.
 
 ## Build and run
 
