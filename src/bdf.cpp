@@ -527,6 +527,7 @@ struct Observations {
         vector<ReturnCap> capacitors;
         int mos = -1;
         bool drain_area = false;
+        bool junction_work = false;
     };
     const Circuit& c;
     vector<Signal> signals;
@@ -539,7 +540,8 @@ struct Observations {
         // other current paths. A fixed capacitor can bound a charge cut.
         struct Path { int node, branch; double cap = 0; };
         auto branch_area=[&](const Query& q) {
-            return q.current && q.area() && q.index>=0 && (!q.power || dc_source_power(c,q));
+            return q.current && q.area() && q.index>=0 && (!q.power || dc_source_power(c,q) ||
+                junction_diode(c.devices[q.device_current]));
         };
         bool returns=std::any_of(c.queries.begin(),c.queries.end(),branch_area);
         vector<vector<Path>> graph(returns ? c.nodes : 0);
@@ -557,6 +559,7 @@ struct Observations {
                 connect(d.branch);
                 continue;
             }
+            if (d.branch>=0 && junction_diode(d) && junction_storage(d)) constraint[d.branch]=&d;
             if (capacitor_device(d)) {
                 double cap=d.kind==Kind::C && !driven_storage(d) ? d.value : 0;
                 fixed |= cap!=0;
@@ -614,6 +617,14 @@ struct Observations {
             }
             if (!branch_area(q) || !constraint[q.index]) continue;
             const auto& d = *constraint[q.index];
+            if (junction_diode(d)) {
+                // Local KCL is J(Vj) - i + dQ(Vj)/dt = 0. Test the
+                // conduction current separately from the displacement.
+                m.sign=-1;
+                m.nodes={d.physics_start};
+                m.junction_work=q.power;
+                continue;
+            }
             auto side = [&](int first, int opposite, int sign=0) {
                 if (first<0) return false;
                 vector<bool> seen(c.nodes);
@@ -768,7 +779,7 @@ struct Observations {
     }
 
     template<class Charge, class Fixed>
-    void integrate(const Formula& f, const std::deque<Point>& past, double end,
+    void integrate(const Formula& f, const std::deque<Point>& past, double end, const Vec& x,
                    const vector<Port>& values, const Charge& clipped, const Fixed& fixed) {
         for (size_t i=0; i<signals.size(); ++i) {
             auto& m = signals[i];
@@ -777,7 +788,7 @@ struct Observations {
             double lo=std::max(past[0].t,q.from), hi=std::min(end,q.to);
             if (hi<=lo) continue;
             ++m.segments;
-            m.integral+=fixed(m,lo,hi);
+            if (!m.junction_work) m.integral+=fixed(m,lo,hi);
             if (!m.capacitors.empty()) continue;
             auto at = [&](double u) {
                 double v=values[i].current;
@@ -785,10 +796,44 @@ struct Observations {
                     v+=f.weight(j,u)*(past[j].ports[i].current-values[i].current);
                 return v;
             };
+            double a=(lo-past[0].t)/f.h, b=(hi-past[0].t)/f.h;
+            double mid=(a+b)/2, width=(hi-lo)/f.h;
+            if (m.junction_work) {
+                // Use the external drop, including series loss. Integrate
+                // V dQ by parts about Q(a) to avoid differentiating the
+                // charge or subtracting two large static energies.
+                const auto& d=c.devices[q.device_current];
+                auto voltage=[&](const Vec& y) { return get(y,d.pin[0])-get(y,d.pin[1]); };
+                double v=voltage(x), vb=v+c.power_offset(q.device_current);
+                for (int j=0; j<f.k; ++j) vb+=f.weight(j,b)*(voltage(past[j].x)-v);
+                double left=lo==past[0].t ? past[0].ports[i].charge : clipped(m,lo);
+                double right=hi==end ? values[i].charge : clipped(m,hi);
+                long double work=vb*(static_cast<long double>(right)-left);
+                // Six-point Gauss is exact for the degree <=10 V*J.
+                // Reevaluate nonlinear Q on the dense trajectory.
+                constexpr double root[]={.23861918608319691,.6612093864662645,.932469514203152};
+                constexpr double weight[]={.46791393457269104,.3607615730481386,.17132449237917036};
+                for (int k=0; k<3; ++k) for (int side : {-1,1}) {
+                    double u=mid+side*.5*width*root[k];
+                    double drop=v+c.power_offset(q.device_current), dv=0;
+                    int node=d.physics_start;
+                    double vj=x[node];
+                    for (int j=0; j<f.k; ++j) {
+                        double delta=voltage(past[j].x)-v;
+                        double w=f.weight(j,u);
+                        drop+=w*delta;
+                        vj+=w*(past[j].x[node]-x[node]);
+                        dv+=f.difference(j,u,u,width)*delta;
+                    }
+                    double charge=junction_charge(d,c.opt.temp_c+273.15,vj);
+                    work+=.5*weight[k]*((hi-lo)*drop*at(u)-dv*(charge-left));
+                }
+                m.integral+=work/q.current_copies;
+                continue;
+            }
             // Three-point Gauss integrates the degree <=5 conduction
             // interpolant exactly, including on a clipped interval.
-            double a=(lo-past[0].t)/f.h, b=(hi-past[0].t)/f.h;
-            double mid=(a+b)/2, offset=(b-a)*std::sqrt(.15);
+            double offset=(b-a)*std::sqrt(.15);
             double mean=(5*(at(mid-offset)+at(mid+offset))+8*at(mid))/18;
             // A prescribed gate voltage can be perfectly affine while
             // its nonlinear terminal charge bends sharply. Restamp Q on
@@ -808,7 +853,7 @@ struct Observations {
         for (const auto& m : signals) if (m.sign || !m.capacitors.empty() || m.drain_area) {
             const auto& q = c.queries[m.query];
             long double area = m.integral;
-            if (q.power) area *= dc_source_voltage(c,q)/q.current_copies;
+            if (q.power && !m.junction_work) area *= dc_source_voltage(c,q)/q.current_copies;
             double value = double(area/(q.metric == Metric::Avg ? q.to-q.from : 1));
             if (!std::isfinite(value)) throw Error("E_TRACE","Nonfinite projected charge integral.");
             out[m.query].value = value;
@@ -2846,7 +2891,7 @@ public:
             }
             if (verify) verify(end,x);
             rates(f,pins);
-            observations.integrate(f,past,end,readings,[&](const Observations::Signal& m, double time) {
+            observations.integrate(f,past,end,x,readings,[&](const Observations::Signal& m, double time) {
                 interpolate_at(f,(time-past[0].t)/f.h);
                 {
                     TransientTimer timer(profile ? &profile->device : nullptr);

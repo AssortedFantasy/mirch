@@ -40,6 +40,31 @@ the check switches an inverter. Requesting only work on its 1 V supply
 formerly hit the time resolution limit. Work and charge now both take
 2,343 BDF steps and give −19.276 fJ and −19.276 fC.
 
+## Work at a diode with stored charge
+
+For junction conduction J and charge Q the terminal current is
+`J + dQ/dt`. Trap can alternate between two current estimates even
+when the charge is smooth. At `d643c49` a power average on one
+rectifier in a switched bridge made trap stall at 29.84 µs. BDF and
+trap now check the conduction predictor separately for integrated
+diode current and work. For work between a and b, use the **external**
+voltage V, including the series contact. Integration by parts gives
+
+```
+∫ V i dt = ∫ V J dt + V(b) [Q(b) − Q(a)] − ∫ [Q − Q(a)] dV
+```
+
+Six Gauss points integrate the product of the voltage and conduction
+polynomials exactly. The same points sample the nonlinear charge law
+on the interpolated junction voltage. Refine the grid to test this
+last quadrature and the underlying trajectory.
+
+Run `python3 tests/power/check.py out/mirch`. A 0 to −1 V ramp on
+`C(v) = 1 pF / sqrt(1 − v)` stores 390.524 fJ and the return releases
+it. A linear 1 pF junction behind 100 Ω absorbs 490.005 fJ during the
+1 ns ramp. A 550 mV forward ramp with 3 ns of transit time transfers
+2.74344 pJ. Both methods match these predictions within 1 ppm.
+
 ## What does a transistor in cutoff absorb?
 
 The [gate ramp](gate.cir) stays below threshold. With a 700 mV drain

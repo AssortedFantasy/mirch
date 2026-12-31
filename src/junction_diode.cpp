@@ -1,6 +1,7 @@
 #include "junction_diode.hpp"
 #include "diode.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace mirch {
@@ -64,6 +65,32 @@ T breakdown_current(T reverse, T bv, T a, T ibv, DiodeData<T> forward) {
     }
 }
 
+// Integrate CJO*(1-v/phi)^(-M) up to FC*phi. Above the join,
+// continue C with its tangent, keeping Q, C and dC/dv continuous.
+// The work integral needs this same law between accepted endpoints.
+template<class T>
+T stored_charge(const Junction<T>& j, T v, T fc, T grade, T current) {
+    auto log1p = [](T x) {
+        if constexpr (std::is_same_v<T,double>) return std::log1p(x);
+        else return ir_log1p(x);
+    };
+    auto expm1 = [](T x) {
+        if constexpr (std::is_same_v<T,double>) return std::expm1(x);
+        else return ir_expm1(x);
+    };
+    auto exp = [](T x) {
+        if constexpr (std::is_same_v<T,double>) return std::exp(x);
+        else return ir_exp(x);
+    };
+    T u;
+    if constexpr (std::is_same_v<T,double>) u = std::min(v,fc*j.phi);
+    else u = ir_min(v,fc*j.phi);
+    T dv = v-u;
+    T q = -j.phi*expm1((1.-grade)*log1p(-u/j.phi))/(1.-grade);
+    q = q + dv*exp(-grade*log1p(-fc))*(1.+.5*grade*dv/(j.phi*(1.-fc)));
+    return j.cap*q+j.transit*current;
+}
+
 PhysicsModel make_junction_diode() {
     PhysicsModel m;
     m.id = "junction_diode";
@@ -96,12 +123,7 @@ PhysicsModel make_junction_diode() {
         Expr opposing = breakdown_current(reverse,bv,a,p(Ibv),j.forward);
         Expr current = forward - ir_select(enabled,opposing,0.);
 
-        // Integrate CJO*(1-v/phi)^(-M) up to FC*phi. Above the join,
-        // continue C with its tangent, keeping Q, C and dC/dv continuous.
-        Expr fc = p(Fc), grade = p(M);
-        Expr u = ir_min(v,fc*j.phi), dv = v-u;
-        Expr q = -j.phi*ir_expm1((1.-grade)*ir_log1p(-u/j.phi))/(1.-grade);
-        q = q + dv*ir_exp(-grade*ir_log1p(-fc))*(1.+.5*grade*dv/(j.phi*(1.-fc)));
+        Expr q = stored_charge(j,v,p(Fc),p(M),current);
 
         // Keep Vj as a local *difference*, independent of common mode.
         // External KCL sees exactly +i and -i, even for a tiny or zero RS.
@@ -109,7 +131,7 @@ PhysicsModel make_junction_diode() {
         b.add_branch_F(0,1,i);
         b.add_F(3,(b.var(0)-b.var(1))-v-j.series*i);
         b.add_F(2,current-i);
-        b.add_Q(2,j.cap*q+j.transit*current);
+        b.add_Q(2,q);
     };
     m.damping = [](const Vec& p, vector<DampingHint>& hints) {
         hints.push_back({DampingHint::Kind::Junction,2,-1,.1*p[N],.45*p[N]});
@@ -199,6 +221,20 @@ double junction_breakdown_current(const Device& d, double temp, double v) {
     auto j = adjusted(p,temp);
     double a = p[Nbv] > 0 ? diode_scale(p[Nbv],temp) : j.forward.scale;
     return breakdown_current(-v,j.breakdown,a,p[Ibv],j.forward);
+}
+
+double junction_charge(const Device& d, double temp, double v) {
+    const auto& p = d.physics->params;
+    auto j = adjusted(p,temp);
+    double current = 0;
+    if (j.transit) {
+        current = diode_current(j.forward.is,v/j.forward.scale);
+        if (p[Bv]) {
+            double a = p[Nbv] > 0 ? diode_scale(p[Nbv],temp) : j.forward.scale;
+            current -= breakdown_current(-v,j.breakdown,a,p[Ibv],j.forward);
+        }
+    }
+    return stored_charge(j,v,p[Fc],p[M],current);
 }
 
 bool junction_storage(const Device& d) {

@@ -144,6 +144,45 @@ for load in ("1", "0"):
     check(row, "midpoint", .25e-15*math.expm1(.25/vt))
     check(row, "least", 0, absolute=1e-30)
 
+# Depletion work for C(v)=1 pF/sqrt(1-v). Check both signs
+# and a window cutting through accepted steps.
+def reverse_work(magnitude):
+    u = math.sqrt(1+magnitude)
+    return 1e-12*(2*u**3/3-2*u+4/3)
+
+
+reverse = """V1 a 0 pwl(0 0 1n -1 2n 0)
+D1 a 0 rect
+.model rect d(is=1e-28 cjo=1p)
+.tran to=2n
+.measure up p(D1) integral to=1n
+.measure down p(D1) integral from=1n
+.measure part p(D1) avg from=.25n to=.75n
+.measure charge i(D1) integral to=1n
+"""
+for method in ("bdf", "trap"):
+    edits = ["tran.method="+method]
+    row = run(reverse, edits=edits)
+    check(row, "up", reverse_work(1), "J")
+    check(row, "down", -reverse_work(1), "J")
+    check(row, "part", (reverse_work(.75)-reverse_work(.25))/.5e-9)
+    check(row, "charge", 2e-12*(1-math.sqrt(2)), "C")
+
+    # A linear junction behind 100 ohms draws -1 mA*(1-exp(-t/100 ps)).
+    # Multiplying by the external ramp includes series dissipation.
+    row = run(reverse.replace("cjo=1p", "cjo=1p rs=100 m=0"), edits=edits+["tran.rtol=1e-6"])
+    check(row, "up", 1e-12*(.5-.01*(1-11*math.exp(-10))), "J", rel=1e-6)
+
+    # Diffusion charge Q=TT*J adds TT times the first moment of dJ.
+    row = run("""V1 a 0 pwl(0 0 1n .55)
+D1 a 0 rect
+.model rect d(is=1p tt=3n)
+.tran to=1n rtol=1e-6
+.measure energy p(D1) integral
+""", edits=edits)
+    moment = (.55-vt)*math.exp(.55/vt)+vt
+    check(row, "energy", 1e-12*((1e-9*vt/.55+3e-9)*moment-1e-9*.55/2), "J", rel=1e-6)
+
 # Voltage sources at all external terminals give an independent power
 # balance. BJT base current and external contact resistances both matter.
 for card in ("""Q1 d g s n
