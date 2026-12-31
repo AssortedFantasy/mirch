@@ -804,6 +804,22 @@ Cm y z 50f
         for tag, target in (("rail", hub), ("diff", hub-rail), ("neg", rail-hub), ("same", 0.)):
             check(row["results"], f"{tag}{t}", "V", target, 1e-11)
 
+    # The same 11 independent drives can be observed through either
+    # side. Five taps used to exhaust a fixed receiver quota. Observe
+    # all ten arm ends, plus another internal tap on every arm, to
+    # make a projection per drive cheaper than one per receiver.
+    for count in (5, 20):
+        taps = [s for s in star if not s.startswith(".measure")]
+        for i in range(count):
+            taps.append(f".measure tap{i} v(e{i%10}_{i//10}) at=11p")
+        row = solve("\n".join(taps)+"\n", "--extract")
+        assert row["stats"]["method"] == "rc-mesh-krylov", row
+        assert ("reciprocity" in row["stats"]["dispatch"]) == (count == 5)
+        for i in range(count):
+            supply = (1 if (i%10)%3 else -1)*min(1, (10-i%10)/6)
+            v = supply+(ideal(11)-supply)*(1+i//10)/8
+            check(row["results"], f"tap{i}", "V", v, 1e-11)
+
     # KCL fixes the difference on the last arm at R*i, even with a
     # moving hub. A purely algebraic differential observation must
     # not force the dynamic observations back to time stepping.

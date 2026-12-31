@@ -852,21 +852,22 @@ struct Modes : rc::Metric {
                     return false;
                 auto [it,fresh]=patterns.try_emplace(std::move(key),int(patterns.size()));
                 id=it->second;
-                if (fresh) {
-                    int cap=patterns.size()>4 ? rc::receiver_order : rc::max_order;
-                    size_t cost=std::min(n,cap)*group.probes.size()*patterns.size();
-                    if (cost>4000000 || patterns.size()*it->first.size()>8000000) return false;
-                }
+                if (fresh && patterns.size()*it->first.size()>8000000) return false;
             }
             segments.push_back({start,end,id,pattern.scale});
             start=end;
         }
 
-        if ((mesh || !group.loads.empty()) && group.probes.size()*(1+segments.size())>4000000)
-            return false;
-        const bool dynamic=!caps.empty() && patterns.size()>4;
-        const bool dual=dynamic && group.probes.size()<=4;
-        if (n>direct_limit && dynamic && !dual) return false;
+        // Project on the smaller side of a many-to-many request.
+        // Bound actual space and work instead of limiting the number
+        // of pads. A reciprocal block lives for just one receiver.
+        size_t outputs=group.probes.size();
+        bool many=!caps.empty() && patterns.size()>4;
+        bool dual=many && (outputs<=4 || (n>direct_limit && outputs<=patterns.size()));
+        size_t proposals=dual ? outputs : patterns.size();
+        if (outputs*(segments.size()+1)>4000000 ||
+            (n>direct_limit && !caps.empty() && proposals*n>4*262144) ||
+            (!dual && std::min(n,rc::max_order)*outputs*patterns.size()>4000000)) return false;
         if (group.sensing && !dual && !patterns.empty() && !caps.empty() && !prepare_contacts())
             return false;
         // On large regions the basis and full-space checks dominate
@@ -892,23 +893,6 @@ struct Modes : rc::Metric {
             if (!inputs.plates.build(*this,group.plates)) return false;
             inputs.gains.resize(patterns.size());
             inputs.defect.resize(patterns.size());
-            for (const auto& [pins,_]:group.probes) {
-                --proposals_left;
-                if (!reciprocal(pins,patterns,blocks.emplace_back(),inputs,limit)) return false;
-            }
-            // In an orthogonal eigenbasis of M each channel filters
-            // the reciprocal residual by a kernel of unit L1 norm.
-            // Its step error therefore has L1 <= the variation of the
-            // unbounded ramp residual in that channel. Pair with the
-            // channel's maximum drive slope and sum by Cauchy-Schwarz.
-            // Each coordinate maximum squared is at most the sum of
-            // squares over distinct directions. Orthogonality then
-            // gives this basis-independent bound, even for a singular M.
-            Row rates(patterns.size());
-            for (auto [start,end,id,scale]:segments) if (id>=0)
-                rates[id]=std::max(rates[id],std::abs(scale)*inputs.gains[id]);
-            inputs.spread=norm(rates);
-            if (!std::isfinite(inputs.spread)) return false;
         } else {
             blocks.resize(patterns.size());
             for (const auto& [direction,id]:patterns) {
@@ -918,6 +902,25 @@ struct Modes : rc::Metric {
         }
         size_t p=0;
         for (const auto& [pins,indices] : group.probes) {
+            Block receiver;
+            if (dual) {
+                --proposals_left;
+                if (!reciprocal(pins,patterns,receiver,inputs,limit)) return false;
+                if (n>direct_limit) order=std::max(order,int(receiver.poles.size()));
+                // In an orthogonal eigenbasis of M each channel filters
+                // the reciprocal residual by a kernel of unit L1 norm.
+                // Its step error therefore has L1 <= the variation of the
+                // unbounded ramp residual in that channel. Pair with the
+                // channel's maximum drive slope and sum by Cauchy-Schwarz.
+                // Each coordinate maximum squared is at most the sum of
+                // squares over distinct directions. Orthogonality then
+                // gives this basis-independent bound, even for a singular M.
+                Row rates(patterns.size());
+                for (auto [start,end,id,scale]:segments) if (id>=0)
+                    rates[id]=std::max(rates[id],std::abs(scale)*inputs.gains[id]);
+                inputs.spread=norm(rates);
+                if (!std::isfinite(inputs.spread)) return false;
+            }
             // The squared norm of the state error is the sum of
             // g*(error drop)^2 over all resistors. The square of a
             // contact-current error is at most this energy times
@@ -931,7 +934,7 @@ struct Modes : rc::Metric {
                 if (int j=tree[i].local; j>=0) gain+=std::sqrt(path[j]);
             });
             Real tolerance=c.opt.atol*(pins.current ? 1e-3L : 1);
-            Real remaining=dual ? blocks[p].error.variation*inputs.spread : infinity;
+            Real remaining=dual ? receiver.error.variation*inputs.spread : infinity;
             Spectrum state;
             state.constant=dc(pins,p,0,state);
             if (!state.within(tolerance)) return false;
@@ -944,7 +947,7 @@ struct Modes : rc::Metric {
             }
             vector<Spectrum> changes(patterns.size());
             for (size_t j=0; j<patterns.size(); ++j) {
-                const auto& z=blocks[dual ? p : j];
+                const auto& z=dual ? receiver : blocks[j];
                 auto& change=changes[j];
                 const auto& w=z.weights[dual ? j : p];
                 change.constant=w.back();
@@ -964,7 +967,7 @@ struct Modes : rc::Metric {
                     state.advance(nullptr,0,width);
                     state.constant=dc(pins,p,start,state);
                 } else {
-                    const auto& err=blocks[dual ? p : id].error;
+                    const auto& err=(dual ? receiver : blocks[id]).error;
                     Real factor=(dual ? inputs.gains[id] : gain)*std::abs(scale);
                     double first=timeline.first(indices,start);
                     state.advance(&changes[id],scale*width,width,Real(first)-end);

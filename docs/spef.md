@@ -396,10 +396,12 @@ while retaining every requested voltage, current injection and capacitor
 plate. Mesh fill, workspace and error checks can set a lower
 limit. See [long wires](../bench/spef/irregular.md#refine-a-distributed-route)
 and [supply grids](../bench/spef/README.md#check-a-distributed-supply-and-return)
-for the circuits and independent checks. It solves from up to four
-independent input patterns. For
-many staggered inputs and up to four voltage or current probes, it can instead
+for the circuits and independent checks. With many independent
+launches and many probes, Mirch can project once per input pattern or
 [solve from the receivers](../bench/spef/README.md#stagger-the-neighbors).
+The large-network solver chooses the smaller set and consumes each
+receiver projection before building the next. Repeated measurements of
+the same quantity share the projection.
 The reciprocal path handles resistive drives, current loads and
 prescribed outside plates. It checks the charge delivered by those
 plates separately. The projection can also handle
