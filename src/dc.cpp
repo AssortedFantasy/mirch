@@ -528,7 +528,6 @@ struct Problem {
                   Vec* model_scale = nullptr) const {
         if (dc) dc->begin();
         stamp_dc(c,x,refined && !refined->v.empty() ? refined : nullptr,s,scale,dc,model_scale);
-        if (dc) dc->finish(s);
         if (!fixed_current.empty()) {
             std::erase_if(s.df, [&](Entry e) {
                 return fixed_current[e.row];
@@ -550,7 +549,8 @@ struct Problem {
                 double i = bias + g*(get(x,a)-get(x,b));
                 auto add = [&](int row, double sign) {
                     if (row < 0) return;
-                    s.f[row] += sign*i;
+                    if (dc && row<c.nodes) dc->flow(s.f,row,-1,sign*i);
+                    else s.f[row] += sign*i;
                     scale[row] += std::abs(i);
                     if (a >= 0) s.df.push_back({row,a,sign*g});
                     if (b >= 0) s.df.push_back({row,b,-sign*g});
@@ -571,6 +571,7 @@ struct Problem {
                 ++k;
             }
         }
+        if (dc) dc->finish(s);
         if (shunt) {
             for (int i=0; i<c.nodes; ++i) {
                 double base = anchor ? (*anchor)[i] : (reference.empty() ? 0 : reference[i]);
@@ -1097,6 +1098,11 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
         // Holding inductor branch currents replaces only branch rows.
         // All terminal flows still participate in the summed KCL.
         dc = DCBalance::held_windings(p.c);
+    } else if (p.given && !shunt && !p.dynamic.empty() && weak_winding_return(p.c)) {
+        // At a switch projection, currents through held storage can
+        // cancel ampere-scale flows at a weak return. Include the slope
+        // currents in the compensated sum before checking KCL.
+        dc = DCBalance::node_sums(p.c.nodes);
     } else if (!p.given && !shunt) {
         // A controlled current can nearly cancel a passive conductance.
         // Rounding the individual currents can give a false zero residual.

@@ -380,3 +380,21 @@ SDIRK2 needed 1,169,156 steps for 4 ms with an increased budget. Its
 last 2 ms averaged 29.49819601 V. Auto took 96,337 BDF steps and gave
 29.49819667 V. Trap gave 29.49823700 V. The unshunted circuit retains
 its original selection.
+
+### Active-clamp event projection
+
+On `9cc8025`, Yocto V8-09 reached 205 µs before a BDF switch
+projection failed its initialization checks. The DC bias succeeded.
+The event solve holds capacitor voltages and winding currents. A
+0.1 fA rounding error while adding a capacitor slope current to the
+other flows can move a 1 MΩ return by 100 pV. Include those currents
+in the compensated KCL sum and keep the residual and update tests.
+
+Run `python3 tests/switch/check.py out/mirch`. The reduced check
+moves the sole return from 0 V to 1 mV with a 1 nA injection and
+checks the first nanosecond of capacitor charging. The original BDF
+run reaches 300 µs in 953,458 steps and averages 8.13736 V over
+200–300 µs. In a replay with energy probes, capacitors and windings
+lost 694.064 µJ, accounting for the load and losses exceeding the
+input in that window. This is a startup transient. Trap still fails
+its defect test and SDIRK2 exceeds a million steps.

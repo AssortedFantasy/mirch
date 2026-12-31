@@ -18,13 +18,13 @@ private:
     std::unique_ptr<Linear> factor;
     bool screen = false;
     void set_roots();
-    static std::unique_ptr<DCBalance> node_sums(int nodes);
 
 public:
     bool refine_linear = false;
     vector<int> roots;
     Vec external, magnitude;
 
+    static std::unique_ptr<DCBalance> node_sums(int nodes);
     // Transient flows have no DC cut transformation.
     static std::unique_ptr<DCBalance> currents(const Circuit&);
     void reset_nodes() { std::fill(low.begin(),low.end(),0); }

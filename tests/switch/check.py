@@ -655,3 +655,25 @@ for circuit, method in ((shunted,"bdf"), (shunted.replace("rs=.2","rs=0"),"sdirk
     # Opening at 2.5 ns allows the ~1 µA winding current to discharge
     # the 1 nF capacitor by another 2.5 µV beyond its −0.1 µV drop.
     close(row, "after", -2.6e-6, 1e-9)
+
+
+# V8-09. The initialization problem at a switch event also applies
+# to given storage. Only the test source can send current through the
+# 1 Meg return. Internal currents are several amperes.
+held = """L1 n p 100u ic=4
+Rref n 0 1Meg
+Ra p x .3
+Rb x n 4.7
+Cload p n 22u ic=8
+D1 n p dmod
+.model dmod d is=1e-12 n=1.05 rs=0.05
+.tran to=1n init=given
+.meas n v(n) at=0
+.meas v v(p,n) at=1n
+"""
+for drive, expected in (("", 0), ("Isense 0 n 1n\n", 1e-3)):
+    row = run(held + drive)
+    close(row, "n", expected, 1e-11)
+    # The initial slope is (4 A - 8 V / 5 ohm) / 22 uF. The winding
+    # loses under 81 uA while the load gains under 22 uA in 1 ns.
+    close(row, "v", 8 + (4 - 8/5)*1e-9/22e-6, 5e-9)
