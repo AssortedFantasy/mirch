@@ -26,6 +26,8 @@
 #include <filesystem>
 #ifdef _WIN32
 #include "windows_host.hpp"
+#include <fcntl.h>
+#include <io.h>
 #else
 #include <unistd.h>
 #endif
@@ -947,6 +949,10 @@ int dispatch(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     using namespace mirch;
+#ifdef _WIN32
+    // Keep CRLF and Ctrl-Z in the input bytes used for replay and hashes.
+    _setmode(_fileno(stdin),_O_BINARY);
+#endif
     std::ios::sync_with_stdio(false);
     std::cout << std::setprecision(17);
     const bool machine = json_requested(argc,argv);

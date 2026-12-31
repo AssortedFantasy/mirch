@@ -192,7 +192,7 @@ struct Deck : Elements {
         } else {
             std::ifstream input;
             if (!stream) {
-                input.open(path);
+                input.open(path,std::ios::binary);
                 if (!input) fail("cannot open " + file.path + file.parent, "E_IO");
             }
             std::istream& source = stream ? std::cin : input;
@@ -393,7 +393,7 @@ struct Deck : Elements {
         std::array<char, 16384> chunk;
         for (const File& file : files) {
             if (file.path == "-") return false;
-            std::ifstream input(file.path, std::ios::binary);
+            std::ifstream input(std::filesystem::path(file.path), std::ios::binary);
             if (!input) return false;
             View original = file.contents;
             while (input.read(chunk.data(), chunk.size()) || input.gcount()) {

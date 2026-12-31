@@ -12,6 +12,7 @@
 #else
 #include <dlfcn.h>
 #endif
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -210,7 +211,7 @@ string sha256(std::string_view content) {
 }
 
 string sha256_file(const string& path) {
-    std::ifstream input(path, std::ios::binary);
+    std::ifstream input(std::filesystem::path(path), std::ios::binary);
     if (!input) throw Error("E_HASH", "Cannot open " + path + " for SHA-256.");
     Digest digest;
     char block[65536];

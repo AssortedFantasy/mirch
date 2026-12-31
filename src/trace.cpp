@@ -1,3 +1,4 @@
+#include "output_file.hpp"
 #include "trace.hpp"
 #include "simulate.hpp"
 #include "physics_models.hpp"
@@ -11,8 +12,6 @@
 #include <cstring>
 #include <ctime>
 #ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
 #include <process.h>
 #include <atomic>
 #endif
@@ -156,36 +155,22 @@ TraceFile::TraceFile(const Circuit& c, const Request& req)
         return;
     }
     if (path.empty()) return;
-#ifdef _WIN32
-    // MSVCRT does not implement fopen("wx"). _O_EXCL protects both CSV
-    // and scratch creation, and CRT rename will never replace a target.
-    auto create = [&](const string& name) {
-        return _open(name.c_str(), _O_WRONLY | _O_BINARY | _O_CREAT | _O_EXCL | _O_NOINHERIT,
-                     _S_IREAD | _S_IWRITE);
-    };
-    int fd = -1;
-    if (format == TraceFormat::Csv) fd = create(path);
+    if (format == TraceFormat::Csv) file.reset(create_output(path));
     else {
+        static_assert(sizeof(double)==8 && std::numeric_limits<double>::is_iec559);
+        buffer.resize(1 + columns);
+#ifdef _WIN32
         if (!_access(path.c_str(),0)) throw Error("E_IO",path + " already exists");
         static std::atomic<unsigned> serial{};
         auto prefix = path.substr(0,path.find_last_of("/\\")+1) +
                       ".mirch-trace-" + std::to_string(_getpid()) + "-";
         for (int i=0; i<128; ++i) {
             string name = prefix + std::to_string(serial++);
-            fd = create(name);
-            if (fd >= 0) { temporary.path.swap(name); break; }
+            file.reset(create_output(name));
+            if (file) { temporary.path.swap(name); break; }
             if (errno != EEXIST) break;
         }
-        buffer.resize(1 + columns);
-    }
-    if (fd >= 0) {
-        file.reset(_fdopen(fd,"wb"));
-        if (!file) _close(fd);
-    }
 #else
-    if (format == TraceFormat::Csv) file.reset(std::fopen(path.c_str(),"wx"));
-    else {
-        static_assert(sizeof(double)==8 && std::numeric_limits<double>::is_iec559);
         // Fail early if the target exists, including a dangling symlink.
         // link() at commit is the definitive, race-free no-clobber check.
         struct stat info{};
@@ -197,9 +182,8 @@ TraceFile::TraceFile(const Circuit& c, const Request& req)
             file.reset(fdopen(fd,"wb"));
             if (!file) close(fd);
         }
-        buffer.resize(1 + columns);
-    }
 #endif
+    }
     if (!file) throw Error("E_IO",path + " " + std::strerror(errno));
     const auto h = header(c,req,format,count_position);
     if (std::fwrite(h.data(),1,h.size(),file.get()) != h.size() || std::ferror(file.get()))

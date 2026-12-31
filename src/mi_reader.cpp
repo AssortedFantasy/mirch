@@ -484,7 +484,7 @@ struct Reader {
 };
 
 string read_library(const string& path) {
-    std::ifstream input(path, std::ios::binary);
+    std::ifstream input(std::filesystem::path(path), std::ios::binary);
     if (!input) throw Error("E_IO", "cannot open " + path);
     string contents;
     std::array<char, 16384> chunk;

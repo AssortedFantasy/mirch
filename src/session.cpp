@@ -15,6 +15,7 @@
 #include "stability.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <unordered_set>
 
@@ -476,7 +477,7 @@ mi::Design& Session::load_mi(const string& path, const Overrides& set, const str
     if (path != "-") {
         data.reset();
         try {
-            std::ifstream input(path, std::ios::binary);
+            std::ifstream input(std::filesystem::path(path), std::ios::binary);
             if (!input) throw Error("E_IO", "cannot open " + path);
             string contents;
             std::array<char, 16384> block;

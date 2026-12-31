@@ -91,6 +91,23 @@ def check(work):
         half = 120e-9 + 1e-6 * math.log(-2 * math.expm1(-0.02) / 0.02)
         assert math.isclose(answer["results"]["half"]["value"], half, rel_tol=1e-5), answer
 
+    # Record input bytes exactly, even through CRT text-mode defaults.
+    crlf = work / "deck with spaces.cir"
+    include = work / "resistors.inc"
+    include.write_bytes(b"R1 in out 1k\r\nR2 out 0 2k\r\n")
+    crlf.write_bytes(b'V1 in 0 1\r\n.include "resistors.inc"\r\n.op\r\n.measure v v(out)\r\n')
+    row = json.loads(run(cli, "run", crlf, "--record", "--json"))
+    assert {(f["bytes"], f["sha256"]) for f in row["record"]["inputs"]} == {
+        (f.stat().st_size, hashlib.sha256(f.read_bytes()).hexdigest()) for f in (crlf, include)}
+    crlf.write_bytes(crlf.read_bytes() + b"\x1a\nRbad\n")
+    assert json.loads(run(cli, "run", crlf, "--json", status=1))["solve"] == "not_run"
+    crlf.write_text(divider)
+    witness = work / "saved witness.json"
+    witness.write_bytes(b"existing result")
+    error = run(cli, "--tolerance", "0.1", crlf, "--witness", witness, "--json", status=3)
+    assert json.loads(error)["error"]["code"] == "E_IO"
+    assert witness.read_bytes() == b"existing result"
+
     # Exercise the installed SPEF helper and its private Python imports.
     pair = kit / "examples"
     for binary in (cli, binary):

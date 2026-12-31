@@ -1,3 +1,4 @@
+#include "output_file.hpp"
 #include "error.hpp"
 #include "cli_help.hpp"
 #include "tolerance.hpp"
@@ -80,7 +81,7 @@ void write_witness(const string& path, const Network& net, const Envelope& answe
     side(out,answer.high);
     out << "}\n";
     auto data = out.str();
-    std::FILE* file = std::fopen(path.c_str(),"wx");
+    std::FILE* file = create_output(path);
     if (!file) throw Error("E_IO", "cannot create a new witness file " + path);
     auto size = std::fwrite(data.data(),1,data.size(),file);
     if (std::fclose(file) || size != data.size())

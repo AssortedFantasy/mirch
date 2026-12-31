@@ -37,6 +37,13 @@ assert (runtime / "lib" / library).read_bytes() == (kit / "lib" / library).read_
 with mirch.NativeSession(runtime / "examples/mirror.cir", ["Vout.dc"], {"drain": "A"}) as mirror:
     currents, _ = mirror.evaluate([0.8], jacobian=False)
     assert math.isclose(currents[0], -95.85622e-6, rel_tol=1e-5), currents
+# The DLL runs under the host interpreter's code page. Deck paths use
+# UTF-8 even when a narrow Windows file open would choose another encoding.
+named = Path("café 測試.mi")
+named.write_bytes((kit / "examples/filter.mi").read_bytes())
+with mirch.NativeSession(named, ["rail"], {"final": "V"}, experiment="charge") as session:
+    values, _ = session.evaluate([1.], jacobian=False)
+    assert math.isclose(values[0], 1 - math.exp(-5), rel_tol=1e-5), values
 with mirch.Differentiable(divider, ["R1.r"], {"v": "V"}) as solver:
     assert math.isclose(solver([1000.])[0][0], 2/3)
 
