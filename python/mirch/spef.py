@@ -32,6 +32,18 @@ def read_spef(source, *, corner=None):
     return Spef(reader)
 
 
+def assemble(parts, joins, *, nets=None, overlaps=()):
+    """Connect full extractions at named pin groups. All references are part/local-name."""
+    from ._spef_assembly import Assembly
+    return Assembly(parts, joins, {} if nets is None else nets, overlaps)
+
+
+def read_assembly(path):
+    """Load a JSON assembly, resolving each SPEF relative to this file."""
+    from ._spef_assembly import load
+    return load(path)
+
+
 def index_spef(source, destination):
     """Create a standalone, all-column .spefi snapshot. Never replace a file."""
     from ._spef_index import build
@@ -165,6 +177,11 @@ class _Ports:
         _identifier(name)
         lines = [f"* SPEF {len(self.nets)} nets, {len(self.pins)} pins, "
                  f"{len(self.grounded)} grounded boundary capacitors"]
+        if getattr(self, "assembly", None):
+            for rule in self.assembly["overlaps"]:
+                a, b = rule["between"]
+                parts = ", ".join(rule["parts"])
+                lines.append(f"* {rule['kind']} {a} {b} {rule['policy']} [{parts}]")
         if self.grounded:
             amount = math.fsum(row["farads"] for row in self.grounded)
             lines.append(f"* Boundary approximation adds {amount:.12g} F to ground")
@@ -212,6 +229,11 @@ class Network(_Ports):
         rows = sorted(selected.values(), key=lambda row: row[0].line)
         self.nets = tuple(net.name for net, _, _ in rows)
         self._by_net = {net.name: tuple(net.pins) for net, _, _ in rows}
+        self._source = dict(design=spef.headers.get("*DESIGN"), corner=spef.corner,
+                            units=dict(spef.units), design_flow=spef.headers.get("*DESIGN_FLOW"))
+        if hasattr(spef, "text_sha256"):
+            self._source["text_sha256"] = spef.text_sha256
+        self._scopes = {}
         self._divider = spef.headers.get("*DIVIDER", "/")
         self._delimiter = spef.headers.get("*DELIMITER", ":")
         self.pins = tuple(p for pins in self._by_net.values() for p in pins)

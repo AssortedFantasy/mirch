@@ -399,7 +399,7 @@ INPUTS = expand({
     "bench/verify/sensor_compare.py bench/verify/sharing.py": "bench/verify",
     "tools/spef.py python/mirch/spef.py python/mirch/_spef_reader.py": "spef",
     "python/mirch/_spef_index.py python/mirch/_spef_stitch.py python/mirch/_spef_terminal.py": "spef",
-    "python/mirch/_spef_compact.py python/mirch/_spef_reduce.py": "spef",
+    "python/mirch/_spef_compact.py python/mirch/_spef_reduce.py python/mirch/_spef_assembly.py": "spef",
     "python/mirch/coupled.py": "coupled",
     "python/mirch/_channel_passivity.py python/mirch/_channel_ladder.py "
     "python/mirch/_channel_loewner.py python/mirch/_channel_storage.py "

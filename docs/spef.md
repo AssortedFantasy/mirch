@@ -103,6 +103,13 @@ For a transistor-level example with public extraction data, see
 [which flip-flop captures the new data](../bench/spef/README.md#which-flip-flop-captures-the-new-data).
 The first clock input arrives only about 1 ps ahead of the last one.
 
+## Connect dies and an interposer
+
+[Join three SPEFs](spef-assembly.md) at exact pins, choose each die's
+corner and account for shared pad capacitance. Try
+`out/mirch spef --assemble examples/spef/stack/package.json --stitch link`.
+Switching the other lane in reverse moves the receive edge by 403 ps.
+
 ## Find a victim and its neighbors
 
 ```sh
@@ -363,7 +370,7 @@ have a matching `*P`. The JSON retains `*C` coordinates in source units.
 
 The reader rejects unsupported sections such as reduced `*R_NET` models
 and inductance, unresolved map entries, duplicate ownership and malformed
-elements. It does not stitch hierarchy across files, infer missing cell
-connections, import a logic netlist or compare geometry with a layout.
+elements. Connections across files require explicit joints. The reader does
+not infer missing cell connections, import logic or compare geometry with a layout.
 Both readers validate ownership and coupling across the whole design.
 Only selected nets undergo connectivity checks and emission. Run `python3 tools/test.py spef` for the small checks.

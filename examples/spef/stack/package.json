@@ -1,0 +1,14 @@
+{
+  "parts": {
+    "west": {"path": "io.spef", "corner": "min"},
+    "bridge": {"path": "interposer.spef"},
+    "east": {"path": "io.spef", "corner": "max"}
+  },
+  "joins": {
+    "westOut": ["west/send", "bridge/west.O|pad"],
+    "eastIn":  ["east/take", "bridge/east.I|pad"],
+    "eastOut": ["east/send", "bridge/east.O|pad"],
+    "westIn":  ["west/take", "bridge/west.I|pad"]
+  },
+  "nets": {"bridge/forward": "ab", "bridge/return": "ba"}
+}

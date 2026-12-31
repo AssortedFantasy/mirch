@@ -81,6 +81,11 @@ def check(work):
         deck = (pair / "pair.cir").read_text().replace('.include "pair.inc"', wires)
         edge = json.loads(run(binary, "run", "-", "--json", stdin=deck))["results"]["edge"]
         assert math.isclose(edge["value"], 149.12964e-12, abs_tol=2e-15), edge
+        stack = pair / "stack"
+        route = run(binary, "spef", "--assemble", stack / "package.json", "--stitch", "link")
+        body = (stack / "stack.cir").read_text().replace('.include "link.inc"', route)
+        early = json.loads(run(binary, "run", "-", "opposite=0", "--json", stdin=body))
+        assert early["results"]["sample"]["value"] > .8, early
         run(sys.executable, "-I", ROOT / "bench/qualification/check.py", binary)
 
     # The BSIM4 private drain can cross Vds=0 on releasing the initial

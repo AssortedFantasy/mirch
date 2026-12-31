@@ -212,7 +212,11 @@ class Reader:
         elif key not in ("*SPEF", "*DESIGN", "*DATE", "*VENDOR", "*VERSION", "*PROGRAM",
                          "*T_UNIT", "*L_UNIT", "*DESIGN_FLOW", "*DIVIDER", "*BUS_DELIMITER") or not args:
             raise SpefError(f"unsupported or malformed SPEF record {key!r}")
-        self.headers[key] = " ".join(args).strip('"')
+        value = " ".join(args)
+        # Keep distinct quoted fields in *DESIGN_FLOW intact.
+        if value.startswith('"') and value.endswith('"') and value.count('"') == 2:
+            value = value[1:-1]
+        self.headers[key] = value
 
     def record(self, words):
         key = words[0]

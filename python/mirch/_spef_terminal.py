@@ -13,6 +13,8 @@ class TerminalNetwork(_Ports):
     def _contract(self, net):
         self.nets, self.pins, self._by_net = net.nets, net.pins, net._by_net
         self._divider, self._delimiter = net._divider, net._delimiter
+        self._scopes = net._scopes
+        self.assembly = getattr(net, "assembly", None)
         self.grounded, self.outside, self.boundary = net.grounded, net.outside, net.boundary
         self.nodes = {p.name: net.nodes[p.name] for p in net.pins}
 
@@ -46,8 +48,11 @@ class TerminalNetwork(_Ports):
         self.report = dict(report, elements=len(self._deck), source=net.summary())
 
     def manifest(self):
-        return {self.key: self.report, "nets": self.nets, "pins": [asdict(p) for p in self.pins],
-                "nodes": self.nodes, "grounded": self.grounded, "outside": self.outside}
+        result = {self.key: self.report, "nets": self.nets, "pins": [asdict(p) for p in self.pins],
+                  "nodes": self.nodes, "grounded": self.grounded, "outside": self.outside}
+        if self.assembly is not None:
+            result["assembly"] = self.assembly
+        return result
 
     def _endpoints(self):
         return self._connected

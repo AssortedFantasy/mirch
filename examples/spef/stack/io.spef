@@ -1,0 +1,34 @@
+*SPEF "IEEE 1481-1998"
+*DESIGN "io"
+*PROGRAM "Mirch synthetic example"
+*DESIGN_FLOW "PIN_CAP NONE"
+*DIVIDER /
+*DELIMITER :
+*C_UNIT 1 FF
+*R_UNIT 1 OHM
+*PORTS
+send O
+take I
+*D_NET outbound 29:37:45
+*CONN
+*I tx:Z O *D inv
+*P send O
+*CAP
+1 outbound:1 5:7:9
+2 send 16:20:24
+3 send take 8:10:12
+*RES
+1 tx:Z outbound:1 15:20:25
+2 outbound:1 send 20:30:40
+*END
+*D_NET inbound 35:44:53
+*CONN
+*P take I
+*I rx:A I *D inv
+*CAP
+1 take 15:18:21
+2 rx:A 12:16:20
+3 take send 8:10:12
+*RES
+1 take rx:A 30:40:50
+*END

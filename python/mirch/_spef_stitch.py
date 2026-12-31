@@ -37,6 +37,7 @@ class _Names:
         self.maps = {}
         self.origins = {}
         self.used = set()
+        self.scopes = network._scopes
         self.divider = network._divider
         self.delimiter = network._delimiter
         if not isinstance(mapping, dict):
@@ -69,10 +70,21 @@ class _Names:
     def net(self, key, port):
         name = self.get("nets", key)
         if name is None:
-            if port:
+            if port and self.scopes:
+                # Scoped ports are distinct even if two dies both
+                # call theirs IN. Only an explicit label can name
+                # a top-level host node without a bindings file.
+                if "/" in key:
+                    raise SpefError(f"port {port!r} needs a nets label or a binding for {key!r}")
+                name = _identifier(key, "port net")
+            elif port:
                 name = _identifier(port, "port")
             else:
-                parts = key.split(self.divider)
+                if self.scopes and "/" in key:
+                    scope, local = key.split("/", 1)
+                    parts = [scope, *local.split(self.scopes[scope][0])]
+                else:
+                    parts = key.split(self.divider)
                 leaf = _identifier(parts[-1], "net")
                 name = self.path(parts[:-1])+"."+leaf if len(parts) > 1 else leaf
         tokens = name.split(".")
@@ -85,13 +97,20 @@ class _Names:
     def terminal(self, pin):
         full = self.get("pins", pin.name)
         if full is None:
-            owner, sep, port = pin.name.rpartition(self.delimiter)
-            if not sep or not owner or not port:
+            prefix, local = [], pin.name
+            divider, delimiter = self.divider, self.delimiter
+            if self.scopes:
+                scope, local = local.split("/", 1)
+                prefix = [scope]
+                divider, delimiter = self.scopes[scope]
+            stem, sep, port = local.rpartition(delimiter)
+            if not sep or not stem or not port:
                 raise SpefError(f"line {pin.line}: cannot split instance and pin {pin.name!r}, "
                                 "supply a pins binding")
+            owner = "/".join([*prefix, stem])
             path = self.get("instances", owner)
             if path is None:
-                path = self.path(owner.split(self.divider))
+                path = self.path([*prefix, *stem.split(divider)])
             original = self.origins.setdefault(path.lower(), owner)
             if original != owner:
                 raise SpefError(f"distinct instances {original!r} and {owner!r} map to {path!r}")

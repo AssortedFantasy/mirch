@@ -1,0 +1,12 @@
+{
+  "parts": {
+    "chipA": {"path": "3dic_spef.a.spef"},
+    "link": {"path": "3dic_spef.bonds.spef"},
+    "chipB": {"path": "3dic_spef.b.spef"}
+  },
+  "joins": {
+    "launch": ["chipA/bump_q:PAD", "link/chipA/bump_q:PAD"],
+    "land": ["chipB/bump_d:PAD", "link/chipB/bump_d:PAD"]
+  },
+  "nets": {"chipA/q": "signal"}
+}

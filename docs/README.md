@@ -16,7 +16,7 @@ first. [Build and run a filter](../README.md#build-and-run) or
 | Choose the initial state | [DC bias](bias.md) · [transient controls](transient.md) · [DC sweeps](native.md#dc-source-sweeps) |
 | Measure a waveform or frequency response | [Probes, windows and status](measure.md) · [trace files](trace.md) · [plot](plot.md) · [VCD](../tools/vcd.md) |
 | Check an amplifier or oscillator | [Loop gain and margins](stability.md) · [PSS, PAC and noise folding](shooting.md) · [HB](native.md#more-cards) |
-| Connect a measured or extracted network | [S-parameters and channels](ports.md) · [SPEF wiring](spef.md) |
+| Connect a measured or extracted network | [S-parameters and channels](ports.md) · [SPEF wiring](spef.md) · [Die-to-die links](spef-assembly.md) |
 | Automate runs | [CLI and exit codes](interface.md) · [JSON and streams](stream.md) · [Python](python.md) · [C library](../lib/README.md) |
 | Compare edits | [Step sweeps](step.md) · [sensitivities](sensitivity.md) · [requirements](comparison.md) · [sampled feedback](feedback.md) |
 | Explain a missing result | [Diagnostics](errors.md) · [statistics](stream.md#run-statistics) · [verification limits](integration.md) |

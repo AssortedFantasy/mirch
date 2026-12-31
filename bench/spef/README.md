@@ -4,6 +4,9 @@ The [SPEF reader](../../docs/spef.md) feeds the ordinary transient
 solver. This opt-in experiment uses public extractions with synthetic
 stimuli. No layout data or cell libraries are needed in the repository.
 
+For a multi-file extraction, [measure the charge beyond a bond](bond.md)
+on OpenROAD's three SPEFs and check the sensitivity by hand.
+
 ## Try a routed pair
 
 ```sh

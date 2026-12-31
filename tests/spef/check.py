@@ -10,6 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
+import assembly
 import compact
 import reduced
 import snapshot
@@ -298,3 +299,5 @@ assert "Xtop.Xrx.Z" in parse(lone, corner="typ").extract().stitch().deck
 snapshot.check(example, (source, one, parallel, both), invoke, rejects)
 compact.check(example, parse, solve, invoke, rejects)
 reduced.check(example, parse, solve, invoke, rejects)
+assembly.check_stack(example/"stack", solve, invoke, rejects)
+assembly.check_overlap(parse, solve, rejects)

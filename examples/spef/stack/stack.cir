@@ -1,0 +1,29 @@
+* Two instances of the same die, independently selected RC corners.
+* mirch spef --assemble package.json --stitch link > link.inc
+* Set opposite=0 for a neighbor switching in the same direction.
+.include "link.inc"
+.param opposite=1
+.model n nmos (level=1 vto=.35 kp=180u lambda=.02)
+.model p pmos (level=1 vto=-.35 kp=90u lambda=.02)
+.subckt inv A Z supply
+Mn Z A 0 0 n w=2u l=180n
+Mp Z A supply supply p w=4u l=180n
+Cgate A 0 3f
+Cdrain Z 0 1f
+.ends inv
+.subckt die D Q launch land supply
+Xtx D launch supply inv
+Xrx land Q supply inv
+.ends die
+Xwest d1 q1 ab ba vdd die
+Xeast d2 q2 ba ab vdd die
+Vdd vdd 0 1
+Vleft d1 0 pulse(0 1 100p 25p 25p 5n 10n)
+Vright d2 0 pulse({opposite} {1-opposite} 100p 25p 25p 5n 10n)
+Cwest q1 0 12f
+Ceast q2 0 12f
+.tran to=2n rtol=1e-6 atol=1e-9
+.measure launch v(ab) fall=1 level=.5
+.measure receive v(q2) rise=1 level=.5
+.measure sample v(q2) at=400p
+.end

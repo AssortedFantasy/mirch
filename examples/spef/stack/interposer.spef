@@ -1,0 +1,29 @@
+*SPEF "IEEE 1481-1998"
+*DESIGN "interposer"
+*PROGRAM "Mirch synthetic example"
+*DIVIDER .
+*DELIMITER |
+*C_UNIT 1 PF
+*R_UNIT 1 KOHM
+*D_NET forward 0.18
+*CONN
+*I west.O|pad B
+*I east.I|pad B
+*CAP
+1 forward|1 0.060
+2 forward|1 return|1 0.120
+*RES
+1 west.O|pad forward|1 0.18
+2 forward|1 east.I|pad 0.22
+*END
+*D_NET return 0.18
+*CONN
+*I east.O|pad B
+*I west.I|pad B
+*CAP
+1 return|1 0.060
+2 return|1 forward|1 0.120
+*RES
+1 east.O|pad return|1 0.18
+2 return|1 west.I|pad 0.22
+*END

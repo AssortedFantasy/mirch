@@ -10,7 +10,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 from tools.cli_errors import Once, Parser, invalid
-from mirch.spef import SpefError, index_spef, read_spef
+from mirch.spef import SpefError, index_spef, read_assembly, read_spef
 
 
 def describe(data, name):
@@ -47,6 +47,8 @@ def main():
                  epilog="Inspect a net first. Include its aggressors with more --net options "
                  "or --hops 1. Use --emit wires to write a .subckt to stdout.")
     cli.add_argument("path", help="text SPEF, .spef.gz, .spefi index or - for stdin")
+    cli.add_argument("--assemble", action="store_true",
+                     help="read PATH as a JSON assembly of SPEF parts and pin joins")
     cli.add_argument("--corner", choices=("min", "typ", "max"), action=Once,
                      help="select one value from each triplet")
     mode = cli.add_mutually_exclusive_group()
@@ -74,6 +76,9 @@ def main():
                      help="internal projection order limit with --reduce-hz (default 24)")
     cli.add_argument("--json", action="store_true", help="include mappings and text when emitting")
     args = cli.parse_args()
+    if args.assemble and (args.index is not None or args.corner or args.net or
+                          args.boundary or args.hops is not None or args.path == "-"):
+        cli.error("--assemble needs a JSON file with selections and corners set per part")
     if args.index is not None and (args.corner or args.net):
         cli.error("--index stores all nets and columns. Use --corner and --net when reading it")
     if args.list and args.net:
@@ -90,6 +95,8 @@ def main():
     if args.bindings is not None and args.stitch is None:
         cli.error("--bindings requires --stitch NAME")
     try:
+        if args.assemble:
+            return assembled(args, read_assembly(args.path))
         source = sys.stdin if args.path == "-" else args.path
         if args.index is not None:
             info = index_spef(source, args.index)
@@ -110,6 +117,46 @@ def main():
         return 1
 
 
+def assembled(args, network):
+    result = dict(status="ok", net_count=len(network.nets))
+    if args.emit is not None or args.stitch is not None:
+        return emit(args, network, result)
+    if args.json:
+        result.update(dict(nets=network.nets) if args.list else network.manifest())
+        print(json.dumps(result, allow_nan=False))
+    elif args.list:
+        print("\n".join(network.nets))
+    else:
+        print(f"{len(network.assembly['parts'])} parts, {len(network.nets)} logical nets, "
+              f"{len(network.pins)} exposed pins")
+        for net, pins in network._by_net.items():
+            print(f"{net}  " + " ".join(p.name for p in pins))
+    return 0
+
+
+def emit(args, network, result):
+    if args.compact:
+        network = network.compact(band_hz=args.reduce_hz, error_f=args.error_f,
+                                  max_order=args.max_order)
+    elif args.reduce_hz is not None:
+        network = network.reduce(args.reduce_hz, error_f=args.error_f,
+                                 max_order=24 if args.max_order is None else args.max_order)
+    if args.stitch is not None:
+        link = network.stitch(args.stitch, bindings=bindings(args.bindings))
+        deck = link.deck
+        result.update(instance=link.instance, bindings=link.bindings, host_nodes=link.nodes,
+                      include=deck)
+    else:
+        deck = network.subckt(args.emit)
+        result["subckt"] = deck
+    if args.json:
+        result.update(network.manifest())
+        print(json.dumps(result, allow_nan=False))
+    else:
+        print(deck, end="")
+    return 0
+
+
 def render(args, data):
     result = dict(status="ok", design=data.headers.get("*DESIGN"), corner=data.corner,
                   design_flow=data.headers.get("*DESIGN_FLOW"), units=data.units,
@@ -119,25 +166,7 @@ def render(args, data):
     if args.emit is not None or args.stitch is not None:
         network = data.extract(*(args.net or ()), hops=args.hops or 0,
                                boundary=args.boundary or "error")
-        if args.compact:
-            network = network.compact(band_hz=args.reduce_hz, error_f=args.error_f,
-                                      max_order=args.max_order)
-        elif args.reduce_hz is not None:
-            network = network.reduce(args.reduce_hz, error_f=args.error_f,
-                                     max_order=24 if args.max_order is None else args.max_order)
-        if args.stitch is not None:
-            link = network.stitch(args.stitch, bindings=bindings(args.bindings))
-            deck = link.deck
-            result.update(instance=link.instance, bindings=link.bindings, host_nodes=link.nodes,
-                          include=deck)
-        else:
-            deck = network.subckt(args.emit)
-            result["subckt"] = deck
-        if args.json:
-            result.update(network.manifest())
-        else:
-            print(deck, end="")
-            return 0
+        return emit(args, network, result)
     elif args.list:
         if not args.json:
             for name in data.nets:
