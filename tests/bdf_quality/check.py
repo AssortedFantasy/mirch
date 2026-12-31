@@ -212,6 +212,71 @@ L1 a 0 1u ic=0
             check(row, "i", tail/100, 1e-10, "A")
 
 
+def nonlinear_tank(binary):
+    # Yocto V8-16. In units of V and Z*i, twice the initial energy is
+    # x² + 3x⁴/4 + y² = 16 (nJ). Write x = 2 cos(theta) and use
+    # dQ/dt = -i to remove the singularity at the turning point.
+    z = math.sqrt(1000)
+
+    def quarter(n):
+        u = (math.cos((j+.5)*math.pi/(2*n))**2 for j in range(n))
+        return math.sqrt(1e-15)*math.pi/(2*n)*math.fsum(
+            (1+6*s)/math.sqrt(4+3*s) for s in u)
+
+    period = 4*quarter(128)
+    assert math.isclose(period, 4*quarter(64), rel_tol=1e-13)
+    tank = """C1 n1 0 Q=1e-9*x+0.5e-9*x*x*x ic=2
+L1 n1 0 1e-6 ic=0
+"""
+    # Dual circuit starts at peak current. Scale the cubic coefficient
+    # by Z² and swap the two normalized states with one sign reversal.
+    dual = f"""C1 n1 0 1n ic=0
+L1 n1 0 Flux={{1u*(x+500*x*x*x)}} ic={2/z}
+"""
+    for network, probe in ((tank, "v(n1)"), (dual, "i(L1)")):
+        row = solve(binary, network+f""".tran to=20u init=given rtol=1e-6
+.measure v v(n1) at=20u
+.measure i i(L1) at=20u
+.measure late {probe} fall=62 level=0
+""")
+        check(row, "late", 61.25*period, 5e-4*period/math.tau, "s")
+        v, i = (row["results"][key]["value"] for key in ("v", "i"))
+        x, y = (v, z*i) if network == tank else (z*i, -v)
+        energy = (x*x+.75*x**4+y*y)/16
+        if not abs(energy-1) < 8e-6:
+            raise AssertionError((probe, energy, row["stats"]))
+
+    # A 10 kohm shunt removes energy. Account for the resistor heat.
+    row = solve(binary, tank+"""R1 n1 0 10k
+.tran to=5u init=given rtol=1e-6
+.measure v v(n1) at=5u
+.measure i i(L1) at=5u
+.measure heat p(R1) integral
+""")
+    v, i, heat = (row["results"][key]["value"] for key in ("v", "i", "heat"))
+    stored = .5e-9*(v*v+.75*v**4) + .5e-6*i*i
+    if not (heat > 1e-9 and abs(stored+heat-8e-9) < 4e-14):
+        raise AssertionError((stored, heat))
+
+    # Exact driven orbit v = 2 sin(wt), i = -.1 cos(wt).
+    # Q = (5 sin(wt) - sin(3wt)) nC, so dQ/dt + i = -.06 cos(3wt).
+    w, stop = 2e7, 6.4e-6
+    f = w/math.tau
+    row = solve(binary, f"""C1 n1 0 c0=1n vc2=1.5 ic=0
+L1 n1 0 1u ic=-.1
+R1 n1 0 40
+I1 0 n1 sin(0 .05 {f})
+I3 n1 0 sin(0 .06 {3*f} 0 0 90)
+.tran to={stop} init=given rtol=1e-6
+.measure v v(n1) at={stop}
+.measure i i(L1) at={stop}
+.measure heat p(R1) integral
+""")
+    check(row, "v", 2*math.sin(w*stop), 2e-6, "V")
+    check(row, "i", -.1*math.cos(w*stop), 1e-7, "A")
+    check(row, "heat", .05*(stop-math.sin(2*w*stop)/(2*w)), 2e-12, "J")
+
+
 def coupled(binary):
     # Equal windings. The two eigenmodes see L*(1+k) and L*(1-k).
     # A 30 mV imbalance rides on a 985 mV common oscillation. Changing
@@ -991,6 +1056,7 @@ if __name__ == "__main__":
     scheduled_samples(args.binary)
     trap_latch(args.binary)
     winding(args.binary)
+    nonlinear_tank(args.binary)
     coupled(args.binary)
     switched_windings(args.binary)
     moving_channel(args.binary)

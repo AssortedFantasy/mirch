@@ -1124,7 +1124,7 @@ samples advance this test.
 For the switched converters above, use a corrected fifth-order formula
 on a full stencil. The winding trigger is 0.25 radian per step (about
 25 steps per period) once five history points are available. Startup,
-the hold interval and the free LC tank retain the stricter guard.
+the hold interval and the linear free LC tank retain the stricter guard.
 
 On a uniform grid BDF5 damps a resolved imaginary pole by about
 `(w h)^6 / 6` per step. Blend the derivative with the sixth divided
@@ -1182,6 +1182,44 @@ and roundoff-sized defects used to collapse the trapezoidal step size.
 Suppressing PI reductions when the defect is below 0.1 of budget got
 the first 100 mV separation at 17.72742 ns, within 0.12 ps of exponential
 growth. Every trial still has to pass the original error checks.
+
+### How long does a nonlinear tank keep its energy?
+
+[Yocto V8-16](../bdf_quality/check.py) starts a 1 µH winding at 0 A
+and `Q = (v + 0.5 v³) nC` at 2 V. The conserved energy is
+`∫ v dQ + L i²/2 = 8 nJ`. Substitute `v = 2 cos θ` into that identity
+and use `dQ/dt = −i` to integrate a quarter cycle. The predicted
+period is 325.853707 ns. Check the last falling zero as well as energy
+after 20 µs because amplitude errors change the period.
+
+At `rtol=1e-6`, `9cc8025` dropped to BDF2 123 times in 51,799 steps.
+Energy rose 462 ppm and the 62nd falling zero lagged 17.3 mrad.
+The rapid change in differential capacitance near zero trips a guard
+built for a single sinusoid. Tightening the full-order step controller
+alone still gave 116 drops and **1,060 ppm** growth.
+
+For an RLC network with one winding and voltage-dependent capacitance
+or nonlinear flux, use the tapered 7/8 correction and 0.25 radian
+trigger above with the free-tank target of 1/128 of the local allowance.
+This includes positive resistors and independent sources. Explicitly
+time-varying storage, switches and controlled sources do not qualify.
+All state and charge tests still apply. No state is rescaled.
+
+The replay now takes 24,367 steps with no order drops. Energy falls
+2.80 ppm and the zero leads by 0.110 mrad. At `rtol=1e-7` the loss
+falls to 0.296 ppm. These are accumulated integration errors. The
+method does not conserve energy exactly. A 1 V start still gains
+2.37 ppm at `rtol=1e-6`.
+
+Run `python3 tests/bdf_quality/check.py out/mirch` for the tank, its
+nonlinear flux dual, heat in a 10 kΩ shunt and an exact driven sinusoid
+with a 40 Ω load. The load matters. At 100 Ω with the compensating
+fundamental current reduced to 20 mA, that driven orbit is unstable.
+Integrating the linearized equations `δq′ = −δi − δv/R`,
+`δi′ = δv/L`, `δv = δq/Q′(v)` on the two basis vectors for one
+period gives a largest multiplier of 2.24 (RK4, 512 intervals),
+versus 0.916 at 40 Ω. Long runs can diverge from that unstable orbit
+even with small local errors.
 
 ### Grounded MOS gates and nonlinear ringing
 

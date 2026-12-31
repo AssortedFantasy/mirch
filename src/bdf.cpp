@@ -435,7 +435,7 @@ struct Formula {
 
     bool trapezoid;
 
-    Formula(double end, const std::deque<Point>& past, bool trap, bool converter, bool mos_converter)
+    Formula(double end, const std::deque<Point>& past, bool trap, bool corrected, bool mos_converter)
         : trapezoid(trap && past.size()>1) {
         h = end - past[0].t;
         k = std::max(1,int(past.size())-1);
@@ -465,7 +465,7 @@ struct Formula {
                 pred[i] *= r[j]/(r[j]-r[i]);
         }
         terms = k;
-        if (converter && !trapezoid && k==5) {
+        if (corrected && !trapezoid && k==5) {
             // Blend BDF5 with its next divided difference on the same
             // history. For smooth ringing, BDF5 damps the amplitude by
             // (w*h)^6/6 per uniform step. Reduce or cancel this
@@ -783,6 +783,23 @@ struct Observations {
     }
 };
 
+// With one winding, a passive RLC network has at most one oscillatory
+// pair in its local linearization. Nonlinear storage can nevertheless
+// produce sharp harmonics of that mode. Exclude time-varying elements,
+// feedback and multiple winding modes from this controller.
+bool nonlinear_tank(const Circuit& c) {
+    bool cap=false, nonlinear=false;
+    for (const auto& d : c.devices) {
+        if (voltage_cap(d)) cap=nonlinear=true;
+        else if (nonlinear_coil(d)) nonlinear=true;
+        else if (d.kind==Kind::V || d.kind==Kind::I) continue;
+        else if (d.kind==Kind::R && d.value>0) continue;
+        else if (d.kind==Kind::C && !driven_storage(d) && d.value>0) cap=true;
+        else if (d.kind!=Kind::L || driven_storage(d)) return false;
+    }
+    return cap && nonlinear;
+}
+
 // On any one damped oscillatory mode, the winding voltage (flux
 // derivative) obeys v'' + b v' + w^2 v = 0. Differentiate once and solve
 // the two equations for b and w^2. Use dimensionless time and a cubic
@@ -830,7 +847,7 @@ struct Ringing {
         return std::sqrt(w2)/span;
     }
 
-    bool guard(const std::deque<Point>& points, double atol, bool converter) {
+    bool guard(const std::deque<Point>& points, double atol, bool corrected) {
         if (points.size()<4) {
             previous=0;
             until=0;
@@ -841,11 +858,11 @@ struct Ringing {
         // Require repeat evidence, then hold for half a period. A lower
         // release threshold prevents BDF2's shorter steps from immediately
         // undoing the change. Tiny phase advances are well resolved.
-        // For a forced, dissipative converter, allow resolved BDF5
+        // With the corrected formula, allow resolved BDF5
         // oscillations. The extra divided difference reduces or
         // cancels the leading damping term. BDF3/4 can amplify
         // the pole, so keep the conservative threshold during startup.
-        double trigger = converter && points.size()>=6 ? .25 : .04;
+        double trigger = corrected && points.size()>=6 ? .25 : .04;
         if (w*h > (t<until ? .001 : trigger) && std::abs(w-previous) < .15*w)
             until=t+std::numbers::pi/w;
         previous=w;
@@ -2348,8 +2365,14 @@ public:
         const bool mos_converter = !trap && !switches && (!channels.empty() || compact) &&
                                    !windings.empty() && pulsed_mos_rectifier(c);
         if (pwm) behavior.start(c,x,false);
-        const bool free_tank = !trap && !switches && !windings.empty() &&
-                               !channels.empty() && current_driven_tank(c);
+        // A sharp zero crossing can trip the single-mode guard twice a
+        // period. Repeated BDF2 holds then accumulate both phase and
+        // amplitude error. Keep the stricter tank PI target together
+        // with the corrected full stencil and its winding guard.
+        const bool tank = !switches && windings.size()==1 && (nonlinear_cap || !coils.empty()) &&
+                          nonlinear_tank(c);
+        const bool tank_control = tank || (!trap && !switches && !windings.empty() &&
+                                           !channels.empty() && current_driven_tank(c));
         const bool rectifier = !switches && (trap || !windings.empty()) && sine_rectifier(c);
         // The quadratic comparison sees terminal motion. A slowly
         // moving junction voltage can still transfer substantial
@@ -2359,6 +2382,7 @@ public:
             return junction_diode(d) && junction_transit(d,c.opt.temp_c+273.15)>0;
         });
         const bool converter = pwm || mos_converter || (rectifier && !trap) || (switches && switches->rectifier());
+        const bool corrected = tank || converter;
         if (trap && rectifier) {
             // Device probes may depend on several internal voltages.
             trap_endpoint.assign(c.size(),true);
@@ -2447,7 +2471,7 @@ public:
                     trial_residual=0;
                 }
             }
-            Formula f(end,past,trap && !restart_trap,converter,mos_converter);
+            Formula f(end,past,trap && !restart_trap,corrected,mos_converter);
             auto* log = profile ? profile->log : nullptr;
             if (log) log->trial = {};
             auto report = [&](std::string_view reason, double defect=0) {
@@ -2591,7 +2615,7 @@ public:
                     // Free oscillations accumulate phase error. A smaller
                     // full-order target also prevents repeated drops to
                     // the more dissipative order-two winding fallback.
-                    if (free_tank && f.k==5) {
+                    if (tank_control && f.k==5) {
                         pi=std::pow(128*error,-.9/6)*std::pow(128*prior,.4/6);
                     } else if (trap && converter) {
                         // The full projected quadratic predictor misses
@@ -2734,7 +2758,7 @@ public:
             // Adjust only after acceptance. Discard older points so the
             // predictor, derivative and dense output all use the same order.
             bool ringing=false;
-            for (auto& winding : windings) ringing |= winding.guard(past,c.opt.atol,converter);
+            for (auto& winding : windings) ringing |= winding.guard(past,c.opt.atol,corrected);
             // Give A-stable BDF2 time to grow through the unstable
             // frequency range. Reconsider after a short block or at
             // the next corner. No new step bypasses the defect tests.
