@@ -334,7 +334,6 @@ samples after 100 fs. The ideal switch model omits winding capacitance,
 so this checks the equations at short times without predicting a
 physical switch's bandwidth.
 
-### Rectifier without a shunt capacitance
 ### Switch and rectifier without a shunt capacitance
 
 Run `python3 tests/magnetics/check.py out/mirch-models`. Two Zepto cases

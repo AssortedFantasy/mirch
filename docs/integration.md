@@ -8,6 +8,8 @@ cache, solver or measurement.
 For CPU and toolchain changes, [compare the same design on several platforms](platforms.md).
 The [Yocto replay](../tests/yocto/README.md) groups 57 external reports
 by circuit and explains which answers still need a different experiment.
+The [Zepto checks](../tests/zepto/README.md) trace 83 further reports to
+electrical controls, changed diagnostics and remaining limits.
 
 ## From an existing circuit to a working comparison
 
