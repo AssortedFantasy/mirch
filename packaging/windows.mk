@@ -5,7 +5,7 @@ CC := x86_64-w64-mingw32-gcc-posix
 AR := x86_64-w64-mingw32-ar
 RC := x86_64-w64-mingw32-windres
 DIR := out/windows
-FLAGS := -Isrc -std=c++20 -ffp-contract=off -O3 -Wall -Wextra -Wpedantic -DMIRCH_BSIM4 -pthread
+FLAGS := -Isrc -std=c++20 -ffp-contract=off -O3 -Wall -Wextra -Wpedantic -DMIRCH_BSIM4 -DMIRCH_OSDI -I$(DIR)/ng/src/osdi -pthread
 LIBS := -static -pthread -lbcrypt
 OBJ := $(patsubst src/%.cpp,$(DIR)/%.o,$(filter-out src/main.cpp,$(wildcard src/*.cpp)))
 ID := $(firstword $(shell { sha256sum packaging/windows.mk; $(CXX) --version; } | sha256sum))

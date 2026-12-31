@@ -39,6 +39,7 @@ jobs:
               .head_repository.full_name == $repo and .head_branch == "main" and
               .head_sha == $sha and .conclusion == "success"'
           gh run download "$RUN_ID" --name mirch-windows-x64 --dir dist
+          gh run download "$RUN_ID" --name windows-test-device --dir out
       - name: Cross-build the CLI, DLL, ZIP and wheel
         if: ${{ !inputs.publishing }}
         run: |
@@ -55,12 +56,18 @@ jobs:
             x86_64-w64-mingw32-objdump -p "$binary" | grep 'DLL Name:' | tee imports
             if grep -Eiv ' (bcrypt|kernel32|msvcrt)\.dll$' imports; then exit 1; fi
           done
+          python tools/osdi_windows.py --va tests/osdi_generic/cell.va --fetch out/cell.osdi
           python packaging/bundle.py --windows
           python -m twine check --strict dist/*.whl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: mirch-windows-x64
           path: dist/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-test-device
+          path: out/cell.osdi
           if-no-files-found: error
 
   verify:
@@ -78,6 +85,10 @@ jobs:
         with:
           name: mirch-windows-x64
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-test-device
+          path: out
       - run: python -m pip install uv
       - name: Test native Windows executable, Python CLI, study workers and DLL
-        run: python packaging/check.py
+        run: python packaging/check.py dist out/cell.osdi

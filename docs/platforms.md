@@ -103,5 +103,15 @@ without Python. Helper commands such as ``spef`` and ``pdk`` use Python on PATH
 or an absolute ``MIRCH_PYTHON`` path. The wheel supplies its own launcher.
 
 The x64 executable and DLL use Windows system libraries. They are unsigned.
-External OSDI modules require a supported Unix build. See the
-[cross-build and native test procedure](../packaging/maintainers.md#windows-x64).
+Both load explicitly supplied Windows x64 OSDI 0.5 modules. Use a trusted
+Windows build of the device, including its dependencies. A Linux module
+has the same file extension but a different binary format. For example,
+from a source checkout with [a compiled BSIM-CMG 111 module](../packaging/maintainers.md#windows-x64)
+and the wheel active, run
+
+```powershell
+mirch run models\mixed\buffer.cir --osdi .\bsimcmg.osdi --record --json
+```
+
+The output rise is about 220.88 ps. The record includes the module hash.
+Python's `NativeSession` accepts the same explicit path through `osdi=`.

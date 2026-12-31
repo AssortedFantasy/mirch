@@ -44,8 +44,8 @@ The command and shared library include BSIM4. On Windows x64 use
 `python.exe` on PATH for helper commands. Set `MIRCH_PYTHON` to an absolute
 interpreter path to choose one. The pip launcher uses its own interpreter.
 
-Linux (glibc 2.28+, x86-64 and ARM64) and Apple Silicon (macOS 15+)
-also support explicitly supplied native OSDI modules. Linux uses the
+Linux (glibc 2.28+, x86-64 and ARM64), Apple Silicon (macOS 15+) and Windows x64
+support explicitly supplied native OSDI modules for the matching platform. Linux uses the
 OpenSSL 3 runtime for hashes including `--version` and `--record`. Only load modules
 you trust. PDKs and compiled Verilog-A modules are separate.
 

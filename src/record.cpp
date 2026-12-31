@@ -7,8 +7,14 @@
 #include <iomanip>
 #include <sstream>
 #ifdef MIRCH_OSDI
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <filesystem>
+#else
 #include <fcntl.h>
 #include <unistd.h>
+#endif
 #endif
 
 namespace mirch {
@@ -84,15 +90,34 @@ string RunRecord::encode(const InputSpec& spec, const BoundCase& bound, const Re
 // pathname, even between stream rows, must not relabel the mapped model.
 namespace {
 struct File {
+#ifdef _WIN32
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    ~File() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
+#else
     int fd = -1;
     ~File() { if (fd >= 0) close(fd); }
+#endif
 };
 string record_module(File& file, const string& path, const string& expected) {
+#ifdef _WIN32
+    if (path.find_first_of("/\\") == string::npos)
+        throw Error("E_OSDI","Use an explicit trusted file path for --osdi, e.g. .\\bsimcmg.osdi");
+    // Resolve links first, then deny writes and replacement while hashing
+    // and mapping the exact same canonical module.
+    std::error_code ec;
+    auto target = std::filesystem::canonical(path,ec);
+    if (!ec) file.handle = CreateFileW(target.c_str(),GENERIC_READ,FILE_SHARE_READ,
+                                      nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if (file.handle == INVALID_HANDLE_VALUE)
+        throw Error("E_OSDI","Cannot open trusted module " + path);
+    const string held = target.string();
+#else
     if (path.find('/') == string::npos)
         throw Error("E_OSDI","Use an explicit trusted file path for --osdi, e.g. ./bsimcmg.osdi");
     file.fd = open(path.c_str(),O_RDONLY | O_CLOEXEC);
     if (file.fd < 0) throw Error("E_OSDI","Cannot open trusted module " + path);
     const string held = "/proc/self/fd/" + std::to_string(file.fd);
+#endif
     auto hash = sha256_file(held);
     if (!expected.empty() && hash != expected)
         throw Error("E_OSDI", "Unexpected installed module SHA-256 at " + path +

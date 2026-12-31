@@ -6,7 +6,7 @@ from threading import Barrier
 import math
 import sys
 
-_, archive, version, digest, kind = sys.argv
+_, archive, version, digest, kind, *modules = sys.argv
 kit = Path(archive)
 if kind == "archive":
     sys.path.insert(0, str(kit / "python"))
@@ -37,6 +37,11 @@ assert (runtime / "lib" / library).read_bytes() == (kit / "lib" / library).read_
 with mirch.NativeSession(runtime / "examples/mirror.cir", ["Vout.dc"], {"drain": "A"}) as mirror:
     currents, _ = mirror.evaluate([0.8], jacobian=False)
     assert math.isclose(currents[0], -95.85622e-6, rel_tol=1e-5), currents
+if modules:
+    with mirch.NativeSession("flow.cir", ["N1.area"], {"v2": "V"},
+                             osdi=modules) as device:
+        voltage, jacobian = device.evaluate([1.0])
+        assert math.isclose(voltage[0], 1.75) and math.isclose(jacobian[0], -.75, rel_tol=1e-8)
 # The DLL runs under the host interpreter's code page. Deck paths use
 # UTF-8 even when a narrow Windows file open would choose another encoding.
 named = Path("café 測試.mi")

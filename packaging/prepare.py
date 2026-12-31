@@ -18,12 +18,10 @@ def main():
     if args.fetch:
         models.fetch_inputs(sources, False, None, None)
     ng = args.ngspice
-    if args.windows:
-        models.bsim_sources(ng, root / "out/windows", windows=True)
-        return
-    models.bsim_sources(ng, models.KITS)
+    output = root / "out/windows" if args.windows else models.KITS
+    models.bsim_sources(ng, output, windows=args.windows)
     header = Path("src/osdi/osdi.h")
-    dest = models.KITS / "ng" / header
+    dest = output / "ng" / header
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(models.checked(ng / header, models.OSDI_HEADER))
 

@@ -16,7 +16,16 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <filesystem>
+#else
 #include <dlfcn.h>
+#endif
 #include <exception>
 #include <map>
 #include <numeric>
@@ -74,24 +83,54 @@ bool geometry(const string& key) {
 
 struct Library {
     struct Close {
-        void operator()(void* handle) const { dlclose(handle); }
+        void operator()(void* handle) const {
+#ifdef _WIN32
+            FreeLibrary(static_cast<HMODULE>(handle));
+#else
+            dlclose(handle);
+#endif
+        }
     };
     std::unique_ptr<void, Close> file;
     const char* data;
     uint32_t count, stride;
 
+    void* lookup(const char* name) const {
+#ifdef _WIN32
+        return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(file.get()),name));
+#else
+        return dlsym(file.get(),name);
+#endif
+    }
+
     template<class T>
     T& symbol(const char* name) {
-        auto* address = dlsym(file.get(), name);
+        auto* address = lookup(name);
         if (!address) fail(string("Missing OSDI symbol ") + name);
         return *static_cast<T*>(address);
     }
 
     explicit Library(const string& path) {
+#ifdef _WIN32
+        // OSDI modules execute native code. A bare name must never
+        // resolve via the current directory or the process search path.
+        std::filesystem::path module(path);
+        if (path.find_first_of("/\\")==string::npos)
+            fail("Use an explicit trusted file path for --osdi, e.g. .\\bsimcmg.osdi");
+        auto absolute = std::filesystem::absolute(module);
+        file.reset(LoadLibraryExW(absolute.c_str(),nullptr,
+                                 LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32));
+        if (!file) {
+            auto code = GetLastError();
+            fail("Cannot load " + path + " (Windows error " + std::to_string(code) +
+                 "). Supply a trusted x64 Windows OSDI module and its dependencies.");
+        }
+#else
         if (path.find('/') == string::npos)
             fail("Use an explicit trusted file path for --osdi, e.g. ./bsimcmg.osdi");
         file.reset(dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL));
         if (!file) fail("Cannot load " + path + " " + dlerror());
+#endif
         // 0.5 extends the common descriptor prefix with compiler metadata.
         // Step by the exported size, never the size of our prefix.
         count = symbol<uint32_t>("OSDI_NUM_DESCRIPTORS");
@@ -101,7 +140,7 @@ struct Library {
             stride < sizeof(OsdiDescriptor) || stride % alignof(OsdiDescriptor))
             fail("Expected OpenVAF Reloaded OSDI 0.5 descriptors");
         data = &symbol<char>("OSDI_DESCRIPTORS");
-        if (auto* callback = dlsym(file.get(), "osdi_log"))
+        if (auto* callback = lookup("osdi_log"))
             *static_cast<decltype(&log_message)*>(callback) = log_message;
     }
 };

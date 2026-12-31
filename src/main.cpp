@@ -711,7 +711,7 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
 int dispatch(int argc, char** argv) {
     route_command(argc,argv);
     Flags flags;
-#ifdef MIRCH_OSDI
+#if defined(MIRCH_OSDI) && !defined(_WIN32)
     // The public and portable executables use the module pinned by tools/models.py.
     // Verify it on first use, before dlopen, even without --record. Resolve
     // against the running image, never argv[0], a deck or the caller's cwd.
