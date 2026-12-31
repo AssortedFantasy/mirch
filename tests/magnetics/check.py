@@ -863,3 +863,54 @@ Rbus bus 0 100
 
 
 split_secondary()
+
+
+def snubber_transient():
+    # On each ramp with the switch fixed, L i' + R i = [v,0].
+    # Subtract the affine particular solution p = R^-1([v,0] - L p').
+    # The remaining two modes decay at the eigenvalues of A = L^-1 R.
+    def advance(i, k, r, v, slope, h):
+        a, b, m, s = 10e-6, 2.5, .005*k, 5e6
+        det = a*b*(1-k)*(1+k)
+        fast = (r*b+s*a + math.hypot(r*b-s*a, 2*math.sqrt(r*s)*m))/(2*det)
+        slow = r*s/(det*fast)
+        x = i[0]-v/r+slope*a/r**2
+        y = i[1]+slope*m/(r*s)
+
+        def decay(z, az):
+            high = (az-slow*z)/(fast-slow)
+            return high*math.exp(-fast*h)+(z-high)*math.exp(-slow*h)
+
+        return (decay(x, (r*b*x-s*m*y)/det) + (v+slope*h)/r-slope*a/r**2,
+                decay(y, (s*a*y-r*m*x)/det) - slope*m/(r*s))
+
+    # The 100 ohm snubber remains in parallel with both switch states.
+    off, on = .02+100/1.001, .02+.05/1.0005
+    for k, delay in ((.99999, 1e-12), (-.999999, 1e-13)):
+        i = (0, 0)
+        for r, v, slope, h in ((off, 0, 2e7, 55e-9), (on, 1.1, 2e7, 45e-9),
+                               (on, 2, 0, 40e-6), (on, 2, -2e7, 55e-9)):
+            i = advance(i, k, r, v, slope, h)
+        target = advance(i, k, off, .9, -2e7, delay)
+        at = 40.155e-6 + delay
+        deck = f"""Vref ref 0 pulse(0 2 0 100n 100n 40u 100u)
+.model gate sw(vt=1 vh=.1 ron=.05 roff=1e5)
+S1 ref x ref 0 gate
+Rsnub ref x 100
+R1 x p .02
+L1 p 0 10u
+L2 s 0 2.5
+R2 s 0 5Meg
+K12 L1 L2 {k}
+.tran to=41u maxstep=200n
+.measure primary i(L1) at={at:.17g}
+.measure secondary i(L2) at={at:.17g}
+"""
+        for method in ("bdf", "trap"):
+            data = run(deck, "tran.method="+method)
+            for name, want in zip(("primary", "secondary"), target):
+                assert math.isclose(data["results"][name]["value"], want, rel_tol=1e-5), (want, data)
+            assert data["stats"]["scaled_residual"] <= 1, data
+
+
+snubber_transient()

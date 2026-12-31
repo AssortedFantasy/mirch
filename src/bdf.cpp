@@ -954,6 +954,7 @@ class BDF {
 #endif
     vector<Ringing> windings;
     vector<const Device*> coils;
+    std::map<int,vector<std::pair<int,double>>> coupled_flux;
     bool trap = c.opt.method==TranMethod::Trap;
     vector<const Device*> channels;
     vector<bool> commutating;
@@ -1146,6 +1147,31 @@ class BDF {
         double next = j ? past[j].x[i] : x[i];
         double low = j ? past[j].tail[i] : tail[i];
         return coil_delta(d,a.x[i],next,(next-a.x[i])+(low-a.tail[i]));
+    }
+
+    // On a tightly coupled winding, L*dI and M*dJ can each be many
+    // orders larger than their sum. Once Newton stalls, carry both
+    // words of each current change through the flux dot product.
+    // Each fixed winding owns its KVL row, including its BDF history.
+    void refine_flux(const Formula& f, bool first) {
+        using detail::DoubleDouble;
+        const auto& a = past.front();
+        for (const auto& [i,terms] : coupled_flux) {
+            auto change = [&](const Vec& value, const Vec& tail) {
+                DoubleDouble total;
+                for (auto [j,m] : terms) {
+                    auto di = DoubleDouble(value[j],tail[j])-DoubleDouble(a.x[j],a.tail[j]);
+                    total += m*di;
+                }
+                return total;
+            };
+            rhs[i] = change(x,tail).hi;
+            if (first && !f.trapezoid) {
+                DoubleDouble sum;
+                for (int j=1; j<f.terms; ++j) sum += f.d[j]*change(past[j].x,past[j].tail);
+                history[i] = (sum/f.h).hi;
+            }
+        }
     }
 
     // A slope belongs to a whole PWL or PULSE segment. An unrelated
@@ -1585,6 +1611,7 @@ class BDF {
                     charge_correction[i]=rhs[i]-charge_correction[i];
             }
             operands.clear();
+            if (pass>=3 && !coupled_flux.empty()) refine_flux(f,pass==3);
             for (auto d : coils) {
                 int i = d->branch;
                 rhs[i] = flux_change(*d,0);
@@ -2213,6 +2240,15 @@ public:
         for (int i=0; i<c.nodes; ++i) dynamic.push_back(i);
         for (const Device& d : c.devices) {
             if (d.kind==Kind::C && d.pin[0]>=0 && d.pin[1]>=0) low.resize(c.size());
+            if (d.kind==Kind::K) {
+                double m=mutual_inductance(c,d);
+                for (int k : {0,1}) {
+                    const auto& coil = c.devices[d.windings[k]];
+                    auto& terms = coupled_flux[coil.branch];
+                    if (terms.empty()) terms.emplace_back(coil.branch,-coil.value);
+                    terms.emplace_back(c.devices[d.windings[1-k]].branch,-m);
+                }
+            }
             if (d.kind==Kind::L || nonlinear_coil(d)) {
                 if (!trap) windings.push_back({&d});
                 if (nonlinear_coil(d)) coils.push_back(&d);

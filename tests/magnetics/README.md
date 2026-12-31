@@ -311,3 +311,25 @@ currents at 1 µs were −0.840883 A for 2 mΩ and −0.0923304 A for 100 Ω.
 Subtract the contact volt-seconds from the total and compare with
 2 × 100 µH × (0.99 Ip + 1.9801 Is). Both discrepancies were below
 1 pWb. This tests flux and the contact drop in the ideal winding model.
+
+### Very different turns counts at switch opening
+
+In Zepto Z1-17, a switch with a 100 Ω snubber opens at 40.155 µs.
+On the 1:500 transformer with k = 0.99999, the secondary voltage falls
+through zero while the self and mutual flux rates are still near
+17 GV each, with opposite signs. At `d643c49` a BDF step shrank to
+6.78 × 10⁻²¹ s and the residual at the second winding was still
+2.46 µV. On a stalled Newton iteration, recompute these flux changes
+from both words of the current increments, including the BDF history.
+Trapezoidal integration keeps its previous flow. Neither test changes
+the Newton limits.
+
+Run `python3 tools/test.py magnetics`. In `snubber_transient` each
+switch state and affine supply segment has a closed-form current
+trajectory with two decaying exponentials. One picosecond after
+opening, the predicted currents are 4.36422679 A and 5.20699065 mA.
+BDF differed by less than 0.32 µA and 0.64 nA, trapezoidal by less
+than 16 µA and 34 nA. The test also reverses coupling to −0.999999 and
+samples after 100 fs. The ideal switch model omits winding capacitance,
+so this checks the equations at short times without predicting a
+physical switch's bandwidth.
