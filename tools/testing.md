@@ -337,7 +337,7 @@ python3 tools/scoreboard.py --boss --process out/process --jobs 4 \
 
 | Case | Decision and independent evidence |
 |---|---|
-| `intermod` | [Two-tone LNA rejection](../tests/rf/README.md#test-both-third-order-products-in-a-loaded-lna) at two drive levels, orders 4 and 5 vs settled ngspice spectra |
+| `intermod` | [Two-tone LNA rejection](../docs/history/rf.md#test-both-third-order-products-in-a-loaded-lna) at two drive levels, orders 4 and 5 vs settled ngspice spectra |
 | `lna` | [Receiver gain and noise figure](../bench/noise/lna.py) across bias and emitter inductance, with a noisy-load control |
 | `link` | [4 Gb/s coupled link](../bench/line/backplane.py), reflection, rail extrema and sampled eyes vs ngspice |
 | `buck` | [500 kHz converter](../bench/power/buck.py), two line extremes, filter balance and reference checks on the cheapest qualifying parts |

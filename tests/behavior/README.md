@@ -28,7 +28,7 @@ integration now applies the chain rule to the first voltage law,
 using source slopes and curvatures for its inputs and private rates.
 A real capacitor across the first meter still holds its voltage.
 
-The [two meters](../../docs/native.md#behavioral-sources) give
+The [two meters](../../docs/devices.md#behavioral-sources) give
 `−(2π·0.1)² sin(2π·100 kHz·t)` V. The predicted peak is 0.394784176 V.
 BDF measured 0.394781493 V and the other settings came within 27 nV.
 With `tran.rtol=1e-7 tran.atol=1e-10` all were within 5 nV.

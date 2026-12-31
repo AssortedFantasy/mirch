@@ -33,7 +33,7 @@ include controls and depend on concurrent load.
 * **02, 04, 15.** The pulsed MOS converters 02 and 15 now use BDF
   automatically. Tightening tolerances 20× moved both output samples by
   less than 0.2 µV, yet the flyback secondary at 2 µs moved 6.86 mV
-  with the [junction-aware controller](../bdf/README.md#floating-mos-gates-and-nonlinear-ringing)
+  with the [junction-aware controller](../../docs/history/bdf.md#floating-mos-gates-and-nonlinear-ringing)
   (6.46 mV at `e749ae1`).
   For 04, explicit SDIRK2 and refined BDF both find 56 rising crossings
   of `v(s1)` from 2.7 to 3.1 µs. Their last crossings differ by 7.7 ps.

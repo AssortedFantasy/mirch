@@ -1,5 +1,7 @@
 # What survives a change of experiment?
 
+> Design study. For current syntax and diagnostics, see the [reference index](../README.md).
+
 A NAND with one input tied low should keep its output high. The
 [example](../../examples/mi/charge_sharing.mi) has just four transistors.
 With both inputs low, its internal node floats. Start that node at

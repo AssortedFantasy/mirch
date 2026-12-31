@@ -55,9 +55,9 @@ factor of ten gave 108 completed runs across the three methods.
 | 21 | 611,182 | 10.684407 V at 145 µs | 10.684618 V at 20× and 10.684897 V at 100× |
 
 These are startup samples. In 07 the controller stays clamped at 0.75 V.
-Changing the reference to 8 V releases it. See the [PWM control](../bdf/README.md#continuous-pwm-controllers),
-[junction curvature](../bdf/README.md#floating-mos-gates-and-nonlinear-ringing)
-and [six-winding comparison](../bdf/README.md#a-sinusoidal-transformer-can-ring-between-commutations).
+Changing the reference to 8 V releases it. See the [PWM control](../../docs/history/bdf.md#continuous-pwm-controllers),
+[junction curvature](../../docs/history/bdf.md#floating-mos-gates-and-nonlinear-ringing)
+and [six-winding comparison](../../docs/history/bdf.md#a-sinusoidal-transformer-can-ring-between-commutations).
 The MOS converters close with auto and BDF. Explicit trap and SDIRK2
 still fail on those four decks. Refinement runs allow more steps.
 At 100× tighter tolerances, case 06 stalled on the second gate ramp
@@ -110,7 +110,7 @@ experiments](../channel_fit/README.md) and [DC policy](../../docs/ports.md#if-th
 
 * **09 and 10.** The mixer stalls with `E_HB_NEWTON`. The amplifier
   returns `E_HB_ORDER`. Its order-11 iterate gave 28.69 mV against
-  68.99 mV in transient. [Restamping the projected voltages](../rf/README.md#does-a-concentrated-transient-spectrum-justify-a-small-voltage-basis)
+  68.99 mV in transient. [Restamping the projected voltages](../../docs/history/rf.md#does-a-concentrated-transient-spectrum-justify-a-small-voltage-basis)
   raises the amplifier's gate imbalance from 0.013 µA to 684 µA.
   Neither circuit has a validated HB answer at the requested orders.
   The runner checks successful controls with a different gate-current
@@ -121,6 +121,6 @@ experiments](../channel_fit/README.md) and [DC policy](../../docs/ports.md#if-th
   kick shows no sustained oscillation in those runs. Other periodic
   branches remain possible. See [shooting](../../docs/shooting.md).
 * **18.** The integral of a zero-mean signal is periodic for every
-  additive constant. The [HB equations](../rf/README.md#behavioral-sources)
+  additive constant. The [HB equations](../../docs/history/rf.md#behavioral-sources)
   now identify the free mean with `E_ANALYSIS`. Feedback from y into
   the integrator fixes it and gives magnitude 1/√(1+4π²) V.

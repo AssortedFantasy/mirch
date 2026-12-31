@@ -25,7 +25,7 @@ is sensitive. Both commands expect a new output path.
 - Use **Solo** to inspect a small signal hidden by another on the same
   scale. Toggle individual signals to change the vertical range.
 - For large runs, restrict the data at the source with
-  [`--trace-probe` or `--trace-window`](native.md#transient-steps-and-initial-state).
+  [`--trace-probe` or `--trace-window`](trace.md).
   Use `--only 'v(out)'` to select a named signal from a saved file.
   Repeat `--only` to select more signals. Each name must appear in each
   file, but different cases in a file can supply different signals.

@@ -68,7 +68,7 @@ The coarsest run passes a 20 ps budget for both measurements while
 choosing the wrong design. The test preserves this example without
 requiring a future solver to repeat the mistake.
 
-With [automatic BDF for current drive](../bdf/README.md#automatic-selection)
+With [automatic BDF for current drive](../../docs/transient.md#transient-steps-and-initial-state)
 the same check gave −0.172474 ps and −0.181271 ps at the two tighter
 settings. The larger individual timing errors were 0.440024 ps and
 0.073927 ps, respectively. On `7e7b02a` SDIRK2 gave 0.152956 ps and
@@ -223,7 +223,7 @@ every drive and changing to NPN must reverse that sign.
 At `f659a73` BDF and trap both failed Newton at the first ramp. Subtracting
 two rounded transit charges can bury the increment and shrinking the step
 amplifies that noise as a current. Bipolar networks with charge now use
-the [checked tangent integral](../bdf/README.md#tight-compact-ramps)
+the [checked tangent integral](../../docs/history/bdf.md#tight-compact-ramps)
 on short or stalled steps. Both ramp endpoints reached 1.15147 V and
 the rail recovered to 1.15019 V. For the first ramp, ngspice 47 Gear
 also gave 1.15147 V at 27 °C with a 0.2 ps ceiling and `reltol=1e-5`.

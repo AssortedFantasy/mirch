@@ -86,7 +86,7 @@ halves the crossover frequency. At 50 µS even the DC gain is only 0.5.
 Those two cases report `no_crossing_in_window`, so the command exits
 nonzero after reporting all six cases.
 
-The terminal shows the [band measurements](../tests/ac_band/README.md)
+The terminal shows the [band measurements](measure.md#measure-a-frequency-response)
 and their interpolation brackets. Add `--ask 'trace vm(out)'` to see the
 response at each sampled frequency as well. In JSON read reductions from
 `results` and the sampled trace from each entry in `sweep.points`.

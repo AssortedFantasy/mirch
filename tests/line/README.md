@@ -18,7 +18,7 @@ Rl b 0 100
 
 Expect 2/3 V, 1.55 ns and −1/150 A. Use `T1.z0=75` or `T1.td=830p` for a
 scripted edit. Operating point, [DC sweeps](../../docs/native.md#dc-source-sweeps), [AC](../ac/README.md),
-[harmonic balance](../rf/README.md#does-a-local-spur-cancel-at-the-supply)
+[harmonic balance](../../docs/history/rf.md#does-a-local-spur-cancel-at-the-supply)
 and transient `init=op` are supported. A nonzero bias initializes the entire line at DC.
 At DC the port voltages agree and the currents into the two ports sum to zero.
 The ideal model has neither dispersion nor attenuation in transit. Resolve
@@ -163,7 +163,7 @@ one nanosecond later. With a 2 ns stop, the default grid missed both
 at 0.6 and 1.6 ns both reached 0.9999974 V. A measurement time does
 not force an integration step. Refine `maxstep` below the fastest
 feature and check convergence as for other
-[behavioral sources](../../docs/native.md#behavioral-sources).
+[behavioral sources](../../docs/devices.md#behavioral-sources).
 
 ## How the transient works
 

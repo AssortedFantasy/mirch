@@ -112,7 +112,7 @@ error estimates are heuristic. Three failures motivated additional checks.
   Node-wise tolerances delayed the 100 mV crossing to 25.669 ns. Controlling
   differential curvature recovered 17.727527 ns, within 0.01 ps of the
   analytic crossing. At femtovolt imbalances even differential
-  curvature control can lose growth. The [startup check](../../tests/transient/README.md#nonlinear-startup-check)
+  curvature control can lose growth. The [startup check](../../docs/history/transient.md#nonlinear-startup-check)
   compares accepted voltages against an independent projected drive in
   eligible small circuits. It can report `E_GROWTH` even on a run that
   requests only an endpoint. The guard suite also changes a quiet load

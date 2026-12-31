@@ -146,7 +146,7 @@ at 9.13 and ended at 8.49 system-wide. Contention and affinity changed
 together.
 
 The combined solver used public revision `e0351bc` plus the
-[intrinsic Vds fix](../../models/bsim4/README.md#at-a-sourcedrain-reversal).
+[intrinsic Vds fix](../../docs/history/bsim4.md#at-a-sourcedrain-reversal).
 The shared x86-64 Linux host used GCC 13.3, default Makefile flags,
 Python 3.12.3 and ngspice 47 with KLU. Set `NGBUILD` as in the
 [model build](../../models/bsim4/README.md#build-and-run). Use a fresh

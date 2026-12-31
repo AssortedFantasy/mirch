@@ -20,7 +20,7 @@ a null fundamental, stream edits and short recording windows.
 
 ## What the calculation can resolve
 
-[Native `.four`](../../docs/native.md#harmonics-and-distortion) uses the
+[Native `.four`](../../docs/measure.md#harmonics-and-distortion) uses the
 sampled transient solver. During the last period it caps the step at
 1/64 of the highest harmonic's cycle. It integrates groups of up to
 three accepted intervals with four-point Gauss–Legendre quadrature

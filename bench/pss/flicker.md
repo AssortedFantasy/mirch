@@ -93,7 +93,7 @@ out/mirch bench/pss/reversal.cir --json
 
 The original replay stopped near 0.5 µs with `E_TIME_RESOLUTION`
 before noise evaluation. Reducing the sensing gain from 1 kΩ to 1 Ω
-let the same orbit close. With the [SDIRK2 reversal check](../../tests/transient/README.md#measuring-current-through-a-channel-reversal),
+let the same orbit close. With the [SDIRK2 reversal check](../../docs/history/transient.md#measuring-current-through-a-channel-reversal),
 the 1 kΩ replay now closes in two shooting iterations. The mean current
 of 4.405120 µA gives 4.405120 mV at the meter. This test covers the
 orbit and the independent voltage and current readings. Use the

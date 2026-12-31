@@ -8,6 +8,9 @@ source bytes and resume interrupted runs, see the [study runner](../tools/study.
 For SPICE `.step` declarations, [request the axes](step.md#schedule-your-own-cases)
 before selecting points, or run the entire grid with `out/mirch step DECK --json`.
 
+[Python API](python.md) · [Line protocol](#line-protocol) · [Run statistics](#run-statistics) ·
+[Records](#pass-a-run-to-another-engineer) · [Status and errors](errors.md)
+
 ## Change one width and return to the original
 
 ```sh
@@ -151,7 +154,7 @@ nonzero for failures and incomplete measurements. `--record` and
 equal to its start. Port and spectral noise commands default to the
 deck grid when no separate frequencies are requested.
 
-[AC reductions](../tests/ac_band/README.md) on a native grid appear once
+[AC reductions](measure.md#measure-a-frequency-response) on a native grid appear once
 in top-level `results` after a successful solve. Pointwise probes stay in
 `sweep.points[].results`. In Python, use `answer.value(name, unit)` for a
 reduction. The record marks each such query with its `reduction`.
@@ -826,6 +829,35 @@ CASE DECK [--experiment NAME] [NAME=VALUE ...] [--ask "MEASUREMENT" ...]
   formats. Other checked edits rebind the parsed program. See the
   [coupled-line experiment](../bench/session/README.md) for cost and accuracy.
 
+## Run statistics
+
+For a single ordinary solve, read these fields under `stats`. The
+[reporter](../src/main.cpp) omits many optional fields when inactive.
+Sweeps and specialist commands have their own summaries. A counter
+measures work in that method. Compare accuracy separately.
+
+| Fields | Interpretation |
+|---|---|
+| `method`, `dispatch`, `elaboration` | Selected solver, optional dispatch explanation and [binding path](#line-protocol) |
+| `original_unknowns`, `unknowns` | System size before and after top-level reduction |
+| `steps`, `rejected`, `newton` | Step, rejection and Newton iteration counts |
+| `solves`, `factors`, `factor_columns` | Linear solves, factorizations and columns factored |
+| `worst_backward_error`, `underflow_rows` | Largest reported linear backward error and rows affected by underflow |
+| `seconds`, `simulated_per_second` | Elapsed seconds from loading through measurement, and stop time divided by that duration when finite and positive. Excludes process launch and output. |
+| `profile`, `sampling`, `confirmed_at`, `jump_quadratures` | Optional timing breakdown and [per-result sampling evidence](#line-protocol) |
+| `extremum_at` | Map from measurement name to winning time in seconds for reported transient extrema |
+| `control`, `order_limit`, `peak_order`, `order_drops`, `scaled_residual` | Projected BDF control, order cap, highest order, order reductions and scaled residual |
+| `trap_restarts` | Trapezoidal restarts |
+| `dc_shunt_attempts`, `dc_supply_steps`, `dc_relaxations` | Attempted bias continuation stages |
+| `dc_floating`, `dc_stack_update_V`, `stack_gauge`, `stack_start` | Free stack nodes, exceptional stack correction in volts, gauge choice or assumed initial charge solution |
+| `nodeset`, `ic`, `prebias` | [Startup conditions](transient.md) and available clamp information |
+| `ac_references` | Local voltage reference nodes for floating AC components |
+| `regions`, `largest_region` | Counts by regional method and largest region size |
+| `hb_samples`, `hb_order_probe` | Harmonic balance sampling work and order comparison or reason unavailable |
+| `active_states`, `device_evals` | States retained and device evaluations on specialized paths |
+| `logic_pruned`, `logic_reused`, `logic_computed` | Local logic work skipped, reused or computed |
+| `feed_step`, `feed_ramps`, `feed_reused`, `feed_computed` | Feed path step in seconds, ramp count and reuse counters |
+
 ## Pass a run to another engineer
 
 ```sh
@@ -884,6 +916,12 @@ Ordinary runs omit the record.
 out/mirch --inspect examples/filter.mi --experiment charge --record-inputs
 out/mirch run examples/filter.mi --experiment charge --record-inputs
 ```
+
+The first command returns the unwrapped circuit with a record. Add
+`--json` explicitly to include `case`, `solve` and `status` on full
+inspection. Item and stream JSON inspections include these fields.
+On a run, combine `--json --explain` to keep the reply on stdout and
+send the method explanation as plain text to stderr.
 
 The [comparison tool](../bench/decision/README.md#when-a-file-changes-during-comparison)
 uses these fingerprints to catch edits between inspection and simulation.

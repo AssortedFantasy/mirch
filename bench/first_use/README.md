@@ -225,7 +225,7 @@ The old voltage-amplifier failure was visible at 100 nV on a steady
 48 V supply. After compensating the state, six 1 nV transconductor runs
 still failed on pulsed ±400 V and 800 V buses. A residual near 12.5 aA
 on a 1 TΩ load shifts the next output by 12.5 µV. The iterated solver now
-[checks that voltage error](../../tests/transient/README.md#floating-differential-amplifiers)
+[checks that voltage error](../../docs/history/transient.md#floating-differential-amplifiers)
 before accepting the step. Across this sweep the largest error at 2 and
 3 µs was 37 µV on the normalized 1 V scale. Signed input charge agreed
 with the RC solution within 184 ppm. These bounds apply to the specified

@@ -98,7 +98,7 @@ the independently reduced ODE. The solver uses its default step budget.
 python3 tests/seams/reference.py --bridge LSODA --rtol 1e-10 --k .999 --load 5 --compare out/mirch
 ```
 
-The [corrected winding steps](../bdf/README.md#inductors-and-trapezoidal-integration)
+The [corrected winding steps](../../docs/history/bdf.md#inductors-and-trapezoidal-integration)
 reduced accepted steps versus `24e5d0e` in these local runs. The old
 k = 0.999 comparison needed a higher limit to finish. The errors are
 sample RMS values, with identical observations in both runs.

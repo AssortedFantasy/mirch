@@ -75,7 +75,7 @@ BDF, typical GF180 drew 25.969 fC and TT SKY130 drew 10.914 fC over
 
 At `5787dac`, `--method auto` failed on SS/TT at 500 ps with a 21.2 pA
 body residual against a 5.0 pA limit. TT/TT failed with either input.
-Splitting the [body-junction charge integral at zero bias](../../models/bsim4/README.md#at-zero-body-junction-bias)
+Splitting the [body-junction charge integral at zero bias](../../docs/history/bsim4.md#at-zero-body-junction-bias)
 let both pass under the original limit. Across the six inverters, the
 default and BDF now differ by at most 0.035 fs in either crossing and
 1.18 aC in supply charge. The strict controls check scope and selection.

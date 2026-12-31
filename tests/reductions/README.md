@@ -38,7 +38,7 @@ The signed resistor average subtracts two nearly equal areas. Compensated
 summation cannot remove the error of interpolating a curved waveform.
 The tighter SDIRK2 settings still gave −5.02 pA by trapezoids. Using the
 capacitor's charge difference instead gave 145.0755 fA. The short
-[eligibility check](../../docs/native.md#measuring-ripple-heating-and-slew)
+[eligibility check](../../docs/measure.md#measuring-ripple-heating-and-slew)
 counts every pin at the shared node. A 1 kΩ shunt in a separate 1 V
 charging test changed the expected resistor and capacitor means to
 716.166 µA and 432.332 µA, respectively. Both remained distinct.

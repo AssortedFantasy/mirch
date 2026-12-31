@@ -162,7 +162,7 @@ the full array. Layout and mismatch can erase the entire benefit.
 A simulation can spend three iterations and two factorizations resolving
 a charge a tiny distance from its initial tangent. Can the previous
 step tell us how far the new tangent will miss? The
-[SDIRK predictor](../../tests/transient/README.md#predicting-curvature-on-compact-model-circuits)
+[SDIRK predictor](../../docs/history/transient.md#predicting-curvature-on-compact-model-circuits)
 uses that estimate only for an initial guess. The full compact laws
 still supply every residual, charge and derivative.
 
@@ -238,7 +238,7 @@ Absolute differences are rounded up. All eight voltages agreed within
 chain without help. Its `.nodeset` starts the rail and 32 inverter outputs
 at nominal logic levels and releases them before checking the final
 solution. Mirch gets no initial guesses from the test. The
-[retry and rollback rules](../../tests/dc/README.md#recovering-bias-after-a-failed-shunt-step)
+[retry and rollback rules](../../docs/history/dc.md#recovering-bias-after-a-failed-shunt-step)
 apply even when a Newton correction overflows in the 500-stage chain.
 
 The switching examples preserve short observation windows. A high first

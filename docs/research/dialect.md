@@ -1,5 +1,7 @@
 # Which RC deck is harder to misread?
 
+> Design study. For current syntax and diagnostics, see the [reference index](../README.md).
+
 A and B are the original proposals for the [native interface](../interface.md).
 The [native reader](../native.md) implements the positional form. C is an
 [executable design trial](../language.md). Each circuit has two copies of

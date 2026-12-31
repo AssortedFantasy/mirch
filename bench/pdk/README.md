@@ -38,7 +38,7 @@ At `0d0c0a0` 98 of 2,520 DC solves failed across 30 kit corners,
 −40/27/125 °C and references at 0, 1.8, 5, ±12 and ±48 V. A free node
 initially at system ground could put the entire bus voltage across a
 low-voltage device. Even the grounded SG13G2 stack could stall with
-[very small corrections](../../tests/dc/README.md#psp-with-external-stack-taps).
+[very small corrections](../../docs/history/dc.md#psp-with-external-stack-taps).
 After both fixes all 2,520 DC and 2,520 transient trials passed.
 The largest output difference from a grounded run was 11.1 pV at DC
 and 0.822 µV at the sampled transient times. For the 2,422 previously

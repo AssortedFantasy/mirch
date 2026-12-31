@@ -23,8 +23,8 @@ therefore does not imply all eleven circuits solved.
 |---|---|---|
 | 01–02 | [hold](hold.cir), [hold-rds](hold-rds.cir) | A smooth sine can trigger a false storage jump. Check both acquisitions and integrate the 50 fF hold current across the trap restart. |
 | 03 | [bridge](bridge.cir) | Transit time stores charge even with zero depletion capacitance. From 2.9 to 3 ms both paths turn off and the output must decay by exp(−0.5). |
-| 04 | [pass](pass.cir) | [Keep the gate and contact corrections coupled](../../dc/README.md#an-off-transmission-gate-driving-an-inverter) when freezing a small update breaks current balance. |
-| 05 | [shifter](shifter.cir) | [Recover the operating point](../../dc/README.md#releasing-a-stalled-bias-at-full-supply) at full supply. Check both branches after switching. |
+| 04 | [pass](pass.cir) | [Keep the gate and contact corrections coupled](../../../docs/history/dc.md#an-off-transmission-gate-driving-an-inverter) when freezing a small update breaks current balance. |
+| 05 | [shifter](shifter.cir) | [Recover the operating point](../../../docs/history/dc.md#releasing-a-stalled-bias-at-full-supply) at full supply. Check both branches after switching. |
 | 06, 10 | [oai](oai.cir), [nor](nor.cir) | **Unresolved** at 3.3 V. Inspect the PMOS body and repeat with explicit junction geometry. |
 | 07 | [pump](pump.cir) | Check the first three cycles. The [pump test](../pump.py) also checks charge balance and source–drain reversal. |
 | 08–09 | [carry](carry.cir), [ring](ring.cir) | Check both carry edges and exactly 22 rises and 23 falls through 0.9 V on the ring. These longer runs are opt-in. |
@@ -32,7 +32,7 @@ therefore does not imply all eleven circuits solved.
 
 The two 3.3 V stacks run into repeated Newton failures at about 12.09 ns
 and 5.300013 ns. The first failure starts **during** the input ramp.
-See the [one-device reduction](../../../models/bsim4/README.md#when-the-body-charge-turns-around)
+See the [one-device reduction](../../../docs/history/bsim4.md#when-the-body-charge-turns-around)
 for a charge minimum and a test independent of the transient integrator.
 Both original decks omit source and drain area and perimeter. As a control,
 give each junction a rectangular extension of 0.1 µm across the device width

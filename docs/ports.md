@@ -66,6 +66,10 @@ out/mirch ports tests/ports/line.cir --port tx,0,50 --port rx,0,50 \
     --band 1Meg 1G 301 --touchstone >out/line.ts
 ```
 
+Use `--touchstone` without `--json`. Neither `--record` nor
+`--record-inputs` can be combined with `--touchstone` or `--network`.
+Keep external network files alongside the deck for replay.
+
 `--touchstone` writes Touchstone 2.0 to standard output. Frequencies
 must increase. Keep the port order and polarities with the file. Check
 [an asymmetric two-port in scikit-rf](../tests/touchstone/README.md)
@@ -244,7 +248,7 @@ During a denominator order search, if the split reserves the highest
 frequency for validation, prefer the
 first qualifying order that can also predict the last two **training**
 frequencies when fitted without them. This helps detect poor extrapolation
-at a [sparse band edge](../tests/channel_fit/README.md#predicting-the-upper-band-edge).
+at a [sparse band edge](history/channel_fit.md#predicting-the-upper-band-edge).
 If no order in that group passes the extra test, use the lowest
 qualifying order in the group.
 Only then check every withheld entry against `--max-error`. Failure
@@ -330,7 +334,7 @@ endpoint search can rescue a fit whose training error is at most 10⁻⁷
 but whose extrapolated gain fails certification.
 The JSON field `endpoint_constraints` and netlist comment give the
 assumed limits before any reported gain scaling. A coarse approximation
-can [hide a gain peak](../tests/channel_fit/README.md#when-the-measurement-spans-less-than-one-octave).
+can [hide a gain peak](history/channel_fit.md#when-the-measurement-spans-less-than-one-octave).
 Before scaling, the constrained candidate must match the best training
 residual seen or reach 10⁻⁷. The same all-frequency passivity test
 and independent validation apply. These limits describe
@@ -339,7 +343,7 @@ unmeasured frequencies.
 
 For an equal-reference two-port spanning at most one octave of training
 data, automatic DC extrapolation can fit the
-[even and odd reflections](../tests/channel_fit/README.md#separate-poles-for-opposite-drives)
+[even and odd reflections](history/channel_fit.md#separate-poles-for-opposite-drives)
 independently. After removing known delays, the training data must have
 S11 = S22 and S12 = S21 to within 10⁻¹². Each mode can use up to 12
 poles. The modes and reconstructed matrix must meet the tighter of
@@ -381,7 +385,7 @@ fit alternates linear solves and weighting by the previous denominator.
 This single-pair option cannot recover a resonance missed by the measurement. Use a denser sweep if a
 narrow peak matters. For this model `gain_bound` gives the certified
 ceiling 1 + 10⁻¹², which may be loose. See the
-[series LC replay and gain test](../tests/channel_fit/README.md#can-a-vna-sweep-recover-a-resonance).
+[series LC replay and gain test](history/channel_fit.md#can-a-vna-sweep-recover-a-resonance).
 
 ### Several poles in one channel
 
@@ -400,10 +404,10 @@ Path("board.inc").write_text(board.subckt("board"))
 
 Each driven port adds up to four capacitor states in this example.
 Start with the lowest plausible order. In the
-[three-port diplexer](../tests/channel_fit/README.md#an-asymmetric-three-port-diplexer),
+[three-port diplexer](history/channel_fit.md#an-asymmetric-three-port-diplexer),
 order 14 fits the sampled band but violates passivity, order 15 passes
 and order 16 is unidentifiable. Check an independent sweep and the actual
-switching circuit. The [stability and passivity tests](../tests/channel_fit/README.md#several-modes-identified-together)
+switching circuit. The [stability and passivity tests](history/channel_fit.md#several-modes-identified-together)
 cover the fitted model at all frequencies. They cannot establish the
 true response between samples or discover unmeasured delays.
 
@@ -426,7 +430,7 @@ a distributed response with up to 80 states. It includes the measured
 output waves in the state basis to discourage large high-frequency gain
 and adds a small amount of frequency-dependent damping that preserves
 DC. The include file and `state_space.damping` in JSON report the
-[normalized damping parameter](../tests/channel_fit/README.md#distributed-multiports).
+[normalized damping parameter](history/channel_fit.md#distributed-multiports).
 It is already included in the matrices. Either path requires training
 error at most 10⁻⁷ before any permitted uniform gain reduction.
 
@@ -434,7 +438,7 @@ Measurement noise, missing resonances and weakly excited modes can
 prevent recovery. A quadratic energy inequality checked with exact
 integers certifies stability and the coherent gain bound of the emitted
 coefficients. Check the
-[derivation and independent star circuit](../tests/channel_fit/README.md#shared-states-from-frequency-differences)
+[derivation and independent star circuit](history/channel_fit.md#shared-states-from-frequency-differences)
 for the distinction between the certificate and sampled accuracy.
 
 For transient replay, set `maxstep` to resolve the fastest edge of
@@ -473,7 +477,7 @@ a positive definite inductance matrix and power-preserving port
 connections give a unit gain bound. The result is a possible circuit
 consistent with the samples. It cannot establish physical topology,
 propagation delay or out-of-band response. See the
-[recovery and reversal checks](../tests/channel_fit/README.md#recovering-a-repeated-section).
+[recovery and reversal checks](history/channel_fit.md#recovering-a-repeated-section).
 
 ### Measured DC and physical circuits
 
@@ -529,7 +533,7 @@ uses the DC estimate `dc_g_siemens`. Compare it with `band_g_siemens`
 from positive frequencies. Both estimates appear in the deck. The
 actual circuit must match DC within 10⁻¹² and meet `--max-error`
 on all training and withheld entries. Large fits can be expensive in
-transient. See the [trace checks](../tests/channel_fit/README.md#skin-loss-and-the-first-reflection).
+transient. See the [trace checks](history/channel_fit.md#skin-loss-and-the-first-reflection).
 
 ### A long uniform line measured as a two-port
 
@@ -546,7 +550,7 @@ out/mirch channel trace.s2p --ohms 50 50 --uniform-line 1e-9 \
 Use **three pins** in this mode, for example `Xtrace near far 0 channel`.
 The return is shared. Require equal real reference impedances, reciprocal
 end-symmetric DC and a measured or separately supplied DC matrix. A
-[synthetic 20 GHz replay](../tests/channel_fit/README.md#inferring-a-long-line)
+[synthetic 20 GHz replay](history/channel_fit.md#inferring-a-long-line)
 checks first arrival and a separate scattering grid.
 
 Start from a delay bound based on the trace length and dielectric.
@@ -604,11 +608,11 @@ mesh pass `min_sections=2*trace.sections` (a power of two). The reference in ohm
 defines the error comparison, without adding a termination.
 
 For nonlinear loads, delayed history can exhaust the step budget even
-with a few sections. If this happens, [try the lumped model](../tests/channel_fit/README.md#what-if-the-line-drives-a-clamp)
+with a few sections. If this happens, [try the lumped model](history/channel_fit.md#what-if-the-line-drives-a-clamp)
 and check its bandwidth against the actual edge.
 
 A small sampled error through 1 GHz can still hide a 36 mV
-[early signal](../tests/channel_fit/README.md#can-the-receiver-switch-before-flight)
+[early signal](history/channel_fit.md#can-the-receiver-switch-before-flight)
 on a 100 ps edge. Increase `max_hz` and tighten `max_error` to check
 the decision.
 

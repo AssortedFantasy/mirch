@@ -226,7 +226,8 @@ can agree on the entire sampled frequency grid. Compare fitting the delay
 explicitly with fitting all of the response by poles. Select one extra
 frequency that distinguishes the two hypotheses despite measurement
 error. State the range of delays assumed and test a passive load that
-reflects the signal back through the fit.
+reflects the signal back through the fit. Compare the [channel checks](../tests/channel_fit/README.md)
+and the [early arrival case](history/channel_fit.md#can-the-receiver-switch-before-flight).
 
 ## Power and heat
 
@@ -237,7 +238,9 @@ Estimate growth of a tiny temperature difference from the linearized
 thermal equations. Compare with tracing equilibria as the ballast changes.
 Move toward the boundary where the crossing recedes beyond the original
 run. Can you separate delayed overload from an imbalance that never grows
-large enough under this model?
+large enough under this model? The [linear growth check](../tests/transient/README.md#error-controls-and-failure-cases)
+can return `E_GROWTH` for a disagreement with modal evolution. Its
+small linear scope excludes the nonlinear thermal example here.
 
 ### Q17 Which cycle can you afford to skip?
 
@@ -283,7 +286,8 @@ falls between phase samples. Give the transistor two conduction intervals,
 one broad enough to sample and one easy to miss. Compare adaptive phase
 integration with solving explicitly for conduction boundaries. Rotate
 the input phases and check the complex spur against independent integration
-over the conducting arcs.
+over the conducting arcs. The [order check](../tests/rf/README.md#does-the-requested-spur-move-with-harmonic-order)
+can reject a truncated solution with `E_HB_ORDER`. What could both orders miss?
 
 ### Q22 Can a periodic answer be physically unreachable?
 

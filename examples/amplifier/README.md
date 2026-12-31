@@ -14,7 +14,7 @@ out/mirch run examples/amplifier/follower.cir Rload.r=1k Cload.c=2.2n
 ```
 
 The [original model](amp.inc) uses conventional linear [F and H
-sources](../../docs/native.md#current-controlled-sources). Pins are
+sources](../../docs/devices.md#current-controlled-sources). Pins are
 noninverting input, inverting input, positive supply, negative supply
 and output. The [fixture](follower.inc) closes unity feedback, drives
 through 1 kΩ, and holds the supplies at ±2.5 V. The
