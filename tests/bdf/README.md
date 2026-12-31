@@ -1136,6 +1136,13 @@ With the channel off and diode moved to the fixed rail, Cgd draws
 20 mA during a rise. The parallel RLC response predicts 9.81353169 V
 at 60 ns and BDF agrees within 0.1 µV. Removing Cgd leaves Cgs
 charging through the driver and the original output at 10 V.
+The PMOS counterpart in Zepto Z1-01 drove the absolute gate near zero
+while Vgs was near −10 V. At 640 ns on `d643c49`, rounding the gate
+minus the rail repeatedly lost the next correction. Multiplication
+by C/h made that a large displacement current. BDF now includes the
+subtraction remainder in the compensated Newton correction and keeps
+the original KVL and KCL acceptance tests. With Vgs reversed the gate
+area is −11.8 µV·s. The channel-off RLC test gives the same dip.
 The voltage checks do not establish one-sided branch currents at a knee.
 
 In Yocto 28 on `9b484b9`, SDIRK2 needed 6,181,662 steps to reach

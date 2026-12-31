@@ -962,7 +962,8 @@ class BDF {
     bool project_sine = false, nonlinear_sensor = false;
     vector<bool> sensors;
     vector<const Device*> return_controls;
-    vector<int> constraints, behavior_constraints;
+    vector<int> constraints;
+    vector<const Device*> behavior_constraints;
     const bool winding_only = winding_storage_only(c);
     vector<int> algebraic_kcl;
     WindingKCL branch_kcl = winding_branch_kcl(c);
@@ -1520,7 +1521,7 @@ class BDF {
             // Trap must not feed it back as fictitious displacement current.
             for (const auto& drop : cmg_drops) history[drop.row]=0;
 #endif
-            for (int i : behavior_constraints) history[i]=0;
+            for (auto d : behavior_constraints) history[d->branch]=0;
             branch_kcl.clear_rows(history);
             linear.balance_floating(history);
         }
@@ -1651,6 +1652,13 @@ class BDF {
             if (average && pass>0) {
                 for (int i=0; i<int(refined.size()); ++i) rhs[i]+=refined[i];
                 for (auto [i,j,v] : sys.df) rhs[i]-=v*tail[j];
+                // The voltage-law stamp forms (Vp - Vn) - output. A
+                // floating driver near a rail can lose the whole gate
+                // update in the first subtraction. Recover its low part
+                // too, or C/h turns the same lost bits into a fresh
+                // displacement-current correction at every iteration.
+                for (auto d : behavior_constraints)
+                    rhs[d->branch]-=detail::DoubleDouble::sum(get(x,d->pin[0]),-get(x,d->pin[1])).lo;
             }
             // A one-tick step at high bias can have identical rounded
             // endpoint voltages while charging a capacitor. Apply KVL to
@@ -1766,7 +1774,7 @@ class BDF {
             // rounded KVL residual divided by a small contact resistance
             // is not a current defect.
             for (int i : constraints) rhs[i]=0;
-            for (int i : behavior_constraints) rhs[i]=0;
+            for (auto d : behavior_constraints) rhs[d->branch]=0;
             branch_kcl.clear_rows(rhs);
             driven_kcl.clear(rhs);
             if (gate_bias.charged_winding()) for (int i : algebraic_kcl) rhs[i]=0;
@@ -2247,7 +2255,7 @@ public:
                     // idt or ddt has its storage on a separate state row.
                     // Keep the KVL residual out of trap history and the
                     // restart defect, while checking it in every solve.
-                    if (d.branch>=0) behavior_constraints.push_back(d.branch);
+                    if (d.branch>=0) behavior_constraints.push_back(&d);
                     for (auto& state : law->states)
                         implicit_rate |= state.differentiate && !state.prescribed;
                 }

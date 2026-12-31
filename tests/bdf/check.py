@@ -1501,6 +1501,27 @@ omega = math.sqrt(1/(10e-6*cap) - decay**2)
 dip = .02*math.exp(-decay*10e-9)*math.sin(omega*10e-9)/(omega*cap)
 check(run(linear_gate), "dip", 10-dip, 1e-7)
 
+# High-side PMOS. The falling carrier leaves the clamp with the gate
+# near 0 V but Vgs near -10 V. Rounding that subtraction can swamp
+# displacement-current corrections on a single time tick.
+def high_side(deck):
+    return (deck.replace("nmos", "pmos").replace("vto=", "vto=-")
+            .replace("Bdrive gate x v=10", "Bdrive gate rail v=-10")
+            .replace("M1 rail gate x x", "M1 x gate rail rail")
+            .replace("v(gate,x)", "v(gate,rail)"))
+
+
+for cgd in ("20p", "0"):
+    row = run(high_side(clipped_gate).replace("cgd=20p", f"cgd={cgd}"), "tran.method=bdf")
+    for key, value in (("rise", -.01), ("high", -10), ("fall", -9.99), ("low", 0)):
+        check(row, key, value, 1e-8)
+    check(row, "area", -2*590e-9*10, 1e-14)
+    if cgd == "0":
+        for key in ("dip", "peak"):
+            check(row, key, 10, 1e-10)
+# The opposite polarity and swapped pins still draw 20 mA from x.
+check(run(high_side(linear_gate)), "dip", 10-dip, 1e-7)
+
 
 # With no trigger the DC solution is constant, even on the unstable
 # middle branch of the comparator. A 1 mV input ramp selects a side.
