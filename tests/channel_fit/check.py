@@ -469,6 +469,41 @@ def automatic_order(path):
     return worst
 
 
+def anchored_endpoints(path):
+    from mirch.channel import _narrow_model
+
+    # A 2 pF shunt has unit reflection magnitude. Exercise endpoint
+    # recovery directly since the ordinary one-pole fit can also pass.
+    rows = []
+    for f in (0., 1e9, 1.25e9, 1.5e9, 1.75e9, 2e9):
+        q = 1j*math.tau*f*50*2e-12
+        rows.append((f, ((1-q)/(1+q),)))
+    _, error, bound, scale, ends = _narrow_model(rows, (1.,), .001, (50.,), .001)
+    assert ends == ("anchor", "short") and error < 1e-12
+    assert bound <= 1+1e-12 and scale == 1.
+
+    # A 50 ohm resistor with 1 pF at each end. Even drives see just
+    # the shunt, odd drives also see 25 ohms to virtual ground.
+    def pi(s):
+        q = 50*s*1e-12
+        even, odd = (1-q)/(1+q), (-1-q)/(3+q)
+        r, t = (even+odd)/2, (even-odd)/2
+        return r, t, t, r
+
+    grid = [i*1e6 for i in range(25)]
+    write(path, grid, (50,), pi)
+    options = dict(mirch=EXE, ohms=(50, 50), delays_s=(0, 0), max_error=1e-4)
+    fit = fit_touchstone(path, **options)
+    assert fit.fit_error < 1e-12 and fit.validation_error < 1e-12
+    assert fit.gain_bound <= 1+1e-12 and fit.gain_scale == 1.
+    assert max(abs(x-y) for x, y in zip(sum(fit.dc_s, ()), pi(0))) < 1e-15
+    deck = fit.subckt("wire") + "Xfit n1 0 n2 0 wire\n"
+    for f, row in ports(deck, fit.ohms, "--linear", "0.5Meg", "23.5Meg", "24"):
+        assert max(abs(x-y) for x, y in zip(sum(row, []), pi(1j*math.tau*f))) < 1e-12
+    write(path, grid, (50,), lambda s: (0,)*4 if s.imag == math.tau*grid[1] else pi(s))
+    refuse("withheld", fit_touchstone, path, **options)
+
+
 def narrow_sweeps(path):
     # Two quartz-like series arms with parallel feedthrough capacitance
     # and one shunt capacitor. Normalize the series Z and shunt Y by 50 Ω.
@@ -538,6 +573,8 @@ def narrow_sweeps(path):
     for limit in (1e-6, .03):
         refuse("gain exceeds", fit_touchstone, path, dc="extrapolate",
                **dict(options, max_error=limit))
+    write(path, [0., *crystal_grid], (50,), active)
+    refuse("gain exceeds", fit_touchstone, path, **options)
     return worst
 
 
@@ -1286,6 +1323,7 @@ with TemporaryDirectory() as folder:
     high = high_order(path)
     split = diplexer(path.with_suffix(".s3p"))
     symmetric = reflection_modes(path)
+    anchored_endpoints(path)
     narrow = narrow_sweeps(path)
     two_poles(path)
     crossing(path.with_suffix(".s4p"))

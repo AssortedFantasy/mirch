@@ -321,10 +321,13 @@ fits a free real intercept per transfer. The generated subcircuit records
 the measured band and DC source. A supplied matrix cannot override a
 measured DC point.
 
-On a training grid spanning at most one octave, the automatic search can
-also try open or shorted ports at DC and infinite frequency if the free
-fit fails. These constraints remove two poorly determined numerator
-coefficients per transfer. A supplied DC matrix always stays fixed.
+If the positive training frequencies span at most one octave, the
+automatic search can also try open or shorted ports at infinite frequency
+when the free fit fails. Measured or supplied DC always stays fixed.
+With extrapolated DC, the search tries open or shorted ports at DC too.
+Even a wider sweep can lie far below a pole. With known DC, the same
+endpoint search can rescue a fit whose training error is at most 10⁻⁷
+but whose extrapolated gain fails certification.
 The JSON field `endpoint_constraints` and netlist comment give the
 assumed limits before any reported gain scaling. A coarse approximation
 can [hide a gain peak](../tests/channel_fit/README.md#when-the-measurement-spans-less-than-one-octave).

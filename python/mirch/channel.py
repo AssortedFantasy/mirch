@@ -600,19 +600,29 @@ def _certified(model, error, training, anchor, limit, z):
     return model, _checked_error(training, model, limit, "fit"), bound, scale
 
 
+def _narrow_band(training):
+    # DC fixes the intercept but says nothing about the positive sweep's span.
+    first = training[0][0] or training[1][0]
+    return training[-1][0] <= 2*first
+
+
 def _narrow_model(training, anchor, limit, z, closest):
     # In a narrow sweep the samples may resolve the resonance but
     # leave the polynomial's constant and leading terms ill-conditioned.
     # Try common limiting networks (open or shorted ports). Compare
     # training residuals only. Keep any independent DC anchor intact.
-    if training[-1][0] > 2*training[0][0]:
+    # Even a wider sweep can lie far below the first pole. If we have
+    # a DC anchor and a close but uncertified fit, a fixed leading
+    # coefficient can recover a passive fit without scaling the DC.
+    if not _narrow_band(training) and (anchor is None or closest > _MAX_LOSS):
         return None
     n = len(z)
     limits = [(name, tuple(sign if i == j else 0. for i in range(n) for j in range(n)))
               for name, sign in (("open", 1.), ("short", -1.))]
     origins = [("anchor", anchor)] if anchor is not None else limits
     best = None
-    for order in range(2, min(len(training), _INITIAL_ORDER_LIMIT+1)):
+    first = 1 if anchor is not None else 2
+    for order in range(first, min(len(training), _INITIAL_ORDER_LIMIT+1)):
         for dc_name, dc in origins:
             for end_name, end in limits:
                 try:
@@ -643,7 +653,7 @@ def _default_model(training, anchor, limit, z, upper_gap, *, previous_failure=No
     first, last = 1, _INITIAL_ORDER_LIMIT
     if previous_failure is not None:
         first, last = _INITIAL_ORDER_LIMIT+1, _MAX_ORDER
-    closest = limit
+    closest = math.inf
     for order in range(first, min(len(training), last+1)):
         try:
             model = _candidate(training, anchor, order)
@@ -860,7 +870,7 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
         # otherwise. Also avoid the per-transfer order sweep on many ports.
         modal = None
         prefer_shared = len(z) >= 4
-        if len(z) == 2 and z[0] == z[1] and training[-1][0] <= 2*training[0][0]:
+        if len(z) == 2 and z[0] == z[1] and _narrow_band(training):
             prefer_shared = any(max(abs(a-d), abs(b-c)) > 1e-12
                                 for _, (a, b, c, d) in training)
             if not prefer_shared and anchor is None:
