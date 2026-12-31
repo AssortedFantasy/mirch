@@ -69,6 +69,11 @@ On a 1 V rail a single binary64 spacing across 1 µΩ is 222 pA. On
 a quiet plateau the charging current can be smaller. For a DC start
 with fixed storage, Mirch can solve a short resistor's current directly
 between two capacitive nodes or from a supply to a capacitive node.
+A supply link to a transistor terminal can carry a small conduction
+or junction current even without an explicit capacitor there. The
+same current representation applies to these links and to switches.
+A switch uses its lower resistance for screening. The solver and
+drop probes follow its actual latched resistance through each event.
 A floating voltage source fixes only a difference. Its terminals can
 still carry displacement current. A loop of strong contacts or ideal DC
 constraints needs an independent loop balance and stays on the nodal path.
@@ -91,6 +96,16 @@ two real poles. At revision `e989348` the 1 µΩ case failed KCL near
 2.007 ns. At 10⁻¹⁶ Ω the 500 ps drop is about 9.18 × 10⁻²⁰ V.
 The original [rounding refusal](../dc/README.md) still applies when a
 contact cannot be represented in the chosen coordinates.
+
+On `d643c49` the Zepto Z3-13 MOS1 and BJT supply links stalled near
+5 pA residual current. At 100 V and 1 mΩ, one binary64 spacing is
+14.2 pA. The [transistor test](check.py) checks charge balance over
+10 ns and reverses each contact. For Zepto Z3-08 a 10 µΩ switch
+feeding a [BSIM4 inverter](compact_feedback.py) stalled on the same
+rounding floor. Run `python3 tests/transient/compact_feedback.py out/mirch-models`
+after `make models`. The [switched RC test](../switch/check.py) independently
+checks a finite charge transient one time constant after closure and
+the voltage and leakage current after opening.
 
 ## Profile a transient
 

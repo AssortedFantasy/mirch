@@ -6,7 +6,7 @@
 namespace mirch {
 
 // Voltage probes bound to a lifted resistance read its solved current.
-struct ContactDrop { size_t query; int branch; double ohms; };
+struct ContactDrop { size_t query; const Device* device; double sign; };
 vector<ContactDrop> contact_drops(const Circuit&);
 
 class Meter {
@@ -67,8 +67,8 @@ class Meter {
         bool unresolved = false;
         double stage_mean = 0;
         // Direct contact drop recovered as signed R times the solved current.
-        int contact = -1;
-        double ohms = 0;
+        const Device* contact = nullptr;
+        double sign = 0;
     };
     vector<Arrival> arrivals;
     // Only a settling request needs to retain the current valid suffix.
@@ -97,7 +97,7 @@ public:
     explicit Meter(const Circuit&, struct Stats* = nullptr, const vector<int>& trace = {});
     ~Meter();
     // Lifted voltage probes read the resistor current, not two node voltages.
-    bool lifted(size_t query) const { return arrivals[query].contact >= 0; }
+    bool lifted(size_t query) const { return arrivals[query].contact != nullptr; }
     void observe(const MosSamples& samples) { mos = &samples; }
     // Optional stage means replace trapezoids for complete branch-current integrals.
     // When the meter is the sole consumer, intermediate samples of

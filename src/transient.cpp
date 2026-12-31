@@ -301,7 +301,7 @@ class Integrator {
                 if (i >= 0)
                     tests[i] = std::max(tests[i], integral ? ContactTest::Integral : ContactTest::Sample);
             }
-            for (auto probe : contact_drops(c)) tests[probe.branch] = ContactTest::Sample;
+            for (auto probe : contact_drops(c)) tests[probe.device->branch] = ContactTest::Sample;
         }
         struct Link { int count = 0, branches[2]{}; };
         vector<Link> nodes(c.nodes);

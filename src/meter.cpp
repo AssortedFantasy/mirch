@@ -362,7 +362,8 @@ vector<ContactDrop> contact_drops(const Circuit& c) {
             int p = shorts.find(q.index+1), n = shorts.find(q.negative+1);
             bool forward = a == p && b == n;
             if (!forward && !(a == n && b == p)) continue;
-            probes.push_back({j, d.branch, forward ? d.value : -d.value});
+            // A relay changes resistance after the meter is bound.
+            probes.push_back({j, &d, forward ? 1. : -1.});
         }
     }
     return probes;
@@ -382,14 +383,14 @@ Meter::Meter(const Circuit& c, Stats* stats, const vector<int>& trace)
     vector<bool> traced(last.size());
     for (int i : trace) traced.at(i) = true;
     std::map<std::pair<int,int>,size_t> channels;
-    for (auto [j,branch,ohms] : contact_drops(c)) {
-        arrivals[j].contact = branch;
-        arrivals[j].ohms = ohms;
+    for (auto [j,device,sign] : contact_drops(c)) {
+        arrivals[j].contact = device;
+        arrivals[j].sign = sign;
     }
     results.reserve(last.size());
     for (const auto& q : c.queries) {
         const size_t j = results.size();
-        if (q.metric == Metric::Value && q.device_current < 0 && arrivals[j].contact < 0 && !traced[j]) {
+        if (q.metric == Metric::Value && q.device_current < 0 && !arrivals[j].contact && !traced[j]) {
             auto [pos,added] = channels.try_emplace({q.index,q.negative},strobes.size());
             if (added) strobes.emplace_back();
             strobes[pos->second].queries.push_back(j);
@@ -606,8 +607,8 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             if (time < 0) power->left = power->right;
             y = power->right.watts();
             if (!std::isfinite(y)) throw Error("E_TRACE", "Nonfinite power sample for " + q.name);
-        } else if (arrivals[j].contact >= 0) {
-            y = arrivals[j].ohms * x[arrivals[j].contact] + circuit.offset(q.index,q.negative);
+        } else if (auto contact = arrivals[j].contact) {
+            y = arrivals[j].sign * contact->value * x[contact->branch] + circuit.offset(q.index,q.negative);
             if (!std::isfinite(y)) throw Error("E_TRACE", "Nonfinite sample for " + q.name);
         } else if (mos && q.device_current >= 0 && mos_drain(circuit.devices[q.device_current])) {
             y = mos->current(circuit.devices[q.device_current])[0]/q.current_copies;

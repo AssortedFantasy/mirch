@@ -64,6 +64,36 @@ with tempfile.TemporaryDirectory() as tmp:
         close(row, "on", a, 1e-14)
         close(row, "off", b, 1e-14)
 
+# 10 microohms closes onto a capacitor at 1.5 ps and opens at 4.5 ps.
+# The same drop probe must follow both values of the latched resistance.
+fast = """.model relay sw vt=.5 ron=10u roff=1G
+Vdd dd 0 1.2
+Ven en 0 pulse(0 1 1p 1p 1p 2p 50n)
+S1 dd x en 0 relay
+Cload x 0 5p
+Rload x 0 1k
+.tran to=10p rtol=1e-5
+.measure before v(dd,x) at=1p
+.measure edge v(dd,x) at=1.50005p
+.measure on v(x,dd) at=3p
+.measure supply i(S1) at=3p
+.measure after v(dd,x) at=8p
+.measure off i(S1) at=8p
+"""
+closed = 1.2/(1+1e-5/1e3)
+opened = 1.2/(1+1e9/1e3)
+edge = closed + (opened-closed)*math.exp(-5e-17*(1/1e-5+1/1e3)/5e-12)
+after = opened + (closed-opened)*math.exp(-3.5e-12*(1/1e9+1/1e3)/5e-12)
+for method in ("bdf", "sdirk2"):
+    row = run(fast, overrides=("tran.method="+method,))
+    close(row, "before", 1.2-opened, 1e-12)
+    close(row, "edge", 1.2-edge, 1e-5)
+    close(row, "on", -1e-5*closed/1e3, 1e-16)
+    close(row, "supply", closed/1e3, 1e-11)
+    close(row, "after", 1.2-after, 2e-8)
+    close(row, "off", (1.2-after)/1e9, 2e-17)
+
+
 # The natural first step would cross both events. Retrying at the earlier
 # event must leave the other latch off. The 2 V common mode cancels.
 ramp = """Vrail supply 0 1

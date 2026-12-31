@@ -178,6 +178,49 @@ Cb b 0 1p
     assert split["error"]["code"] == "E_RESIDUAL", split
 
 
+def transistor_feed():
+    # Neither the drain nor the collector has an external capacitor.
+    # At 100 V one binary64 step across 1 mOhm is about 14 pA.
+    for mos in (True, False):
+        load = """.model pass nmos (level=1 vto=.4 kp=200u lambda=.05)
+M1 d in out 0 pass w=2u l=1u""" if mos else """.model pass npn (is=1e-15 bf=100 cje=2p cjc=1p)
+Rb in b 10k
+Q1 d b out pass"""
+        for pins, sign in (("rail d", 1), ("d rail", -1)):
+            row = run(f"""Vdd rail 0 100
+Rfeed {pins} 1m
+Vin in 0 pwl(0 0 1n {5 if mos else 2} 10n {5 if mos else 2})
+{load}
+Rload out 0 1k
+Cload out 0 10p
+.tran to=10n rtol=1e-5
+.measure out v(out) at=10n
+.measure drop v(rail,d) at=10n
+.measure feed i(Rfeed) at=10n
+.measure draw i(Vdd) at=10n
+.measure charge i(Vdd) integral
+.measure control i(Vin) integral
+.measure area v(out) integral
+""")
+            assert row["stats"]["method"] == "bdf", row
+            values = {k: v["value"] for k, v in row["results"].items()}
+            amps = -values["draw"]
+            close(row, "feed", sign*amps, 1e-12)
+            close(row, "drop", 1e-3*amps, 1e-15)
+            # All transistor terminal currents cancel, including
+            # displacement. The two sources must supply R and C.
+            charge = 1e-3*values["area"] + 10e-12*values["out"]
+            close(row, "charge", -charge-values["control"], 1e-5*charge)
+            if mos:
+                vds = 100-values["drop"]-values["out"]
+                over = 5-values["out"]-.4
+                assert 0 < over < vds, values
+                close(row, "draw", -200e-6*over**2*(1+.05*vds), 1e-12)
+            else:
+                # At 10 ns the rising base is still charging Cbc.
+                assert amps < 0 and .08 < values["out"] < .09, values
+
+
 def driven():
     # The inactive channel contributes its Miller capacitance. Subtract
     # the two KCL rows to obtain 3 ns d' + d = Vin, with d(0) = 0.
@@ -944,6 +987,7 @@ if __name__ == "__main__":
         differential(generic=False)
         high_side()
         contact_current()
+        transistor_feed()
         driven()
         quiet_feedback()
         contact_corner()

@@ -103,10 +103,13 @@ std::unique_ptr<Circuit> contact_currents(const Circuit& c) {
     // terminals at the supply, against the absolute current tolerance.
     double roundoff = (controlled ? 128 : 8)*std::numeric_limits<double>::epsilon()*scale;
     auto candidate = [&](const Device& d) {
-        return d.kind == Kind::R && d.pin[0] >= 0 && d.pin[1] >= 0 &&
-            d.pin[0] != d.pin[1] && d.branch < 0 &&
-            ((compact && d.value <= 1e-3) ||
-             roundoff / d.value > 1e-3 * c.opt.atol);
+        if (d.kind != Kind::R && d.kind != Kind::Switch) return false;
+        // A relay is stamped as a resistor in both states. Allocate
+        // the branch once so all event projections use the same basis.
+        double r = d.kind == Kind::Switch ?
+            std::min(d.model.relay->ron,d.model.relay->roff) : d.value;
+        return d.pin[0] >= 0 && d.pin[1] >= 0 && d.pin[0] != d.pin[1] && d.branch < 0 &&
+            ((compact && r <= 1e-3) || roundoff / r > 1e-3 * c.opt.atol);
     };
     if (std::none_of(c.devices.begin(), c.devices.end(), candidate)) return {};
     NodeGroups fixed(c.nodes+1);
@@ -116,7 +119,8 @@ std::unique_ptr<Circuit> contact_currents(const Circuit& c) {
         case Kind::V:
             fixed.join(d.pin[0]+1,d.pin[1]+1);
             break;
-        case Kind::I: case Kind::R: case Kind::K: case Kind::G: case Kind::D: break;
+        case Kind::I: case Kind::R: case Kind::K: case Kind::G: case Kind::D:
+        case Kind::NPN: case Kind::PNP: case Kind::Switch: break;
         case Kind::NMOS: case Kind::PMOS:
             if (!compact && d.model.level != 1) return {};
             break;
@@ -136,10 +140,16 @@ std::unique_ptr<Circuit> contact_currents(const Circuit& c) {
         int a=fixed.find(d.pin[0]+1), b=fixed.find(d.pin[1]+1);
         if (a!=b) storage[a]=storage[b]=true;
     }
+    // A transistor supply terminal can have a small channel or
+    // junction current even without any explicit storage at the pin.
+    vector<bool> terminal(compact ? 0 : c.nodes+1);
+    if (!compact) for (const auto& d : c.devices)
+        if (d.kind==Kind::NMOS || d.kind==Kind::PMOS || d.kind==Kind::NPN || d.kind==Kind::PNP)
+            for (int i : d.pin) terminal[fixed.find(i+1)]=true;
     auto lift = [&](const Device& d) {
         int a=fixed.find(d.pin[0]+1), b=fixed.find(d.pin[1]+1);
         if (a==b) return false;
-        if (!a || !b) return compact || storage[a ? a : b];
+        if (!a || !b) return compact || storage[a ? a : b] || terminal[a ? a : b];
         return !compact && storage[a] && storage[b];
     };
     // A loop needs an independent voltage balance around the loop.

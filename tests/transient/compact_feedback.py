@@ -418,6 +418,29 @@ Cout out 0 20f
             assert math.isclose(v["width"], expected, rel_tol=1e-5), v
 
 
+def switched_contact():
+    # The inverter is biased high at the gate even with the relay
+    # open. A change of resistance alone must leave it there.
+    deck = """.model n nmos (level=54 version=4.8.3 vth0=.4 u0=.05)
+.model p pmos (level=54 version=4.8.3 vth0=-.4 u0=.02)
+.model relay sw vt=.5 vh=.02 ron=10u roff=1G
+Vdd dd 0 1.2
+Ven en 0 pulse(0 1 20p .5p .5p 50p 150p)
+Vin a 0 1.2
+S1 a g en 0 relay
+Cg g 0 5f
+Mn out g 0 0 n w=1u l=180n
+Mp out g dd dd p w=2u l=180n
+Cout out 0 10f
+.tran to=100p maxstep=1p method=bdf rtol=1e-5
+.measure gate v(g) at=50p
+.measure low v(out) at=50p
+"""
+    row = run(deck, "--generic")
+    assert abs(row["results"]["gate"]["value"]-1.2) < 1e-8, row
+    assert abs(row["results"]["low"]["value"]) < 1e-8, row
+
+
 def contact_samples():
     # The separate biased device enables compact contact handling.
     # The linear RC path has an independent exact current. A 1 V
@@ -524,5 +547,6 @@ behavioral_gate()
 sharp_comparator()
 floating_package(.4)
 floating_package(0)
+switched_contact()
 contact_samples()
 reversal()
