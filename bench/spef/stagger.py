@@ -46,7 +46,9 @@ def extract(args, ohms):
         lines.extend([f"*D_NET d{i} {60+90*len(neighbors)}", "*CONN", f"*P a{i} I",
                       f"*P y{i} O", "*CAP"])
         for j in range(1, m+1):
-            lines.append(f"{j} {node(i,j)} {60/m}")
+            lines.append(f"{j} {node(i,j)} {(30 if args.plates else 60)/m}")
+            if args.plates:
+                lines.append(f"{3*m+j} {node(i,j)} ext{i} {30/m}")
             for k, u in enumerate(neighbors, 1):
                 lines.append(f"{k*m+j} {node(i,j)} {node(u,j)} {90/m}")
         lines.append("*RES")
@@ -55,6 +57,9 @@ def extract(args, ohms):
             if args.mesh and j > 2 and j%4 == 3:
                 lines.append(f"{m+j} {node(i,j-2)} {node(i,j)} {2*r}")
         lines.append("*END")
+    if args.plates:
+        for i in range(n):
+            lines.extend([f"*D_NET ext{i} 30", "*CONN", f"*P ext{i} I", "*END"])
     return "\n".join(lines)+"\n"
 
 
@@ -63,7 +68,10 @@ def circuit(args, wire, ohms, edges, samples):
     rows = [wire.subckt(), wire.instance(pins)]
     for i, (t, width, sign) in enumerate(edges):
         lo, hi = int(sign < 0), int(sign > 0)
-        if args.current:
+        if args.plates:
+            rows.append(f"V{i} a{i} 0 0")
+            name = f"Vx{i} ext{i} 0"
+        elif args.current:
             rows.append(f"V{i} a{i} 0 0")
             name = f"I{i} 0 y{i}"
             lo, hi = (x/(args.sections*ohms[i]) for x in (lo, hi))
@@ -101,6 +109,10 @@ def predict(args, ohms, edges, samples):
     longitudinal = v[-1]*(v[-1]/m if args.current else v[0])/conductance
     # Other lanes' initial DC offsets cannot reach the quiet line.
     assert abs(longitudinal.sum()-(np.linalg.inv(g)[-1, -1]/m if args.current else 1)) < 1e-9
+    if args.plates:
+        # Momentary divider when a remote plate moves. C^-1 is the
+        # transverse eigenvector transform weighted by 1/tau.
+        longitudinal = v[-1]*v.sum(axis=0)
     expected = []
     for t in samples:
         value = 0.
@@ -110,7 +122,11 @@ def predict(args, ohms, edges, samples):
             ramp = min(t-start, width)
             lag = -np.expm1(-rates*ramp)/(rates*ramp)*np.exp(-rates*(t-start-ramp))
             weight = u[probe]*u[i]*root[probe]/root[i]
-            value += sign*ramp/width*((weight @ (1-lag)) @ longitudinal)
+            if args.plates:
+                coupling = weight*root[i]**2*(30/m)/tau
+                value += sign*ramp/width*((coupling @ lag) @ longitudinal)
+            else:
+                value += sign*ramp/width*((weight @ (1-lag)) @ longitudinal)
         expected.append(value)
     return np.array(expected)
 
@@ -121,7 +137,9 @@ def main():
     cli.add_argument("sections", type=int)
     cli.add_argument("--mirch", type=Path, default=ROOT/"out/mirch")
     cli.add_argument("--seed", type=int, help="shuffle launches, polarities and slew")
-    cli.add_argument("--current", action="store_true", help="inject at the far ends")
+    drive = cli.add_mutually_exclusive_group()
+    drive.add_argument("--current", action="store_true", help="inject at the far ends")
+    drive.add_argument("--plates", action="store_true", help="switch outside capacitor plates")
     cli.add_argument("--mesh", action="store_true", help="add longitudinal bypasses")
     cli.add_argument("--save", type=Path, help="new folder for the SPEF and native replay")
     cli.add_argument("--timeout", type=float, default=60.)
@@ -133,7 +151,8 @@ def main():
     samples = [5, 10, 15, 20, 30, 50, 80, 125, 170, 240, 290]
     edges = schedule(args)
     text = extract(args, ohms)
-    wire = read_spef(io.StringIO(text)).extract()
+    wire = read_spef(io.StringIO(text)).extract(
+        *(f"d{i}" for i in range(args.lanes)), boundary="ports" if args.plates else "error")
     body = circuit(args, wire, ohms, edges, samples)
     if args.save:
         args.save.mkdir(parents=True)
@@ -151,7 +170,7 @@ def main():
     expected = predict(args, ohms, edges, samples)
     worst = float(np.max(np.abs(expected-measured)))
     print(json.dumps(dict(lanes=args.lanes, sections=args.sections, seed=args.seed,
-                          mesh=args.mesh, current=args.current, method=row["stats"]["method"],
+                          mesh=args.mesh, current=args.current, plates=args.plates, method=row["stats"]["method"],
                           dispatch=row["stats"].get("dispatch"), steps=row["stats"]["steps"],
                           elapsed_s=end-start, solve_s=end-launch, crest_V=actual["crest"],
                           dip_V=actual["dip"], samples_ps=samples, measured_V=measured.tolist(),

@@ -324,8 +324,9 @@ The projection currently tries up to 32,768 free nodes per measured
 component. It solves from up to four independent input patterns. For
 many staggered inputs and up to four voltage probes, it can instead
 [solve from the receivers](../bench/spef/README.md#stagger-the-neighbors).
-This reciprocal path needs resistive drives or prescribed current loads.
-Independent capacitor-plate drives still use the forward path.
+The reciprocal path handles resistive drives, current loads and
+prescribed outside plates. It checks the charge delivered by those
+plates separately.
 Either calculation falls back if the estimated error exceeds its share
 of `tran.atol`. A terminal current,
 saved waveform, excessive fill during elimination or unsupported source or probe can

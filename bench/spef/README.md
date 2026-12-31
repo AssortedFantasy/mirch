@@ -566,6 +566,13 @@ from 7 × 9 to 170 × 128 and both flags independently. All 888 runs used
 the projection. The largest sample discrepancy was 1.4 pV. The two
 schedule sets included fixed launch timings and separate random draws.
 
+`--plates` instead moves half of each lane's ground capacitance to an
+independently driven plate. The extraction cuts the external nets while
+retaining the capacitors at `boundary="ports"`. Drive all resistive roots
+at zero. A 96 × 64 mesh gave an 80 mV glitch at the quiet receiver. Its
+sampled voltages agreed with the independent capacitive divider and
+modal decay calculation to within 0.01 pV on Linux x86-64.
+
 ### Project from the receiver
 
 In normalized coordinates the symmetric equation is `M y' + y = f`.
@@ -588,3 +595,11 @@ orthogonal basis. Sum the bounds for the different residual axes.
 [Combining the signed expansion](../../src/extraction/rc_bound.hpp)
 before taking absolute values across poles avoids counting each
 overlapping launch as a separate worst case.
+
+A voltage ramp on a capacitor plate adds a derivative forcing `h`.
+[Factor the capacitor graph](../../src/extraction/rc_plates.hpp) to write
+`h = M u + r`. The lag now uses `f − u` while the steady solution still
+uses `f`. Reapply the original capacitor equations and charge the
+residual `r` at both ramp corners. Capacitive islands with no driven
+plates need no inverse. A [rank-one hub](../../tests/extracted/forest.py)
+checks both kinds of drive and an isolated capacitor between taps.

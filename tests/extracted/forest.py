@@ -474,3 +474,25 @@ Cm y z 50f
         rail = -min(1, (t-1)/6)
         for tag, target in (("rail", hub), ("diff", hub-rail), ("neg", rail-hub), ("same", 0.)):
             check(row["results"], f"{tag}{t}", "V", target, 1e-11)
+
+    # Move each drive from its resistive arm to one 50 fF plate. The
+    # hub still sees 1 pF and 100 ohm. xf,yf form a floating capacitive
+    # island with no plate injection, and must not need a C inverse.
+    plates = ["Ch h 0 500f", "Rxf h xf 30", "Ryf h yf 30", "Cf xf yf 40f"]
+    for line in star[2:]:
+        if line.startswith("Rs") and line.split()[0].endswith("_0"):
+            head, supply, *tail = line.split()
+            plates.append(" ".join([head, "0", *tail]))
+            plates.append(f"C{head} h {supply} 50f")
+        else:
+            plates.append(line)
+    row = solve("\n".join(plates)+"\n")
+    assert row["stats"]["method"] == "rc-mesh-krylov"
+    for t in samples:
+        def injection(i):
+            length = max(0, min(6, t-i-1))
+            step = -100*math.expm1(-length/100)*math.exp(-(t-i-1-length)/100)/6
+            return (1 if i%3 else -1)*.05*step
+        hub = sum(injection(i) for i in range(10))
+        check(row["results"], f"rail{t}", "V", hub, 1e-11)
+        check(row["results"], f"same{t}", "V", 0., 1e-11)

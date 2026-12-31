@@ -4,6 +4,7 @@
 #include "analysis.hpp"
 #include "extraction/rc_projection.hpp"
 #include "extraction/rc_bound.hpp"
+#include "extraction/rc_plates.hpp"
 #include "extraction/timeline.hpp"
 #include "node_groups.hpp"
 
@@ -515,8 +516,12 @@ struct Modes : rc::Metric {
     // Project once at the probe and pair that response with each drive.
     // The same full-equation residual applies, now multiplied by ||f||.
     using Patterns = std::map<Row,int>;
-    bool reciprocal(Pins pins,const Patterns& patterns,Block& block,Row& gains) {
-        gains.resize(patterns.size());
+    struct Launches {
+        rc::PlateLift plates;
+        Row gains, defect;
+        Real spread=0;
+    };
+    bool reciprocal(Pins pins,const Patterns& patterns,Block& block,Launches& inputs) {
         if (pins.first==pins.second) {
             block.weights.assign(patterns.size(),Row(1));
             return true;
@@ -541,7 +546,9 @@ struct Modes : rc::Metric {
             auto& w=block.weights[id];
             w.resize(tau.size()+1);
             w.back()=difference(pins,step,change);
-            gains[id]=norm(drive);
+            inputs.defect[id]=inputs.plates.apply(*this,group.plates,change,drive);
+            inputs.gains[id]=norm(drive);
+            if (!std::isfinite(inputs.defect[id]+inputs.gains[id])) return false;
             for (int i=0; i<n; ++i) if (drive[i])
                 for (size_t k=0; k<tau.size(); ++k)
                     w[k]+=modes[k][i]*drive[i];
@@ -608,14 +615,13 @@ struct Modes : rc::Metric {
         if ((mesh || !group.loads.empty()) && group.probes.size()*(1+segments.size())>4000000)
             return false;
         const bool dual=n>direct_limit && patterns.size()>4;
-        Row gains;
-        Real spread=0;
+        Launches inputs;
         if (dual) {
-            // Moving capacitor plates inject a derivative as well as a
-            // ramp. The ordinary dual norm alone cannot bound that term.
-            if (group.probes.size()>4 || !group.plates.empty()) return false;
+            if (group.probes.size()>4 || !inputs.plates.build(*this,group.plates)) return false;
+            inputs.gains.resize(patterns.size());
+            inputs.defect.resize(patterns.size());
             for (const auto& [pins,_]:group.probes) {
-                if (!reciprocal(pins,patterns,blocks.emplace_back(),gains)) return false;
+                if (!reciprocal(pins,patterns,blocks.emplace_back(),inputs)) return false;
                 order=std::max(order,int(blocks.back().poles.size()));
             }
             // In an orthogonal eigenbasis of M each channel filters
@@ -626,10 +632,11 @@ struct Modes : rc::Metric {
             // Each coordinate maximum squared is at most the sum of
             // squares over distinct directions. Orthogonality then
             // gives this basis-independent bound, even for a singular M.
-            Row rates(gains.size());
+            Row rates(patterns.size());
             for (auto [start,end,id,scale]:segments) if (id>=0)
-                rates[id]=std::max(rates[id],std::abs(scale)*gains[id]);
-            spread=norm(rates);
+                rates[id]=std::max(rates[id],std::abs(scale)*inputs.gains[id]);
+            inputs.spread=norm(rates);
+            if (!std::isfinite(inputs.spread)) return false;
             reversed=true;
         } else {
             blocks.resize(patterns.size());
@@ -642,7 +649,7 @@ struct Modes : rc::Metric {
         for (const auto& [pins,indices] : group.probes) {
             int a=tree[pins.first].local, b=tree[pins.second].local;
             Real gain=(a<0 ? 0 : std::sqrt(path[a]))+(b<0 ? 0 : std::sqrt(path[b]));
-            Real remaining=dual ? blocks[p].error.variation*spread : infinity;
+            Real remaining=dual ? blocks[p].error.variation*inputs.spread : infinity;
             Spectrum state;
             state.constant=dc(pins,p,0);
             const double last=horizon(indices);
@@ -674,7 +681,7 @@ struct Modes : rc::Metric {
                 if (id<0) state.constant=dc(pins,p,start);
                 if (id>=0) {
                     const auto& err=blocks[dual ? p : id].error;
-                    Real factor=(dual ? gains[id] : gain)*std::abs(scale);
+                    Real factor=(dual ? inputs.gains[id] : gain)*std::abs(scale);
                     // Apply a tighter estimate only if every remaining
                     // observation starts after this entire ramp. Earlier
                     // observations are already complete at this point.
@@ -689,7 +696,8 @@ struct Modes : rc::Metric {
                     // Take the smaller of the cumulative segment
                     // estimates and the bound for the whole schedule.
                     Real increment=std::min(factor*bound,remaining);
-                    state.charge(increment,factor*err.slope);
+                    Real plate=dual ? gain*std::abs(scale)*inputs.defect[id] : 0;
+                    state.charge(increment+plate,factor*err.slope+plate);
                     remaining-=increment;
                 }
                 if (!state.within(c.opt.atol)) return false;
