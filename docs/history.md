@@ -58,6 +58,16 @@ smallest public replay from a clean checkout. If the original build is
 unavailable, say which mechanism the replay can still test and where
 the comparison ends.
 
+## Circuit replay collections
+
+The suite names identify collections of field reports. Use each index
+for its checks, circuit families and open limits.
+
+[Exa](../tests/exa/README.md) · [Yotta](../tests/yotta/README.md) ·
+[Ronna](../tests/ronna/README.md) · [Quetta](../tests/quetta/README.md) ·
+[Yocto](../tests/yocto/README.md) · [Zepto](../tests/zepto/README.md) ·
+[Quecto](../tests/quecto/README.md)
+
 ## Case histories
 
 These records preserve earlier measurements and the inputs that broke

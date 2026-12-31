@@ -4,6 +4,7 @@ import argparse
 import posixpath
 import re
 import shlex
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -80,7 +81,8 @@ def check_links(root):
         seen.add(path)
         body = FENCE.sub("", path.read_text(encoding="utf-8"))
         # Mathematical expressions and C++ snippets may look like links.
-        body = re.sub(r"(?<!\x60)(\x60+)(?!\x60).*?\1(?!\x60)", "", body)
+        # Leave a label for links whose entire title is inline code.
+        body = re.sub(r"(?<!\x60)(\x60+)(?!\x60).*?\1(?!\x60)", "code", body)
         for _, link in LINK.findall(body):
             if re.match(r"(https?://|mailto:)", link):
                 continue
@@ -95,13 +97,52 @@ def check_links(root):
                     slugs = {re.sub(r"[^\w -]", "", t.lower()).replace(" ", "-") for t in titles}
                     if anchor not in slugs:
                         raise ValueError(f"{path.relative_to(root)} has a missing heading in {link}")
-    for path in (root / "docs").rglob("*.md"):
-        if path not in seen:
-            raise ValueError(f"link {path.relative_to(root)} from the guide")
-    for area in ("bench", "lab"):
-        for path in sorted((root / area).rglob("README.md")):
-            if path not in seen:
-                print(f"guide: no link to {path.relative_to(root)} from the guide", file=sys.stderr)
+    required = set((root / "docs").rglob("*.md"))
+    if (root / ".git").exists():
+        listing = subprocess.run(["git", "ls-files", "-z", "--", "*.md"], cwd=root,
+                                 capture_output=True, text=True)
+        if listing.returncode:
+            raise ValueError(listing.stderr.strip())
+        required.update(root / name for name in listing.stdout.split("\0")
+                        if name and not name.startswith(".github/"))
+    else:
+        # Source archives have no index. Stay out of build and download trees.
+        for area in ("bench", "lab", "tests", "examples", "models", "lib", "tools", "packaging", "python"):
+            required.update((root / area).rglob("*.md"))
+    if missing := sorted(required - seen):
+        raise ValueError(f"link {missing[0].relative_to(root)} from the guide")
+
+
+def check_references(root):
+    """Check small, explicit indexes against what this checkout ships."""
+    docs = root / "docs"
+
+    def require(page, entries):
+        body = (docs / page).read_text(encoding="utf-8")
+        missing = sorted(entry for entry in entries if entry not in body)
+        if missing:
+            raise ValueError(f"document {', '.join(missing)} in docs/{page}")
+
+    for folder in (docs, docs / "research"):
+        index = folder / "README.md"
+        linked = {target.partition("#")[0] for _, target in LINK.findall(index.read_text(encoding="utf-8"))}
+        for page in sorted(folder.glob("*.md")):
+            if page != index and page.name not in linked:
+                raise ValueError(f"link {page.name} from {index.relative_to(root)}")
+    require("core.md", (f"`{p.name}/`" for p in (root / "src").iterdir() if p.is_dir()))
+    require("python.md", (f"`mirch.{p.stem}`" for p in (root / "python/mirch").glob("*.py")
+                          if not p.name.startswith("_")))
+
+    codes = set()
+    for folder, extensions in (("src", (".cpp", ".hpp")), ("tools", (".py",))):
+        for path in (root / folder).rglob("*"):
+            if path.suffix in extensions and not path.name.startswith("test_"):
+                codes.update(re.findall(r"\bE_[A-Z0-9_]+\b", path.read_text(encoding="utf-8")))
+    listed = set(re.findall(r"`(E_[A-Z0-9_]+)`", (docs / "errors.md").read_text(encoding="utf-8")))
+    if codes - listed:
+        raise ValueError(f"document {', '.join(sorted(codes - listed))} in docs/errors.md")
+    if listed - codes:
+        raise ValueError(f"check obsolete codes in docs/errors.md: {', '.join(sorted(listed - codes))}")
 
 
 def project_files(root):
@@ -242,7 +283,15 @@ def where(root, query, runner):
             if candidate in files:
                 notes.setdefault(candidate, 0)
                 targets.add(candidate)
-    show("Read", notes)
+    # Keep historical replays discoverable without displacing the current contract.
+    def rank(path):
+        if path == "docs/errors.md" and query.upper().startswith("E_"):
+            return 0
+        if path.startswith(("docs/history/", "docs/research/")):
+            return 3
+        return 1 if path.startswith("docs/") else 2
+
+    show("Read", {path: notes[path] for path in sorted(notes, key=rank)})
     questions = []
     for _, text in read_questions(root / "docs/frontier.md").values():
         links = {posixpath.normpath("docs/" + link.split("#")[0]) for _, link in LINK.findall(text)}
@@ -273,6 +322,7 @@ def main():
     if view == "check":
         read_questions(ROOT / "docs/frontier.md")
         check_links(ROOT)
+        check_references(ROOT)
     elif view is None:
         for name, topic in topics.items():
             print(f"{name:<9} {topic.title}")

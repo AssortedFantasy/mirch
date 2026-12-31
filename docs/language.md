@@ -381,7 +381,7 @@ For example, `V(src, 0, sin(0V, 40mV, 2.4GHz))` uses offset, peak
 amplitude and frequency. Optional arguments `delay`, `damping` and `phase`
 default to zero. Use seconds, reciprocal seconds and degrees respectively.
 For example, `sin(0V, 1V, 1GHz, 125ps, 1[1/ns], -90)` holds −1 V
-until 125 ps. See the [source equation](native.md) for the envelope and
+until 125 ps. See the [source equation](native.md#independent-sources) for the envelope and
 initial phase. AC excitation uses the separate `ac=` field.
 For example, `V(src, 0, pulse(0V, 1V, 1ns, 10ps, 10ps, 2ns, 5ns))`
 gives low, high, delay, rise, fall, width and period in that order.
@@ -424,7 +424,7 @@ parameter to retune a drive and the corresponding axis together.
 For a circuit with several DC equilibria, guide the search with
 `bias = op(start=nodeset(q=100mV, qb=rail-100mV))`. The same `start=`
 works for `ac` and `tran`. Use net names or terminal paths, once per
-node. Mirch removes the [temporary bias](native.md) before checking
+node. Mirch removes the [temporary bias](transient.md#dc-hints) before checking
 the DC equations. Verify which state actually settled at time zero.
 
 To select [projected charge BDF](../tests/bdf/README.md), write
@@ -432,7 +432,7 @@ To select [projected charge BDF](../tests/bdf/README.md), write
 After structural shortcuts, `method=auto` considers BDF on eligible
 driven CMOS, power and analog networks with capacitive storage. Use `method=trap` for trapezoidal integration.
 Pin `method=sdirk2` to use the same
-integrator as ordinary transient sensitivity. See [selection](native.md).
+integrator as ordinary transient sensitivity. See [selection](transient.md#transient-steps-and-initial-state).
 
 For transients choose DC equilibrium, prebias, discharged capacitors and
 inductors, or explicit state. For example, `start=state(dut.store.v=100mV)` requires

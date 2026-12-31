@@ -64,7 +64,7 @@ deck. Their JSON records use the [stream schema](stream.md) and include
 the selected analysis with its arguments in a full record. Ports cannot
 record external `--network` files. Ports and noise return JSON by default. Use `--touchstone`
 instead of `--json` for Touchstone export. A command that cannot honor an
-option rejects it. Supply each trusted model library as `--osdi FILE` on
+option rejects it. Supply each trusted model library as `--osdi ./FILE` on
 the command line, never in a stream row or deck. `compare` forwards one
 trusted module and the selected dialect to both inspection and simulation.
 Use `--text` or `--json` separately. A record requires JSON output.

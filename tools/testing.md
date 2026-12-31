@@ -24,6 +24,18 @@ command. Each failed driver keeps its own complete log in `out/tests/`.
 Use `--time` for elapsed seconds per command and `--plan` to inspect the
 commands without building or running them.
 
+## Check documentation
+
+Run `python3 tools/guide.py check` for local links, heading targets and
+reachability from README or AGENTS. It checks tracked Markdown outside
+GitHub templates and includes new pages under `docs/`. It also checks
+the documentation and research indexes, source subdirectories, public
+Python modules and diagnostic codes. See [the guide tests](test_guide.py).
+
+Run `python3 tools/test.py help` for command help and executable examples.
+Use [case histories](../docs/history.md#case-histories) for long regression
+accounts. Preserve links to moved sections and check them in context.
+
 ## Before a release
 
 The [electrical checks](../bench/qualification/README.md) run on each

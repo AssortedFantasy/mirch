@@ -110,6 +110,8 @@ Cload out 0 20f
 .measure edge v(out) fall=1 level=0.9
 ```
 
+## Independent sources
+
 Sources support DC, AC (e.g. `V1 in 0 0 ac 1`), PWL(t0 v0 t1 v1 ...) starting at 0,
 `PULSE(low high [delay [rise [fall [width [period]]]]])` and
 `SIN(offset amplitude Hz [delay [damping [phase_deg]]])`.

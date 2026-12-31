@@ -1,15 +1,13 @@
 """Run with python3 tools/test_guide.py. Uses only temporary fixtures."""
 
-import io
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
 from pathlib import Path
 
-from guide import check_links, question_text, read_questions, read_topics
+from guide import check_links, check_references, question_text, read_questions, read_topics
 
 
 class GuideTest(unittest.TestCase):
@@ -55,13 +53,50 @@ class GuideTest(unittest.TestCase):
         experiment = self.root / "lab/sample/README.md"
         experiment.parent.mkdir(parents=True)
         experiment.touch()
-        with redirect_stderr(io.StringIO()) as warnings:
+        with self.assertRaisesRegex(ValueError, "lab/sample/README.md"):
             check_links(self.root)
-            self.assertIn("lab/sample/README.md", warnings.getvalue())
         self.roadmap.write_text("[sample](../lab/sample/README.md)")
-        with redirect_stderr(io.StringIO()) as warnings:
+        check_links(self.root)
+
+    def test_git_reachability(self):
+        def git(*args):
+            subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
+
+        git("init")
+        (self.root / "README.md").touch()
+        (self.root / "AGENTS.md").touch()
+        note = self.root / "tests/example/note.md"
+        note.parent.mkdir(parents=True)
+        note.touch()
+        check_links(self.root)  # Untracked working notes are private.
+        git("add", "tests/example/note.md")
+        with self.assertRaisesRegex(ValueError, "tests/example/note.md"):
             check_links(self.root)
-            self.assertFalse(warnings.getvalue())
+        (self.root / "README.md").write_text("[`case`](tests/example/note.md)")
+        check_links(self.root)
+
+    def test_references(self):
+        for folder in ("src", "tools", "python/mirch", "docs/research"):
+            (self.root / folder).mkdir(parents=True)
+        for f in ("core.md", "python.md", "errors.md", "research/README.md"):
+            (self.root / "docs" / f).touch()
+        (self.root / "docs/README.md").write_text("[c](core.md) [p](python.md) [e](errors.md)")
+        check_references(self.root)
+        for name, contents, page, entry in (
+            ("src/device.cpp", 'throw Error("E_TEST");', "errors.md", "`E_TEST`"),
+            ("tools/check.py", 'invalid("E_TEST_HOST")', "errors.md", "`E_TEST_HOST`"),
+            ("python/mirch/device.py", "", "python.md", "`mirch.device`"),
+            ("docs/new.md", "", "README.md", "[new](new.md)"),
+        ):
+            (self.root / name).write_text(contents)
+            with self.assertRaisesRegex(ValueError, page):
+                check_references(self.root)
+            with (self.root / "docs" / page).open("a") as f:
+                f.write(entry + "\n")
+            check_references(self.root)
+        (self.root / "src/new").mkdir()
+        with self.assertRaisesRegex(ValueError, "core.md"):
+            check_references(self.root)
 
     def test_where(self):
         for folder in ("src", "src/nested", "tools", "tests/demo", "bench/demo"):
