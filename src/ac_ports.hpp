@@ -44,6 +44,10 @@ struct AcSweep {
     Results solve(const Circuit&, Stats&, bool generic);
 };
 
+// False when DC existence is known and the AC coefficients need no
+// bias values. Noise laws can independently require those values.
+bool ac_needs_bias(const Circuit&);
+
 // After stamping, keep low conductance terms where an active element
 // can oppose a resistor, including through an ideal voltage constraint.
 void retain_ac_reciprocals(const Circuit&, System&);

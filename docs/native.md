@@ -64,6 +64,12 @@ The same phasor measurements apply at every point.
 For a [Bode measurement](../tests/ac_band/README.md), try
 `.meas ac peak max vdb(out)` or `.meas ac lag find vp(out) when vdb(out)=0`.
 Mirch reports phase in degrees.
+
+In [linear RLC networks](../tests/ac/README.md#when-dc-has-many-solutions)
+a floating capacitor voltage or a free DC winding current can coexist with
+a unique AC response. Mirch checks that the DC source constraints agree.
+Use `.op` to check whether the DC values themselves are determined.
+
 Voltage differences use `v(a,b)`. Windowed transient operations default
 to [TSTART, stop], with [TSTART](#transient-steps-and-initial-state)
 normally zero. Use fall=1 for the first falling edge.

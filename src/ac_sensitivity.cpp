@@ -30,18 +30,6 @@ void check(bool valid, const string& message) {
     if (!valid) throw Error("E_SENSITIVITY", message);
 }
 
-bool needs_bias(const Device& d) {
-    switch (d.kind) {
-    case Kind::R: case Kind::L: case Kind::K: case Kind::C:
-    case Kind::G: case Kind::E: case Kind::F: case Kind::H: case Kind::T:
-        return false;
-    case Kind::V: case Kind::I:
-        return d.source.at(0, d.value) != 0;
-    default:
-        return true;
-    }
-}
-
 bool is_nonlinear_device(const Device& d) {
     switch (d.kind) {
     case Kind::D: case Kind::NMOS: case Kind::PMOS:
@@ -471,6 +459,7 @@ struct AcDesign {
                   q.metric == Metric::Mag || q.metric == Metric::Phase || q.metric == Metric::Decibels,
                   q.name + " needs real, imag, mag, db or phase in AC sensitivity.");
         }
+        biased = ac_needs_bias(c);
         available = !compact_geometry && !edit;
         bool any_shift = false;
         for (size_t idx = 0; idx < c.devices.size(); ++idx) {
@@ -479,7 +468,6 @@ struct AcDesign {
                 throw Error("E_SENSITIVITY", d.name + " has time-varying storage. AC requires a time-invariant bias.");
             lines += d.kind == Kind::T;
             coupled |= d.kind == Kind::K;
-            biased |= needs_bias(d);
             has_nonlinear |= is_nonlinear_device(d);
             has_nl_storage |= has_nonlinear_storage_device(d);
 
@@ -599,6 +587,9 @@ struct AcDesign {
                 throw Error("E_SENSITIVITY", d.name + " needs a prepared physics model.");
             case Kind::V: case Kind::I:
                 if (edit && edit->fields.contains(d.name + ".value")) {
+                    // A nominally consistent loop or cutset can cease to
+                    // admit a DC solution when this source is perturbed.
+                    biased = true;
                     check(d.source.wave == Wave::DC, "Expected a constant source for " + d.name);
                     size_t col = parameters.size();
                     add("value", 1.0, false);

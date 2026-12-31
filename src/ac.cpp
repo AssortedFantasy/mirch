@@ -20,17 +20,72 @@
 namespace mirch {
 namespace {
 
-// In a linear circuit with no DC drive, x=0 already satisfies the bias
-// equations. This also admits a floating DC node grounded at AC through C.
-bool needs_bias(const Device& d) {
-    switch (d.kind) {
-    case Kind::R: case Kind::L: case Kind::K: case Kind::C:
-    case Kind::G: case Kind::E: case Kind::F: case Kind::H: case Kind::T:
-        return false;
-    case Kind::V: case Kind::I:
-        return d.source.at(0, d.value) != 0;
-    default:
-        return true;
+// A floating group may exchange prescribed currents. Check their exact
+// binary64 sum before dropping the redundant KCL equation.
+void check_current_balance(const Circuit& c, NodeGroups& groups, bool dc) {
+    struct Flow { fold::Weight net; const Device* source; };
+    std::map<int,Flow> flow;
+    auto inject = [&](int root, double drive, const Device& d) {
+        if (root < 0) return;
+        auto& f = flow[root];
+        f.net.add(drive);
+        f.source = &d;
+    };
+    for (const auto& d : c.devices) if (d.kind == Kind::I) {
+        double drive = dc ? d.source.at(0,d.value) : d.source.ac;
+        if (!drive) continue;
+        int a = groups.find(d.pin[0]+1)-1, b = groups.find(d.pin[1]+1)-1;
+        if (a == b) continue;
+        inject(a,-drive,d);
+        inject(b,drive,d);
+    }
+    for (const auto& [root,f] : flow) {
+        vector<uint64_t> key;
+        f.net.append(key);
+        if (!key.empty())
+            throw Error("E_SINGULAR",string(dc ? "DC" : "AC") + " currents across the floating group at " +
+                        c.names[root] + " do not balance. Check the return for " + f.source->name + ".");
+    }
+}
+
+// After contracting shorts, assign potentials along a spanning forest of
+// nonzero voltage sources. Every other path must agree exactly. In particular
+// a tiny imbalance around an ideal winding cannot be rounded to zero.
+void check_voltage_balance(const Circuit& c) {
+    NodeGroups shorts(c.nodes+1);
+    for (const auto& d : c.devices)
+        if (d.kind == Kind::L || (d.kind == Kind::V && !d.source.at(0,d.value)))
+            shorts.join(d.pin[0]+1,d.pin[1]+1);
+    struct Arc { int to; double volts; const Device* via; };
+    std::map<int,vector<Arc>> edges;
+    for (const auto& d : c.devices) if (d.kind == Kind::V) {
+        double v = d.source.at(0,d.value);
+        if (!v) continue;
+        int p = shorts.find(d.pin[0]+1), n = shorts.find(d.pin[1]+1);
+        edges[p].push_back({n,-v,&d});
+        edges[n].push_back({p,v,&d});
+    }
+    std::map<int,fold::Weight> potential;
+    for (const auto& [start,arcs] : edges) {
+        if (!potential.try_emplace(start).second) continue;
+        vector<int> walk{start};
+        for (size_t k=0; k<walk.size(); ++k) {
+            int i = walk[k];
+            for (auto [j,v,source] : edges.at(i)) {
+                auto next = potential.at(i);
+                next.add(v);
+                if (potential.try_emplace(j,next).second) walk.push_back(j);
+                else {
+                    vector<uint64_t> a,b;
+                    potential.at(j).append(a);
+                    next.append(b);
+                    if (a != b)
+                        throw Error("E_CONFLICT","At DC, the voltages in an ideal loop through " +
+                                    source->name + " do not sum to zero. Inductors are shorts at DC. "
+                                    "Check source values, terminal order and winding resistance.");
+                }
+            }
+        }
     }
 }
 
@@ -57,29 +112,7 @@ vector<int> ac_references(const Circuit& c) {
         reference[i] = root;
     }
     if (reference.empty()) return {};
-    // A group may exchange prescribed currents. Require exact cancellation
-    // of their binary64 values before dropping the redundant KCL equation.
-    struct Flow { fold::Weight net; const Device* source; };
-    std::map<int,Flow> flow;
-    auto inject = [&](int root, double ac, const Device& d) {
-        if (root < 0) return;
-        auto& f = flow[root];
-        f.net.add(ac);
-        f.source = &d;
-    };
-    for (const auto& d : c.devices) if (d.kind == Kind::I && d.source.ac) {
-        int a = groups.find(d.pin[0]+1)-1, b = groups.find(d.pin[1]+1)-1;
-        if (a == b) continue;
-        inject(a,-d.source.ac,d);
-        inject(b,d.source.ac,d);
-    }
-    for (const auto& [root,f] : flow) {
-        vector<uint64_t> key;
-        f.net.append(key);
-        if (!key.empty())
-            throw Error("E_SINGULAR","AC currents across the floating group at " +
-                        c.names[root] + " do not balance. Check the return for " + f.source->name + ".");
-    }
+    check_current_balance(c,groups,false);
     return reference;
 }
 
@@ -110,7 +143,7 @@ bool idle_terminal(const Circuit& c, int i, Vec& v, Vec& low) {
 // At DC each ladder segment becomes its total series resistance.
 void linearize(const Circuit& c, const vector<Segment>& ports, size_t lines, Stats& stats,
                System& s, vector<AcSweep::ProbeLaw>& differential) {
-    bool biased = std::any_of(c.devices.begin(), c.devices.end(), needs_bias);
+    bool biased = ac_needs_bias(c);
     DCNodes wide;
     auto linearize_at = [&](const Circuit& network, const Vec& x) {
         if (wide.v.empty()) stamp(network,x,0,s);
@@ -188,6 +221,47 @@ void stamp_ports(const Circuit& c, const vector<Segment>& ports, Entries& matrix
 }
 
 } // namespace
+
+bool ac_needs_bias(const Circuit& c) {
+    bool driven = false, passive = c.cascades.empty();
+    for (const auto& d : c.devices) {
+        switch (d.kind) {
+        case Kind::R:
+            passive &= d.value > 0 && std::isfinite(d.value);
+            break;
+        case Kind::L: case Kind::K: case Kind::C:
+            break;
+        case Kind::V: case Kind::I: {
+            double value = d.source.at(0,d.value);
+            if (!std::isfinite(value)) return true;
+            driven |= value != 0;
+            break;
+        }
+        case Kind::G: case Kind::E: case Kind::F: case Kind::H: case Kind::T:
+            passive = false;
+            break;
+        default: return true;
+        }
+    }
+    if (!driven) return false; // zero solves the homogeneous linear equations
+    if (!passive) return true;
+
+    // At DC, K transfers no current and capacitors are open. Once ideal
+    // voltage differences agree, the positive resistor Laplacian on the
+    // contracted graph is invertible modulo one shift per component.
+    // Balanced sources therefore prove existence. Only derivatives will
+    // be used, so free offsets and circulating DC currents need no values.
+    NodeGroups groups(c.nodes+1);
+    bool loop = false;
+    for (const auto& d : c.devices)
+        if (d.kind == Kind::L || d.kind == Kind::V)
+            loop |= !groups.join(d.pin[0]+1,d.pin[1]+1);
+    if (loop) check_voltage_balance(c);
+    for (const auto& d : c.devices)
+        if (d.kind == Kind::R) groups.join(d.pin[0]+1,d.pin[1]+1);
+    check_current_balance(c,groups,true);
+    return false;
+}
 
 Result measure_phasor(Phasor value, const Query& q) {
     Result result{projection_unit(q)};

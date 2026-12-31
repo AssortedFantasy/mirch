@@ -8,12 +8,12 @@ current injection and differential probes across near shorts.
 
 ## Generic and tree methods
 
-The generic solver computes a DC operating point, forms the derivatives of
-current and charge at that bias, and solves `(G + jωC)x = b` with adjacent
-real and imaginary unknowns. Zero drive at DC gives an exact zero bias
-in linear circuits. For that case it can skip a DC factorization, including
-when a capacitor leaves a voltage unconstrained at DC. Drive amplitudes are
-real and all reported phases use the positive-frequency convention.
+The generic solver forms the derivatives of current and charge at a DC
+operating point and solves `(G + jωC)x = b` with adjacent real and
+imaginary unknowns. Linear circuits with zero DC drive admit a zero bias.
+For [passive linear networks](#when-dc-has-many-solutions), even nonzero
+drive can skip DC factorization. Drive amplitudes are real and all
+reported phases use the positive-frequency convention.
 The phase of a computed zero has status `undefined_phase`. On small
 passive RC meshes Mirch rechecks tiny voltage signals using the original
 component values. Larger or active bridges can still gain a spurious phase
@@ -51,6 +51,31 @@ can prove that an undriven limb connects at only one voltage. The solver
 copies that voltage to the limb and checks the original equations again.
 The [reciprocity experiment](../../bench/gradients/README.md#does-swapping-the-drive-and-probe-change-the-answer)
 exercises both the common voltage and the differences.
+
+## When DC has many solutions
+
+A 1 V AC source across 1 µH sets the current phasor to
+`1/(jωL) = −15.9154943091895j mA` at 10 MHz. The DC current is free.
+At `9cc8025` an unrelated 1 µV source changed this answer to
+`E_SINGULAR`. The [AC check](check.py) now recovers the same phasor at
+both offsets and retains the marginal zero mode. Moving that 1 µV
+across the winding instead forces a current ramp, so AC must fail.
+
+With positive resistors, fixed L and C, mutual K and independent sources,
+first check that every V–L loop has zero total DC voltage. Contract the
+V–L edges, keeping the fixed voltage differences. The remaining resistor
+network has one free voltage shift per floating component. Its current
+equations have a solution exactly when the prescribed DC currents into
+each component balance. Both checks sum the parsed binary64 values
+exactly. The AC matrix is independent of the free DC quantities.
+
+These checks also apply to ports, thermal noise, loop gain and AC
+component derivatives. A nonlinear capacitance or resistor flicker law
+can require actual bias values. Changing a DC drive can break consistency,
+so checked DC source derivatives require a bias solve. With nonzero DC
+drive, circuits containing controlled sources or distributed models also
+retain the general solve. The finite-frequency equations and the separate
+DC return-ratio test in `stb` can still be singular.
 
 ## When does rounding one resistor halve the answer?
 

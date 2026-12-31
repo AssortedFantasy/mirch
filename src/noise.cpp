@@ -130,7 +130,6 @@ struct Sources {
     int first_alias = 0;
     vector<Device> aliases;
     vector<const Device*> terminals;
-    bool biased = false;
     size_t source_index = std::numeric_limits<size_t>::max();
     long double source_input_psd = 0;
 
@@ -159,7 +158,6 @@ struct Sources {
                 else if (d.source.ac != 0)
                     throw Error("E_NOISE_INPUT", "Unexpected AC drive " + d.name +
                                 ". Use one signal input " + req.input);
-                biased |= d.source.at(0,d.value) != 0;
                 break;
             case Kind::C: case Kind::L: case Kind::G: case Kind::E:
             case Kind::F: case Kind::H: case Kind::K:
@@ -173,10 +171,7 @@ struct Sources {
                     source=&d;
                     source_index=thermal.size();
                 }
-                if (d.model.basic().noise.kf) {
-                    biased = true;
-                    modeled.push_back(&d);
-                }
+                if (d.model.basic().noise.kf) modeled.push_back(&d);
                 double kelvin = req.resistor_kelvin.value_or(d.model.basic().passive.celsius(c.opt.temp_c)+273.15);
                 if (kelvin != report.resistor_kelvin) report.local_kelvin.emplace_back(d.name, kelvin);
                 thermal.push_back({&d, 4*1.380649e-23L*kelvin/d.value});
@@ -186,7 +181,6 @@ struct Sources {
             case Kind::D: case Kind::NMOS: case Kind::PMOS: case Kind::NPN: case Kind::PNP:
             case Kind::OSDI: case Kind::Physics:
                 modeled.push_back(&d);
-                biased = true;
                 break;
             default:
                 throw Error("E_NOISE_UNSUPPORTED", d.origin + " " + d.name +
@@ -589,7 +583,8 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
     }
     CrossSpectra cross(req,report);
     DCNodes wide;
-    Vec bias = sources.biased ? op_refined(c,stats,wide) : Vec(c.size());
+    bool biased = !sources.modeled.empty() || ac_needs_bias(c);
+    Vec bias = biased ? op_refined(c,stats,wide) : Vec(c.size());
     const auto* precise = wide.v.empty() ? nullptr : &wide;
     sources.attach(c,req,bias,precise,report);
     vector<Observation> observations;

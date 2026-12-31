@@ -769,6 +769,88 @@ I2 c a ac .1
         raise AssertionError(p.stdout)
 
 
+def nonunique_bias():
+    def request(deck, command="run", *args, error=None):
+        proc = subprocess.run([MIRCH, command, "-", "--json", *args], input=deck,
+                              capture_output=True, text=True, timeout=10)
+        data = json.loads(proc.stdout)
+        if error:
+            assert proc.returncode and data["error"]["code"] == error, (deck, data)
+        else:
+            assert not proc.returncode and data.get("status", data.get("solve")) == "ok", (deck, data)
+        return data
+
+    # The DC circulating current is free. Its phasor is fixed by jωL.
+    winding = """V1 p 0 0 ac 1
+L1 p 0 1u
+Rref ref 0 1k
+Vref ref 0 1u
+"""
+    probe = ".ac freq=10Meg\n.measure current i(L1) imag\n"
+    for dc in ("0", "1u"):
+        deck = winding.replace("ref 0 1u", "ref 0 " + dc) + probe
+        row = request(deck)
+        close("winding current", value(row["results"], "current", "A"), -1/(10*math.tau), 1e-16)
+        assert row["stability"]["reason"] == "zero_mode", row
+    mi = """net p, ref
+Vref = V(ref, 0, 1uV)
+V1 = V(p, 0, 0V, ac=1V)
+L1 = L(p, 0, 1uH)
+tone = ac(freq=10MHz)
+current = imag(tone.i(L1))
+"""
+    row = request(mi, "run", "--mi")
+    close("MI winding current", value(row["results"], "current", "A"), -1/(10*math.tau), 1e-16)
+    request(mi, "sensitivity", "--mi", "--wrt", "V1.value", error="E_SINGULAR")
+    request(winding + ".op\n.measure current i(L1)\n", error="E_SINGULAR")
+    request(winding.replace("0 ac", "1u ac") + probe, error="E_CONFLICT")
+    request(winding + "Vdup p 0 0 ac 1\n" + probe, error="E_SINGULAR")
+
+    # Equal offsets across a winding cancel. An extra 10^-30 V still
+    # precludes equilibrium, even when rounded node voltages coincide.
+    loop = "V1 p 0 1 ac 1\nV2 n 0 1\nL1 p n 1u\n"
+    row = request(loop + probe, "run", "--generic")
+    close("balanced loop", value(row["results"], "current", "A"), -1/(10*math.tau), 1e-16)
+    request(loop.replace("p n", "p a") + "V3 a n 1e-30\n" + probe, error="E_CONFLICT")
+
+    # Two equal capacitors divide the AC voltage even though their
+    # midpoint charge is unspecified. A net DC current would ramp it.
+    divider = """V1 x 0 1 ac 1
+C1 p x 1n
+C2 p 0 1n
+R1 x 0 1k
+.ac freq=10Meg
+.measure mid v(p) mag
+"""
+    balanced = "Ia 0 p 1\nIb p 0 1\n"
+    close("divider", value(request(balanced+divider)["results"], "mid", "V"), .5, 1e-15)
+    request("Ic 0 p 1e-30\n"+balanced+divider, error="E_SINGULAR")
+    request(divider.replace("C2 p 0 1n", "C2 p 0 Q={1e-9*(x+x^3)}"), error="E_SINGULAR")
+    gradient = request(divider, "sensitivity")["results"]["mid"]["derivatives"]
+    close("divider slope", gradient["C1.c"]*1e-9, .25, 1e-15)
+    point = request(divider, "noise", "--input", "V1")["results"]["mid"]["points"][0]
+    close("noise gain", point["gain_real"], .5, 1e-15)
+    film = "R1 x 0 film w=1u l=1u\n.model film R (rsh=1k kf=1e-30 af=2)"
+    request(divider.replace("R1 x 0 1k", film), "noise", "--input", "V1", error="E_SINGULAR")
+    wave = request(divider.replace(" ac 1", ""), "ports", "--port", "p,0,50")
+    y = 1j*math.tau*1e7*2e-9*50
+    close("port reflection", complex(*wave["points"][0]["s"][0][0]), (1-y)/(1+y), 1e-14)
+
+    # At AC the dangling capacitor draws no current. The return ratio
+    # is -2g/(2g + 2g) for equal shunts and cross conductance g.
+    feedback = """Vref ref 0 1
+Vloop p r 0
+R1 p 0 1k
+R2 r 0 1k
+R3 p r 1k
+C1 p q 1n
+.ac freq=10Meg
+"""
+    loop = request(feedback, "stb", "--probe", "Vloop")
+    assert loop["dc_status"] == "E_SINGULAR" and loop["dc_return_ratio"] is None, loop
+    close("AC return ratio", loop["points"][0]["real"], -.5, 1e-15)
+
+
 def invalid_compact():
     base = "V1 a 0 ac 1\n.cascade bus a b sections=17 r=1k c=1p\n"
     for extra in (".tap bus 17 b", ".edit bus 18 c=1", ".edit bus 3 r=0", ".tap unknown 1 n",
@@ -807,6 +889,7 @@ if __name__ == "__main__":
         loaded_taps()
         dense_taps()
         floating_drives()
+        nonunique_bias()
         invalid_compact()
     except Exception:
         print(f"Replay with python3 tests/ac/check.py {MIRCH}", file=sys.stderr)
