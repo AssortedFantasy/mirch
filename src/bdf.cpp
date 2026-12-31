@@ -679,13 +679,33 @@ struct Observations {
     };
     vector<Drop> drops;
     bool rc = false;
+    CapacitorCurrents* cap_trials = nullptr;
 
     bool wire(const Query& q) const {
         return rc && q.device_current>=0 && RcContact::eligible(c.devices[q.device_current]);
     }
 
     void sample_drops(Meter& meter, const Vec& x, const Vec& tail,
-                      const std::deque<Point>& past, const Formula* f=nullptr, double u=1) const {
+                      const std::deque<Point>& past, const Formula* f=nullptr, double u=1,
+                      const Vec* dense=nullptr) const {
+        // A capacitor probe solves a nodal current balance. Preserve
+        // the discarded bits of each interpolated voltage for that
+        // solve, including nodes on unprobed sides of contacts.
+        if (rc && meter.capacitor_probes()) {
+            auto& low=meter.capacitor_probes()->contact_tail;
+            low.assign(tail.begin(),tail.begin()+c.nodes);
+            if (dense) {
+                using detail::DoubleDouble;
+                double weights[6];
+                for (int j=0; j<f->k; ++j) weights[j]=f->weight(j,u);
+                for (int i=0; i<c.nodes; ++i) {
+                    DoubleDouble end(x[i],tail[i]), y=end;
+                    for (int j=0; j<f->k; ++j)
+                        y+=(DoubleDouble(past[j].x[i],past[j].tail[i])-end)*weights[j];
+                    low[i]=double(y-(*dense)[i]);
+                }
+            }
+        }
         for (auto d : drops) {
             double v=d.at(x,tail), y=v;
             if (f) for (int j=0; j<f->k; ++j)
@@ -694,9 +714,20 @@ struct Observations {
         }
     }
 
-    void schedule(const Meter& meter) {
+    void schedule(Meter& meter) {
+        if (rc && meter.capacitor_probes()) {
+            vector<bool> constrained(c.nodes);
+            for (const auto& d : c.devices) if (d.kind==Kind::V)
+                for (int i : d.pin) if (i>=0) constrained[i]=true;
+            bool imposed=false;
+            for (const auto& d : c.devices) if (d.kind==Kind::C)
+                for (int i : d.pin) if (i>=0 && constrained[i]) imposed=true;
+            if (!imposed) cap_trials=meter.capacitor_probes();
+        }
         for (size_t i=0; i<c.queries.size(); ++i) {
             const auto& q=c.queries[i];
+            if (cap_trials && !q.area() && q.device_current>=0 && c.devices[q.device_current].kind==Kind::C)
+                signals.emplace_back(i);
             if (wire(q)) {
                 const auto& d=c.devices[q.device_current];
                 drops.push_back({i,d.pin[0],d.pin[1]});
@@ -767,6 +798,7 @@ struct Observations {
 
     vector<Port> values(double t, const Vec& x, const Vec& tail, const System& sys, const vector<MosState>& mos) const {
         if (signals.empty()) return {};
+        if (cap_trials) cap_trials->rc_trial(t,x,sys.f);
         vector<Port> out;
         out.reserve(signals.size());
         for (const auto& m : signals) {
@@ -780,6 +812,8 @@ struct Observations {
                 double v=Drop{m.query,d.pin[0],d.pin[1]}.at(x,tail);
                 out.push_back({v/d.value/q.current_copies,0});
             } else if (!m.sign && !m.capacitors.empty()) out.push_back({0,0});
+            else if (cap_trials && q.device_current>=0 && c.devices[q.device_current].kind==Kind::C)
+                out.push_back({cap_trials->current(c.devices[q.device_current],x)/q.current_copies,0});
             else if (!m.sign && q.power) {
                 auto current = q;
                 current.power = false;
@@ -2348,7 +2382,7 @@ class BDF {
             last = t;
             interpolate_at(f,(t-past[0].t)/f.h);
             currents_at((t-past[0].t)/f.h);
-            observations.sample_drops(meter,x,tail,past,&f,(t-past[0].t)/f.h);
+            observations.sample_drops(meter,x,tail,past,&f,(t-past[0].t)/f.h,&dense);
             sample(t,dense);
         }
         currents_at(1);

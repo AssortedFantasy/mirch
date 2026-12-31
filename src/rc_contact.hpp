@@ -29,11 +29,16 @@ struct RcContact {
 
     explicit RcContact(const Device& d) : p(d.pin[0]), n(d.pin[1]), g(1/d.value) {}
 
-    void refine(const Vec& x, const Vec& tail, Vec& flow, Vec& scale) const {
+    double correct(const Vec& tail, Vec& flow) const {
         double correction = g*(tail[p]-tail[n]);
-        double current = g*(x[p]-x[n]);
         flow[p] += correction;
         flow[n] -= correction;
+        return correction;
+    }
+
+    void refine(const Vec& x, const Vec& tail, Vec& flow, Vec& scale) const {
+        double correction = correct(tail,flow);
+        double current = g*(x[p]-x[n]);
         double change = std::abs(current+correction)-std::abs(current);
         scale[p] += change;
         scale[n] += change;

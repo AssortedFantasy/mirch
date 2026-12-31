@@ -126,6 +126,9 @@ class CapacitorCurrents {
     std::unique_ptr<struct DCBalance> balance;
     Stats* stats;
 public:
+    // Populated only when the integrator retains contact voltage tails.
+    Vec contact_tail;
+    void rc_trial(double t, const Vec& x, const Vec& f);
     CapacitorCurrents(const Circuit&, Stats*);
     ~CapacitorCurrents();
     void sample(const Circuit&, const Vec&, double begin, double t, bool jump);

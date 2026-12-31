@@ -1725,7 +1725,31 @@ C1 a 0 10f
 .tran to=10p method=bdf rtol=1e-7 atol=1e-10
 .measure first i(Rvia) at=0
 .measure last i(Rvia) at=10p
+.measure quiet i(C1) at=10p
 """
-row = run(leak)
-for key in ("first", "last"):
-    check(row, key, 1/(300e9+500+1e-5), 1e-16)
+# Without the low word in the slope solve a DC leakage becomes a
+# fictitious -3.33 pA discharge. A monotone ramp can even report
+# a negative-current crossing on a one-pole network. Check without
+# any resistor probe helping the current error estimate.
+ramp = """V1 s 0 pwl(0 0 10p 0 20p 1)
+Ra s tap 500
+Rvia tap a 10u
+C1 a 0 10f
+.tran to=200p method=bdf rtol=1e-7 atol=1e-10
+.measure cap i(C1) at=115p
+.measure loss p(C1) at=115p
+.measure lowest i(C1) min from=100p
+.measure false_alarm i(C1) fall=1 level=-5p from=100p
+"""
+tau = 500.00001 * 10e-15
+tail_current = 1e-3 * -math.expm1(-10e-12/tau) * math.exp(-95e-12/tau)
+for method in ("bdf", "trap"):
+    row = run(leak, "tran.method="+method, method=method)
+    for key in ("first", "last"):
+        check(row, key, 1/(300e9+500+1e-5), 1e-16)
+    check(row, "quiet", 0, 1e-16)
+    row = run(ramp, "tran.method="+method, method=method, status="incomplete")
+    check(row, "cap", tail_current, 1e-13)
+    check(row, "loss", tail_current*(1-500.00001*tail_current), 1e-13)
+    assert row["results"]["lowest"]["value"] >= -1e-13
+    assert row["results"]["false_alarm"]["status"] == "no_crossing_in_window"

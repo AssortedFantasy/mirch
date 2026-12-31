@@ -1,4 +1,5 @@
 #include "corner.hpp"
+#include "rc_contact.hpp"
 #include "bias_hold.hpp"
 #include "differential_charge.hpp"
 #include "compiled_plan.hpp"
@@ -802,6 +803,19 @@ CapacitorCurrents::CapacitorCurrents(const Circuit& c, Stats* work)
 
 CapacitorCurrents::~CapacitorCurrents() = default;
 
+// For fixed RC with no prescribed voltage on a capacitive node,
+// C v' = -F already has the whole current drive. Reuse the accepted
+// meter's slope factor for the BDF trial, without advancing the source
+// schedule. This must agree with observing the feed through a resistor.
+void CapacitorCurrents::rc_trial(double t, const Vec& x, const Vec& f) {
+    auto& net=slopes.capacitive;
+    if (net.rhs.empty()) return;
+    std::fill(net.rhs.begin(),net.rhs.end(),0.);
+    for (auto [row,pin] : net.balance) net.rhs[row]=-f[pin];
+    Stats temporary;
+    net.solve_slopes(t,x,stats ? *stats : temporary);
+}
+
 void CapacitorCurrents::sample(const Circuit& c, const Vec& x, double begin, double t, bool jump) {
     auto& net = slopes.capacitive;
     std::fill(net.rhs.begin(),net.rhs.end(),0);
@@ -809,6 +823,10 @@ void CapacitorCurrents::sample(const Circuit& c, const Vec& x, double begin, dou
     // source slopes at t=0+. A right-limit callback can replace the bias.
     if (net.rhs.empty() || (t == 0 && !jump && !c.opt.given)) return;
     stamp_currents(c,x,t,system,balance.get());
+    // Recover the same KCL used to advance charge. Reconstructing only
+    // a binary64 drop can turn a charging current into a discharge.
+    if (!contact_tail.empty()) for (const auto& d : c.devices)
+        if (RcContact::eligible(d)) RcContact(d).correct(contact_tail,system.f);
     // F already contains the solved voltage-source currents, so the
     // extra unknowns here are *corrections* to those branch currents.
     for (auto [row,pin] : net.balance) net.rhs[row] = -system.f[pin];

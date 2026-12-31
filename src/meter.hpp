@@ -102,6 +102,7 @@ public:
     // Lifted voltage probes read the resistor current, not two node voltages.
     bool lifted(size_t query) const { return arrivals[query].contact != nullptr; }
     // BDF supplies the two-word difference before each accepted sample.
+    CapacitorCurrents* capacitor_probes() { return capacitors.get(); }
     void contact_drop(size_t query, double value) { arrivals[query].drop=value; }
     void observe(const MosSamples& samples) { mos = &samples; }
     // Optional stage means replace trapezoids for complete branch-current integrals.
