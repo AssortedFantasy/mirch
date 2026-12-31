@@ -1105,3 +1105,27 @@ nodes, ngspice-47 finds the same initial branch and mean. Without that
 hint it starts at +390 V and reports −0.5 V. The ideal amplifier has
 no supply rails. Agreement on one branch does not establish a unique
 operating point or functioning delta-sigma conversion.
+
+### Sharp comparator into a CMOS gate
+
+In Yocto V8-14 on `9cc8025`, SDIRK2 reached a 6.62 × 10⁻²⁴ s step
+near 30.000169 ns. The comparator's KVL residual was only 0.14 fV but
+the Newton updates of two source currents still exceeded tolerance.
+The common gate's net charge approached zero while both devices
+retained capacitance. Fix the first inverter's gate at 1.06078903371 V
+and drain at 1.40128892631 V. The DC terminal charges are −1.612289 fC
+and +1.612304 fC. Scaling the displacement defect on their sum alone
+forced ever smaller steps.
+
+For an unsensed, unmeasured grounded behavioral driver connected to
+an intrinsic BSIM4 terminal, SDIRK2 also estimates a charge tolerance
+from the sum of `|∂Qᵢ/∂Vⱼ| (atol + rtol |Vᵢ − Vⱼ|)` over other nodes.
+This reuses the bipolar base test. Conduction, node voltages, Newton
+updates and KCL keep their own checks.
+
+Run `python3 tests/transient/compact_feedback.py out/mirch-models`.
+The output-only case takes 10,342 steps. Both output crossings agree
+within 0.2 fs with BDF at `rtol=1e-6 atol=1e-9`, which shares the
+device model. The separate comparator probes check the 10–90% edge
+against `2 atanh(0.8) × 10 µV / (60 MV/s)`, or 366.204 fs. Adding
+these probes alone changed the grid enough to hide the original failure.

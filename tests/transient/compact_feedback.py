@@ -381,6 +381,43 @@ C1 out 0 1e-17
     assert math.isclose(row["results"]["seen"]["value"], estimate, rel_tol=5e-5), row
 
 
+def sharp_comparator():
+    # Opposing gate charges cancel near the second edge. Keep the
+    # output-only run separate as extra crossings change the step grid.
+    deck = """.model n nmos (level=54 version=4.5 vth0=.45 u0=.05 rbodymod=0)
+.model p pmos (level=54 version=4.5 vth0=-.45 u0=.025 rbodymod=0)
+Vdd vdd 0 1.2
+Vtri tri 0 pwl(0 0 20n 1.2 40n 0)
+Vctrl ctrl 0 .6
+Bcmp cmp 0 v=.6*(1+tanh((v(ctrl)-v(tri))/1e-5))
+Mp1 g1 cmp vdd vdd p w=2u l=130n
+Mn1 g1 cmp 0 0 n w=1u l=130n
+Mp2 out g1 vdd vdd p w=4u l=130n
+Mn2 out g1 0 0 n w=2u l=130n
+Cout out 0 20f
+.tran to=40n maxstep=.05n maxsteps=20000
+.measure down v(out) fall=1 level=.6
+.measure up v(out) rise=1 level=.6
+"""
+    # BDF shares the device model. The comparator width and midpoints
+    # follow directly from the tanh law and 60 MV/s input ramp.
+    ref = run(deck, edits=("tran.method=bdf", "tran.rtol=1e-6", "tran.atol=1e-9"))
+    probes = """.measure width trig v(cmp) rise=1 level=.12 targ v(cmp) rise=1 level=1.08
+.measure low v(cmp) fall=1 level=.6
+.measure high v(cmp) rise=1 level=.6
+"""
+    for extra in ("", probes):
+        row = run(deck+extra, edits=("tran.method=sdirk2",))
+        assert row["stats"]["method"] == "sdirk2", row
+        v = {k: a["value"] for k, a in row["results"].items()}
+        for edge in ("down", "up"):
+            assert abs(v[edge]-ref["results"][edge]["value"]) < 2e-15, v
+        if extra:
+            assert abs(v["low"]-10e-9) < 1e-17 and abs(v["high"]-30e-9) < 1e-17, v
+            expected = 2*math.atanh(.8)*1e-5/60e6
+            assert math.isclose(v["width"], expected, rel_tol=1e-5), v
+
+
 def contact_samples():
     # The separate biased device enables compact contact handling.
     # The linear RC path has an independent exact current. A 1 V
@@ -484,6 +521,7 @@ mixed_bias()
 access()
 gate()
 behavioral_gate()
+sharp_comparator()
 floating_package(.4)
 floating_package(0)
 contact_samples()
