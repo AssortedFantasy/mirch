@@ -46,6 +46,34 @@ crossing. Increasing the step ceiling to 0.02 ps kept those displayed
 crossings and moved the quiet peak from 194.0669 to 194.0672 mV.
 This checks integration independently but shares the extracted topology.
 
+## Did every clock receiver make it?
+
+```sh
+python3 bench/spef/drive.py out/spef/gcd.spef.gz --pair clknet_2_0__leaf_clk 'dpath\.a_lt_b\$in0\[2\]' --deadline-ps 25
+OPENBLAS_NUM_THREADS=1 uv run --no-project --with numpy python bench/spef/gcd_check.py out/spef/gcd.spef.gz
+```
+
+On the opposite transition the first receiver, `_444_:CLK`, reaches
+0.5 V at **24.976 ps**. At 25 ps it reads 500.877 mV. Seven of the nine
+receivers are still below threshold. The last one, `_416_:CLK`, reads
+481.242 mV and crosses at **25.499 ps**. Keeping all 288 nets with
+`--full` gives 24.957 ps and 25.480 ps respectively, with the same seven
+misses. Every receiver makes it when the neighbor rises or stays low.
+
+The original load on the first receiver of each net stays in place.
+Try `--load-each` to place 3 fF on **every** receiver. Now even the quiet
+case is late, at 33.829 ps on the two-net cut. Use `--skew-ps 10` to
+delay the neighbor by 10 ps. The report separates the first rise from
+staying above 0.5 V through 200 ps. Missing events keep their status.
+There is no latest arrival if some pins never settled.
+
+The [independent clock check](gcd_check.py) reads the pinned gzip file
+directly, stamps each net's own capacitor rows and solves the symmetric
+conductance-normalized modes. All 54 receiver comparisons (two cuts,
+three patterns, nine pins) agreed on the deadline. Maximum differences
+were 0.007 fs in crossing time and 0.012 µV at 25 ps. This is a check of
+the assumed RC network and stimulus.
+
 ## Drive the entire network
 
 ```sh

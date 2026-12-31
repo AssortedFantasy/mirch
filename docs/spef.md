@@ -40,6 +40,8 @@ out/mirch spef chip.spef.gz --net 'req_msg[17]' --net 'req_msg[23]' \
 ```
 
 These two nets come from the [public GCD example](../bench/spef/README.md).
+The [clock example](../bench/spef/README.md#did-every-clock-receiver-make-it)
+shows why checking the first receiver can miss seven late pins.
 Copy names exactly from `--list`. SPEF spelling, including backslashes,
 hierarchy and case, distinguishes nets. The reader expands `*NAME_MAP`
 references such as `*42:A` using the declared `*DELIMITER`. It generates
