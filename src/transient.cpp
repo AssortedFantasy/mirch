@@ -1036,10 +1036,12 @@ class Integrator {
         // During a Newton correction the same sub-ulp departure from the
         // source chord must not be injected at every iteration. Charge
         // sees dx, so impose the sine increment there too. Keep the
-        // original absolute KVL test at acceptance and at the endpoint.
-        if (!check && !second) for (auto [d,change] : sine_stage) {
-            int i=d->branch;
-            rhs[i]=(change-accepted.f[i])-(get(dx,d->pin[0])-get(dx,d->pin[1]));
+        // absolute KVL test at acceptance. Count the starting residual
+        // once, including when the drive floats above another supply.
+        if (!check) for (auto [d,change] : sine_stage) {
+            int i = d->branch;
+            double drop = second ? forcing[i] : change;
+            rhs[i] = (drop - accepted.f[i]) - (get(dx,d->pin[0]) - get(dx,d->pin[1]));
         }
         // At RS=0 the local diode voltage is exactly a difference of
         // terminal voltages. Keep the correction on the same increments

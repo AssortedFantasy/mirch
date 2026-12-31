@@ -822,6 +822,9 @@ D1 in 0 rect
     mean = 1e-12*math.fsum(math.expm1((.55+.01*math.sin(math.tau*k/64))/vt)
                            for k in range(64))/64
     near(driven["states"]["i(Vin)"]["mean"], -mean, 1e-11)
+    floating = "Vbus rail 0 100\n"+clamped.replace("in 0 ", "in rail ")
+    shifted = run("-", "--period", "10n", "--probe", "in", "--warmup", "0", deck=floating)
+    near(shifted["states"]["i(Vin)"]["mean"], -mean, 1e-11)
     # Independent balance: integral L di = 0 and integral C dv = 0.
     # Ripple comes from the two analytic LC arcs in lab/periodic.
     pwm = ("examples/pss/pwm.cir", "--period", "2u", "--probe", "out")

@@ -38,8 +38,8 @@ drive. In a high-gain loop the tiny voltage error near a late zero
 crossing can otherwise look like a current that grows as the step
 shrinks. The [feedback regression](../tests/transient/check.py) compares
 the positive and negative peaks with the closed-loop transfer function.
-Newton corrections use the requested source increment at the intermediate
-stage. This prevents repeated sub-ulp corrections from creating a false
+Newton corrections use the requested source increment at both stages.
+This prevents repeated sub-ulp corrections from creating a false
 displacement current near cancellation. The [periodic diode test](../tests/pss/check.py)
 checks the mean source current against independent junction quadrature.
 
