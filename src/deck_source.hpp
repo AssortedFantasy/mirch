@@ -129,6 +129,26 @@ struct Cursor {
         return key;
     }
 
+    // EXP is also scalar arithmetic, and .func can define AM or SFFM.
+    // Prefer a valid scalar call. Only diagnose an unsupported waveform
+    // when a failed source value resembles a multi-argument drive.
+    auto dc_value(auto read) {
+        Cursor probe = *this;
+        try {
+            return read(field_value());
+        } catch (const Error&) {
+            if (probe.empty() || View("eEaAsS").find(probe.text.front()) == View::npos) throw;
+            auto name = probe.word();
+            auto key = lower(name);
+            if ((key != "exp" && key != "am" && key != "sffm") || !probe.eat('(') ||
+                probe.empty() || probe.text.starts_with(')')) throw;
+            probe.field_value();
+            if (probe.empty() || probe.text.starts_with(')')) throw;
+            fail("unsupported SPICE waveform " + string(name) +
+                 ". Use PULSE, PWL or SIN for a transient drive.", "E_WAVEFORM");
+        }
+    }
+
     // Whitespace and commas separate values only at depth zero. Keep
     // scanning after a balanced call: max(1,2)+1 is one PWL argument.
     // Leave an assignment '=' for structural probes of key=value, but

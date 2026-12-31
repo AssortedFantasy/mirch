@@ -503,6 +503,13 @@ R2 a 0 quiet 4k
     assert [d["is"] for d in run(binary, deck, both) if "is" in d] == [2e-12, 4e-12]
     for expr in ["(1+2)", "dc (1+2)"]:
         assert run(binary, deck, f"V1 a 0 {expr}\nR1 a 0 1k\n.op\n")[0]["value"] == 3
+    for drive in ("EXP(0 1 1n 2n 4n 2n)", "exp(1 -1 1n 2n)", "am (1,2,3,4,5)", "Sffm(0 1 10Meg 2 1k)"):
+        for body in (f"V1 a 0 {drive}\n", f".subckt leg p\nI1 p 0 {drive}\n.ends\nX1 a leg\n"):
+            run(binary, deck, body + "R1 a 0 1k\n.op\n", error="E_WAVEFORM",
+                detail="unsupported SPICE waveform " + drive.partition("(")[0].strip())
+    run(binary, deck, "V1 a 0 exp(1000)\n.op\n", error="E_PARAM", detail="non-finite")
+    values = run(binary, deck, ".func am(a,b) {a+b}\nV1 a 0 exp(1 - 1)+1\nV2 b 0 am(1,2)\n.op\n")
+    assert [v["value"] for v in values] == [2, 3]
     modeled = resistor.replace("box p", "box p quiet=1 factor=3").replace("quiet 3k", "quiet 'factor * 1k'")
     a, b = run(binary, deck, modeled)
     assert a["model"] == "X1.quiet" and a["value"] == 3000 and a["noiseless"]

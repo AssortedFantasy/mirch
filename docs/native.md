@@ -94,6 +94,8 @@ Cload out 0 20f
 Sources support DC, AC (e.g. `V1 in 0 0 ac 1`), PWL(t0 v0 t1 v1 ...) starting at 0,
 `PULSE(low high [delay [rise [fall [width [period]]]]])` and
 `SIN(offset amplitude Hz [delay [damping [phase_deg]]])`.
+The SPICE source waveforms `EXP`, `AM` and `SFFM` are unsupported.
+The scalar function `exp(x)` remains available in DC expressions.
 
 PULSE defaults to zero delay, one nominal step for each missing edge
 and a high interval lasting the stop time. Omit the period for a single

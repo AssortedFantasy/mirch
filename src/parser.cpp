@@ -1575,7 +1575,7 @@ struct Binding : CardBinding {
             return;
         } else {
             if (type == "dc") in.word();
-            d.value = replace(key + ".dc", value(in.field_value(), 0, "dc"));
+            d.value = replace(key + ".dc", in.dc_value([&](View v) { return value(v, 0, "dc"); }));
         }
         if (!in.empty()) {
             if (periodic) fail("HB sources do not take an AC suffix", "E_ANALYSIS");

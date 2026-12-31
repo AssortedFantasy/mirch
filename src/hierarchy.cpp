@@ -211,7 +211,7 @@ struct Scope {
             out += " ac " + resolve_value(in.field_value());
         } else {
             if (type == "dc") in.word();
-            out += " " + resolve_value(in.field_value());
+            out += " " + in.dc_value([&](View v) { return resolve_value(v); });
             if (!in.empty()) {
                 if (lower(in.word()) != "ac") error("only AC may follow a source value");
                 out += " ac " + resolve_value(in.field_value());
@@ -856,7 +856,7 @@ void index_library(std::span<const Line> definitions, const FunctionScope& globa
                         error("wrong argument count for " + wave + " in " + name);
                 } else if (wave != "ac") {
                     if (wave == "dc") in.name();
-                    expression(in.field_value());
+                    in.dc_value(expression);
                 }
                 if (!in.empty()) {
                     if (lower(in.name()) != "ac") error("expected AC after " + name);
