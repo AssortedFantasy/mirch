@@ -153,7 +153,11 @@ public:
                 r=local;
             } else if (!seen[i] || (q.metric==Metric::Min ? local.value<r.value : local.value>r.value)) {
                 r=local;
-                r.extremum_at=std::clamp(start+local.extremum_at,a,b);
+                if (local.extremum_at>=0) {
+                    double t=std::clamp(start+local.extremum_at,a,b);
+                    Real offset=Real(t)-start;
+                    r.extremum_at=offset==local.extremum_at || state.witnesses(offset,r.value) ? t : -1;
+                }
             }
         }
         seen[i]=true;

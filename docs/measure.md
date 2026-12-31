@@ -364,7 +364,9 @@ The [extracted RC methods](spef.md#find-the-glitch) also return
 `stats.extremum_at`. Each time witnesses a voltage or current on the
 continuous solution, including between source corners. Their search
 bounds the error in the value. A broad or repeated peak can have
-many nearly equal witnesses with very different times.
+many nearly equal witnesses with very different times. If rounding
+the peak time to the simulation clock would put the signal outside
+the search allowance, the amplitude remains available without a timestamp.
 
 When a voltage crosses a requested level, SDIRK2 can retry the step to
 resolve the [local slope](history/gradients.md#crossing-slopes).

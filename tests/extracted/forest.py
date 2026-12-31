@@ -147,6 +147,24 @@ C2 z 0 1f
     assert row["peak"]["value"] + 1e-8 >= row["here"]["value"] > 0
     assert row["edge"]["value"] < 5948.4e-12
 
+    # Both ramps last one clock tick. The RC peak is between ticks,
+    # where no double can serve as a replayable timestamp. Keep its
+    # full amplitude, including with the general graph realization.
+    shift = 2**52
+    for wire in ("R1 x y 1000", "R1 x via 900\nR2 via y 100"):
+        sub_tick = f"""V1 x 0 pwl(0 0 {shift} 0 {shift+1} 1 {shift+2} 0)
+{wire}
+C1 y 0 1m
+.tran to={shift+4}
+.measure peak v(y) max
+.measure left v(y) at={shift+1}
+.measure right v(y) at={shift+2}
+"""
+        row = solve(sub_tick, "--extract")
+        check(row["results"], "peak", "V", 1-math.log(2-1/math.e), 1e-12)
+        assert "peak" not in row["stats"].get("extremum_at", {})
+        assert max(row["results"][k]["value"] for k in ("left","right")) < .4
+
     invalid = """Va a 0 pwl(0 0 1m 1)
 Vb b 0 pulse(0 1 1 1e-18 1e-18 1n 10n)
 R1 a y 1k

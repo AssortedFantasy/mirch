@@ -168,7 +168,8 @@ Results simulate(const Circuit& c, const Request& request, RunStats& stats) {
             trace.row(grid.time[j],row);
         }
         trace.finish();
-        stats.dispatch+=" Sampled "+std::to_string(grid.time.size())+" points per selected probe.";
+        if (!stats.dispatch.empty()) stats.dispatch+=' ';
+        stats.dispatch+="Sampled "+std::to_string(grid.time.size())+" points per selected probe.";
         return out;
     }
     if (c.opt.method != TranMethod::Auto) {

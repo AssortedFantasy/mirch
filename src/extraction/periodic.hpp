@@ -55,9 +55,9 @@ class Periodic {
     static bool edge(const Query& q) { return q.metric==Metric::Rise || q.metric==Metric::Fall; }
 
     static void consider(const Query& q,Result& out,double v,Real at) {
-        double t=std::clamp(double(at),q.from,q.to);
+        double t=at<0 ? -1 : std::clamp(double(at),q.from,q.to);
         if ((q.metric==Metric::Max ? v>out.value : v<out.value) ||
-            (v==out.value && t<out.extremum_at)) {
+            (v==out.value && t>=0 && (out.extremum_at<0 || t<out.extremum_at))) {
             out.value=v;
             out.extremum_at=t;
         }
@@ -102,7 +102,7 @@ class Periodic {
                 out=r;
                 break;
             }
-            consider(q,out,r.value,delay+base+r.extremum_at);
+            consider(q,out,r.value,r.extremum_at<0 ? -1 : delay+base+r.extremum_at);
         }
         return true;
     }
@@ -285,6 +285,8 @@ public:
             if (first!=last && (!edge(q) || out.status=="no_crossing_in_window"))
                 if (!scan(last,last,0,end,q,count,out)) return false;
         }
+        if (out.extremum_at>=0 && !(std::abs(at(out.extremum_at)-out.value)<=
+            margin+8*eps*std::abs(out.value))) out.extremum_at=-1;
         return std::isfinite(out.value);
     }
 };

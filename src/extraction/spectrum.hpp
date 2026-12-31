@@ -326,6 +326,14 @@ public:
         return left<-right ? a:b;
     }
 
+    // The peak may lie between adjacent representable clock ticks.
+    // Its value remains useful even if no timestamp can reproduce it.
+    bool witnesses(Real t,double y) const {
+        Real allowance=std::min(peak_limit,32*guard)+
+                       8*std::numeric_limits<double>::epsilon()*std::abs(y);
+        return std::abs(value(t)-y)<=allowance;
+    }
+
     bool measure(const Query& q, Result& result, int* count=nullptr,
                  Real previous=std::numeric_limits<Real>::quiet_NaN()) const {
         result = Result{unit(q)};
@@ -414,7 +422,8 @@ public:
                     if (v>=peak) { peak=v; at=x; }
                 }
                 result.value=sign*peak;
-                result.extremum_at=double(at);
+                if (double(at)==at || witnesses(double(at),result.value))
+                    result.extremum_at=double(at);
             }
         } else return false;
         return std::isfinite(result.value);
