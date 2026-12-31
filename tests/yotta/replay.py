@@ -24,7 +24,7 @@ EXPECTED = {
     15: dict(vo=(.518808, .0002)), 16: dict(vo=(-.175648, .0002)),
     17: dict(io=(.454941, .00005)), 18: dict(vo=(69.371677, .001)),
     19: dict(il=(5.249716, .0002)), 20: dict(vmax=(5, .0001)),
-    21: dict(vo=(-.09, 1e-12)), 22: dict(v1=(.276376994, 1e-7), v5=(.175757924, 1e-7)),
+    21: dict(vo=(-.09, 1e-12)),
 }
 
 
@@ -41,9 +41,14 @@ def near(label, value, target, budget):
 def check(i, method, args, work):
     path, = CASES.glob(f"{i:02d}_*.cir")
 
-    def invoke(*cmd, raw=False):
+    def invoke(*cmd, raw=False, error=None):
         proc = subprocess.run([args.mirch, *cmd, *([] if raw else ["--json"])],
                               cwd=work, capture_output=True, text=True, timeout=args.timeout)
+        if error:
+            require(proc.returncode == 1, proc.stderr or proc.stdout)
+            detail = json.loads(proc.stdout)["error"]
+            require(detail["code"] == error, detail)
+            return detail["message"]
         require(proc.returncode == 0, proc.stderr or proc.stdout)
         return proc.stdout if raw else json.loads(proc.stdout)
 
@@ -91,6 +96,24 @@ def check(i, method, args, work):
             require(results[name]["status"] == "ok", results[name])
             near(name, results[name]["value"], target, budget)
         return {key: result["value"] for key, result in results.items()}
+
+    if i == 22:
+        # Compare magnitudes across two independent discretizations. The
+        # time origin differs by a quarter cycle between sine and cosine.
+        message = invoke("run", path, error="E_HB_ORDER")
+        require("v5" in message, message)
+        source = path.read_text()
+        transient = work / "settled.cir"
+        transient.write_text(source.split(".hb freq=")[0].replace("tone(0 3 10Meg 0)", "sin(0 3 10Meg)")
+                             + ".tran 20p 2u\n.four 10Meg v(out)\n.end\n")
+        spectrum = invoke("run", transient)["results"]["four.v(out)"]["harmonics"]
+        ref = {row["order"]: row["magnitude"] for row in spectrum}
+        near("fundamental", ref[1], .2762502, 2e-6)
+        near("fifth", ref[5], .17634456, 2e-6)
+        fine = work / "fine.cir"
+        fine.write_text(source.replace("harmonics=15", "harmonics=127"))
+        measure(fine, expected={f"v{h}": (ref[h], 3e-6) for h in (1, 5)})
+        return
 
     measure(path)
 

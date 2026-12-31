@@ -74,8 +74,12 @@ include controls and depend on concurrent load.
 * **08, 22.** Ideal opposing drives cancel exactly at the mixer's
   output. The [RF checks](../rf/README.md) break the symmetry to test
   nonzero conversion. The recovery diode's fifth harmonic at order
-  15 is 0.33% below the settled transient. Order 127 closes the gap
-  to less than 2 µV.
+  15 was 0.33% below the settled transient in magnitude. Its complex
+  coefficient moves 3.1% at order 17, so the original command now
+  returns `E_HB_ORDER`. The replay checks this diagnostic and compares
+  order 127 against a 2 µs transient. The fifth harmonic agrees within
+  2 µV of 176.345 mV. Halving the transient step from 20 to 10 ps
+  changes the magnitude by less than 5 nV.
 * **09–12, 24.** Require a passivity certificate and check held-out
   S parameters after fitting. On 401 additional linearly spaced points,
   the worst absolute error was below 1e−15 for 09–12 and 0.00201 for 24.
