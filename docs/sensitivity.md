@@ -48,6 +48,13 @@ confirm that both edits select the same crossing. For an extremum,
 a change in the winning peak can make the local slope misleading.
 Check the status of the derivative as well as the nominal measurement.
 
+`inconsistent_parameter_slopes` means the estimates from different
+edit sizes or sides disagree. When a shared width changes several
+transistors, try the same request with `tran.rtol=1e-6` and then
+`tran.rtol=1e-7`. Confirm that the slope stabilizes and check
+`stencil_disagreement` before using it. A corner or a change of
+crossing can keep the derivative unresolved even with finer steps.
+
 Use `--delvto` for signed MOS threshold shifts. Use `--compact-geometry`
 to require geometry derivatives or `--no-compact-geometry` to omit them.
 For scripts see [Python Jacobians](stream.md#read-a-jacobian-from-python)

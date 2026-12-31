@@ -141,6 +141,14 @@ these proposals and builds an independent grid.
 
 ### When the first cycle is still growing
 
+For a high-Q oscillator, compare the peak-to-peak swing in two late
+windows before choosing the warmup. The passive amplitude decay time
+Q/(πf) is about 400 µs for Q = 12,566 at 10 MHz. The active loop sets
+the actual growth rate. Two crossings in the first 30 µs can still
+describe a tiny startup oscillation. Extend the transient stop time
+and the warmup together. Check the accepted step count before raising
+`tran.maxsteps`.
+
 When the full oscillator correction exceeds one state scale, Mirch
 tries `(1+σ)I − dΦ/dx` in place of the Newton state block. This steps
 along the predicted cycle drift, leaving the phase equation and
