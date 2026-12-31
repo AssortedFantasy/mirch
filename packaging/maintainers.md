@@ -10,8 +10,10 @@
    pip and uvx from outside the checkout. The three jobs upload artifacts
    for inspection. The build scripts use Python 3.12.
 3. On the tested revision of main, run Release with the exact version
-   (e.g. `0.1.0`, without the v). The workflow rebuilds and retests all
-   targets, stages a draft with SHA256SUMS, sends the same wheels to PyPI
+   (e.g. `0.2.0`, without the v) and the successful dry run's numeric
+   **qualified_run** ID. The workflow checks the origin and revision,
+   downloads and retests each artifact pair, stages a draft with SHA256SUMS,
+   sends those wheels to PyPI
    through Trusted Publishing, then publishes the GitHub release and tag.
    Only the PyPI job requests an identity token.
 4. Check the tag revision, download the assets and run `sha256sum -c SHA256SUMS`.

@@ -7,7 +7,13 @@ on:
         required: false
         type: string
 
+      qualified_run:
+        description: Successful Release run ID on this main commit. Required for publication.
+        required: false
+        type: string
+
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -34,23 +40,39 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
-      - name: Prepare checked BSIM4 and OSDI sources
+      - name: Select the exact artifacts tested on this commit
+        if: inputs.publish_version != ''
+        env:
+          RUN_ID: ${{ inputs.qualified_run }}
+          ARTIFACT: mirch-${{ matrix.runner }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          python -m pip install build wheel twine uv
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main && "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
+            jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              .path == ".github/workflows/release.yml" and .event == "workflow_dispatch" and
+              .head_repository.full_name == $repo and .head_branch == "main" and
+              .head_sha == $sha and .conclusion == "success"'
+          gh run download "$RUN_ID" --name "$ARTIFACT" --dir dist
+      - run: python -m pip install build wheel twine uv
+      - name: Prepare checked BSIM4 and OSDI sources
+        if: inputs.publish_version == ''
+        run: |
           for try in 1 2 3; do
             python packaging/prepare.py --fetch && exit 0
             sleep 5
           done
           exit 1
       - name: Build on the Linux ABI baseline
-        if: runner.os == 'Linux'
+        if: inputs.publish_version == '' && runner.os == 'Linux'
         env:
           IMAGE: ${{ matrix.image }}
         run: |
           docker run --rm --network=none -u "$(id -u):$(id -g)" -v "$PWD:/build" -w /build "$IMAGE" \
             make -sj4 models shared NATIVE=models LDFLAGS="-static-libstdc++ -static-libgcc"
       - name: Build for Apple Silicon
-        if: runner.os == 'macOS'
+        if: inputs.publish_version == '' && runner.os == 'macOS'
         env:
           CXX: g++-15
           CC: gcc-15
@@ -63,9 +85,11 @@ jobs:
             if otool -L "$bin" | grep -E '/opt/homebrew|/usr/local'; then exit 1; fi
             codesign --force --sign - "$bin"
           done
+      - name: Bundle the native runtime
+        if: inputs.publish_version == ''
+        run: python packaging/bundle.py
       - name: Check relocated binaries, pip, uvx and Python
         run: |
-          python packaging/bundle.py
           python -m twine check --strict dist/*.whl
           python packaging/check.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
