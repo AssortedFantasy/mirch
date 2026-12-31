@@ -275,15 +275,32 @@ reduced accepted steps from 48,036 to 8,803. Both runs gave
 was `a826527` plus `2a04353`. Delays with many distinct sums can still
 exhaust the step budget.
 
+On a continuous line, each in-flight knot also carries the rounding
+remainder of its arrival time. The solver uses binary64 timestamps,
+then includes the remainder in the next delay sum. This keeps a split
+line from accumulating one extra rounding error at each bounce. When
+several arrivals share a tick, the earliest supplies the remainder.
+An explicit source corner takes precedence. Switched fronts still use
+their two-sided event calendar.
+
 A later flight can map two distinct samples of a continuous ramp to one
-receiving time. Between source corners, with no pending front, Mirch
-keeps the first value for launches within 4ε of the launch time if
-the difference is within both 1% of `atol` and 4096ε on the voltage
-scale (at least 1 V). Here ε is binary64 machine epsilon. This limits
+receiving time. With no pending front, Mirch keeps the first value for
+launches within 4ε of the launch time if the difference is within both
+1% of `atol` and 4096ε on the voltage scale (at least 1 V). This can
+include one source corner in a continuous network. Two source corners
+still require agreement to arithmetic roundoff. Here ε is binary64 machine epsilon. This limits
 the additional allowance for solver noise even with loose tolerances.
 The [coincident sampling test](check.py) checks the midpoint and area
 of a 2 ps matched ramp. Turning the samples into an explicit 0.5 pV step
 still yields `E_TIME_RESOLUTION`.
+
+The [repeated-flight check](check.py) compares a capacitive
+termination against the plateau sum and a 0.3 + 0.7 ns splice against
+its steady 4/7 V forward and 2/7 V return pulses. On `d643c49`, the
+first stopped at a spurious collision and the second used a million
+generic steps by 98.9 ns. With the remainder, the generic solve
+reached 300 ns in 246,479 steps. Incommensurate delays can still
+produce many distinct knots.
 
 ### Fewer launches with bounded interpolation error
 

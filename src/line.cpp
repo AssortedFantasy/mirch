@@ -8,9 +8,11 @@
 #include "compiled_plan.hpp"
 #include "storage.hpp"
 #include "switches.hpp"
+#include "wide_float.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <map>
 #include <span>
 
@@ -310,12 +312,34 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
     }
     Vec voltage(dc.ports.size());
     vector<SlopeWindow> windows(dc.ports.size());
-    bool compacted = false, pin_last = true;
+    vector<bool> source_corner(dc.ports.size());
+    bool compacted = false;
     double next_source = 0;
+    // Round a flight for the integrator, retaining its residual for
+    // the next flight. Otherwise equal delay sums can drift apart by
+    // one tick at each reflection. Store only pending history knots.
+    // Switched fronts use the separate two-sided calendar above.
+    vector<std::deque<detail::DoubleDouble>> flights(dc.ports.size());
     double launch = 0;
     auto accepted = [&](double t, const Vec& x) {
         double previous = launch;
         launch = t;
+        detail::DoubleDouble instant(t);
+        // An explicit source corner owns its timestamp. If several
+        // paths land on one tick use their earliest arrival, regardless
+        // of device order. Every drive is still sampled at t.
+        const bool source = t >= next_source;
+        bool inherited = false;
+        for (auto& queue : flights) {
+            while (!queue.empty() && queue.front().hi <= t) {
+                auto due = queue.front();
+                queue.pop_front();
+                if (due.hi == t && !source && (!inherited || due.lo < instant.lo)) {
+                    instant = due;
+                    inherited = true;
+                }
+            }
+        }
         if (t == 0) {
             // The Norton network can have several nonlinear operating points.
             // Starting it on a different branch would create a fictitious edge.
@@ -332,7 +356,8 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
                 if (matched.receiver >= 0) continue;
                 auto& history = network.devices[start+(j^1)].source.args;
                 if (history[history.size()-2] >= network.opt.stop) continue;
-                double arrival = t+p.delay;
+                auto due = instant+p.delay;
+                double arrival = due.hi;
                 if (!(arrival > t && std::isfinite(arrival))) resolution();
                 double input = network.devices[start+j].source.at(t,0);
                 double out = 2*(voltage[j]/p.z) - input;
@@ -344,28 +369,36 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
                     const double* right = pending(arrival,j^1);
                     double latest = right ? *right : history.back();
                     if (!same_voltage(latest*p.z,out*p.z)) {
-                        // Two continuous solves separated by a handful of ticks
-                        // can disagree by more than arithmetic roundoff. Only
-                        // allow this between source corners, with no pending
-                        // front. Bound the lost voltage absolutely even when
-                        // relative error is loose or the delay is very long.
+                        // An incidental sample one tick from the end of a
+                        // ramp can share its arrival. Preserve that corner.
+                        // Never combine two source corners or a pending front,
+                        // and cap the uncertainty even at loose tolerances.
                         constexpr double eps = std::numeric_limits<double>::epsilon();
                         double scale = std::max({1.,std::abs(latest*p.z),std::abs(out*p.z)});
-                        if (right || pin_last || t >= next_source || t-previous > 4*eps*t ||
+                        if (right || (source_corner[j] && source) ||
+                            (switches && (source_corner[j] || source)) || t-previous > 4*eps*t ||
                             std::abs(latest-out)*p.z > std::min(.01*network.opt.atol,4096*eps*scale))
                             resolution();
                     }
+                    // Keep the first value. Changing it can rewrite a
+                    // segment already read by the integrator. Pin the
+                    // arrival through any further coincident launches.
+                    if (source) source_corner[j] = true;
                     continue;
                 }
+                bool pin_last = source_corner[j];
+                source_corner[j] = source;
                 // Never rewrite any interval already seen by the
                 // integrator, merge through a wavefront or lose a
                 // user-specified source corner. The Norton PWL stores
                 // the traveling wave divided by Z.
+                auto& queue = flights[j];
                 auto& window = windows[j];
                 if (!generic && !pin_last && history.size() >= 4 &&
                     !fronts.contains(history[history.size()-2]) && !fronts.contains(history[history.size()-4]) &&
                     history[history.size()-4] > t && window.extend(history,arrival,out,
                         allowance[j]*(network.opt.atol/p.z + network.opt.rtol*std::abs(history.back())),p.z)) {
+                    if (!switches) queue.back() = due;
                     compacted = true;
                     continue;
                 }
@@ -377,6 +410,10 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
                 if (history.size() >= 4 && out == history.back() && out == history[history.size()-3]
                     && !fronts.contains(history[history.size()-2]) && !fronts.contains(history[history.size()-4])) {
                     history[history.size()-2] = arrival;
+                    if (!switches) {
+                        if (queue.empty()) queue.push_back(due);
+                        else queue.back() = due;
+                    }
                     continue;
                 }
                 if (history.size() >= 2048) {
@@ -384,12 +421,12 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
                     if (history[half] <= t)
                         history.erase(history.begin(), history.begin()+half);
                 }
+                if (!switches) queue.push_back(due);
                 history.push_back(arrival);
                 history.push_back(out);
             }
         }
-        pin_last = t >= next_source;
-        if (pin_last && matched.receiver < 0 && t < network.opt.stop) {
+        if (source && matched.receiver < 0 && t < network.opt.stop) {
             next_source = infinity;
             for (size_t i=0; i<start; ++i) {
                 const auto& src = network.devices[i].source;

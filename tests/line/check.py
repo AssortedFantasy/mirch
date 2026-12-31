@@ -142,6 +142,68 @@ R3 e 0 50
     assert run(narrow, options=("--generic",), status="failed")["error"]["code"] == "E_TIME_RESOLUTION"
 
 
+def repeated_flights():
+    # At first arrival the series source launches 2/3 V. The load
+    # multiplies it by 1.5, with a 375 fs time constant. The first
+    # plateau lasts over 1000 time constants. The returning echoes
+    # alternate with ratio -1/6 on the settled part of each plateau.
+    rc = """V1 in 0 pulse(0 1 0 50p 50p 400p 2n)
+Rs in a 25
+T1 a 0 b 0 Z0=50 TD=1n
+Rl b 0 150
+C1 b 0 10f
+.tran to=20n
+.measure peak v(b) max
+.measure late v(b) at=19.25n
+"""
+    data = run(rc)
+    check(data, "peak", 1, 1e-5)
+    check(data, "late", (1-(-1/6)**10)/(1+1/6), 1e-5)
+
+    # At the splice the forward and returning pulses are disjoint.
+    # The former tends to (2/3)/(1+1/6) V. Keep full histories here.
+    split = """V1 in 0 pulse(0 1 0 100p 100p 400p 2n)
+Rs in a 25
+T1 a 0 m 0 Z0=50 TD=300p
+T2 m 0 b 0 Z0=50 TD=700p
+Rl b 0 150
+.tran to=300n
+.measure peak v(m) max from=250n to=300n
+.measure returning v(m) at=299.95n
+"""
+    data = run(split, options=("--generic",))
+    assert data["stats"]["method"] == "line-sdirk2"
+    check(data, "peak", 4/7)
+    check(data, "returning", 2/7)
+
+    # Two identical series R||L sections in matched lines. Before
+    # the first cavity echo the ramp sees (1-beta*s*tau/(1+s*tau))².
+    r, l = 5.553263828406666, 2.2095734714608598e-11
+    beta = r/(100+r)
+    tau = l*(1/r+1/100)
+    t = 25e-12
+    expected = (t+2*beta*tau*math.expm1(-t/tau)+beta**2*t*math.exp(-t/tau))/50e-12
+    foster = f"""V1 src 0 pwl(0 0 50p 0 100p 2 2n 2)
+Rs src a 50
+T1 a 0 m1 0 z0=50 td=31.25p
+R1 m1 m2 {r}
+L1 m1 m2 {l}
+T2 m2 0 m3 0 z0=50 td=62.5p
+R2 m3 m4 {r}
+L2 m3 m4 {l}
+T3 m4 0 b 0 z0=50 td=31.25p
+Rl b 0 50
+.tran to=600p maxstep=5p rtol=1e-6
+.measure before v(b) at=174p
+.measure ramp v(b) at=200p
+.measure late v(b) at=500p
+"""
+    data = run(foster)
+    check(data, "before", 0)
+    check(data, "ramp", expected, 1e-6)
+    check(data, "late", 1, 1e-6)
+
+
 def reflections():
     for load in (25, 50, 100):
         v = load/(load+50)
@@ -1123,6 +1185,7 @@ if __name__ == "__main__":
         reflections()
         sensitivity()
         coincident_samples()
+        repeated_flights()
         simultaneous_arrivals(50, 75, 410e-12, 350e-12)
         simultaneous_arrivals(109.54451150103322, 85.28028654224417,
                               4.1079191812887455e-10, 3.5178118198675717e-10)
