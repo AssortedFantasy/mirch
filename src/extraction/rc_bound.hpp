@@ -19,14 +19,24 @@ struct Bound {
     // Total variation of the residual forcing on an unbounded ramp.
     // Includes the jump from zero for static and algebraic terms.
     Real variation=0;
+    // A projection and the physical response have the same DC limit.
+    // Bound the sum of their dynamic amplitudes and slowest time.
+    Real lag=0, slow=0;
     // If E is the error on an unbounded ramp, a finite ramp leaves
     // E(t) - E(t-width). After the falling slope corner, integrate
     // |E'(s)| <= slope/s over that interval. The ordinary uniform
     // estimate is still necessary on and near the ramp. A zero slope
     // field means no derivative estimate was computed (direct modes).
     Real after(Real width, Real age) const {
-        if (!(age>0 && slope>0)) return value;
-        return std::min(value,slope*std::log1p(width/age));
+        if (!(age>0)) return value;
+        Real result=value;
+        if (slope>0) result=std::min(result,slope*std::log1p(width/age));
+        if (slow>0 && lag>0) {
+            // Cap the exponent before underflow even on binary64.
+            Real tail=lag*std::exp(-std::min(age/slow,Real(500)));
+            if (tail>0) result=std::min(result,tail);
+        }
+        return result;
     }
 
     void add(Real amplitude,Real scaled_derivative=0) {
@@ -69,13 +79,14 @@ inline bool envelope(const Row& tau,const Row& beta,Bound& out) {
         }
         Real max_v=0, max_d=0;
         for (Real x:v) max_v+=std::abs(x);
+        for (Real x:d) max_d+=std::abs(x);
         // d is b times the derivative in physical time. Integrate
-        // each absolute monomial on [-1,1], retaining cancellation
-        // between the poles before bounding the total variation.
-        for (size_t j=0; j<d.size(); ++j) {
-            max_d+=std::abs(d[j]);
-            variation+=std::abs(d[j])*((b-a)/b)/(j+1);
-        }
+        // |d0+d1*x| exactly on [-1,1], then bound higher monomials.
+        // This retains cancellation even near an extremum of b(t).
+        Real intercept=std::abs(d[0]), tilt=std::abs(d[1]);
+        Real area=tilt<=intercept ? intercept : (tilt+intercept*(intercept/tilt))/2;
+        for (size_t j=2; j<d.size(); ++j) area+=std::abs(d[j])/(j+1);
+        variation+=area*((b-a)/b);
         peak=std::max(peak,max_v);
         derivative=std::max(derivative,max_d);
         a=b;

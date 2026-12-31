@@ -328,6 +328,23 @@ An independent ARM64 execution of the indexed checks covered 1, 7, 12,
 and max. Across 90 transients the largest difference was 1.78e-14 V.
 All are linear resistor and capacitor tests with prescribed drives.
 
+### How long can an earlier error matter?
+
+Two 25-section wires reach the same supply with a 10 ps skew in a
+1 ms ramp. Their differential voltage is inside ±1e−17 V from 1.9 ms
+onward. With binary64 intermediates on `526740d`, the sample was zero
+but the settling result was uncertain. A uniform projection allowance
+exceeded the entire band long after every physical mode had decayed.
+
+A completed ramp of width `w` leaves a lag
+`exp(−age/M) (I − exp(−w/M)) J` in normalized coordinates. Bound the
+slowest time by `tr(M)`, using the path resistance bound for both
+capacitor plates. Add the decay envelopes of the projected arms and
+take the smaller of this estimate and the residual estimate. The
+[skew case](../../tests/extracted/forest.py) now recovers the requested
+window start with either precision. This refinement applies only if all
+pending observations start after the ramp.
+
 ### Driven capacitor plates
 
 ```sh
@@ -443,6 +460,13 @@ can increase under refinement. Both trajectories have numerical error.
 For an independent check, [fold two separate ladders](../../tests/spef/reduced.py)
 in common and differential modes and compare terminal currents and
 thermal noise to the emitted model.
+
+Two additional Linux sweeps, ARM64 and x86-64, tried 8 to 2,048
+sections per lane, bands of 25, 65 and 175 GHz with 1, 0.1 and 0.01 aF
+targets respectively, and both transient tolerances. Over 72 sweeps
+of eight launches, no sampled bit changed. The largest differences were
+0.265 fs in edge time, 0.49 µV in sampled voltage and 4e-8 in relative
+supply charge. These are observations on this circuit.
 
 ### What the frequency bound covers
 

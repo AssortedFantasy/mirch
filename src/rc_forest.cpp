@@ -300,6 +300,20 @@ struct Modes : rc::Metric {
         amplitude.resize(m);
         Matrix residual(m);
         Row missing=input.drive;
+        // The slowest physical RC time is at most tr(B^T C B).
+        // A capacitor contributes c ||B^T(e_a-e_b)||^2. Use the
+        // terminal path bounds, with slack for scalar arithmetic.
+        for (auto [a,b,c]:caps)
+            error.slow+=Real(4)*c*(path[a]+(b<0 ? 0 : path[b]));
+        // After a finite ramp the physical lag equals
+        // exp(-age/M)(I-exp(-width/M)) J, J=M drive-h. Algebraic
+        // directions contribute zero. Bound ||J|| without subtracting
+        // driven plates, then add the projected arms individually.
+        error.lag=error.slow*norm(input.drive);
+        if (!input.plates.empty()) for (auto [k,s]:group.plates) {
+            auto [a,b,c]=caps[k];
+            error.lag+=Real(2)*c*std::sqrt(path[a])*std::abs(input.plates[k]);
+        }
         int axis=0;
         Real largest=0;
         // The longest accumulation chain in the two tree sweeps.
@@ -318,6 +332,8 @@ struct Modes : rc::Metric {
         for (int k=0; k<m; ++k) {
             Row u=proposal.lift(k);
             amplitude[k]=input.amplitude(u,tau[k]);
+            error.slow=std::max(error.slow,tau[k]);
+            error.lag+=2*tau[k]*std::abs(amplitude[k])*norm(u);
             auto& r=residual[k];
             if (reciprocal) {
                 r=mass(voltage(u));

@@ -66,7 +66,7 @@ jobs:
       - name: Verify executable identity and circuit workflows
         run: |
           status=0
-          for suite in version record mi behavior compiler tolerance skew ac_band stability four tf step study trace; do
+          for suite in version record mi behavior compiler tolerance skew ac_band stability four tf step study trace spef extracted; do
             echo "::group::$suite"
             python3 "tests/$suite/check.py" out/mirch || status=1
             echo "::endgroup::"

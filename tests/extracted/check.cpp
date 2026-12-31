@@ -1,5 +1,6 @@
 #include "analysis.hpp"
 #include "extraction/residual.hpp"
+#include "extraction/rc_bound.hpp"
 
 #include <cassert>
 
@@ -85,6 +86,15 @@ int main(int argc,char** argv) {
             return 1;
         }
     }
+    // Total variation on a reciprocal ramp includes the algebraic
+    // jump. Two opposing exponentials rise to 1/4 then return to zero.
+    rc::Bound jump, pulse;
+    assert(rc::envelope({0,1},{1,0},jump));
+    assert(jump.variation>=1 && jump.variation<1.01);
+    assert(rc::envelope({1,2},{1,-1},pulse));
+    assert(pulse.variation>=.5L && pulse.variation<.65L);
+    assert(pulse.value>=.25L && pulse.value<.4L);
+
     // r=3 exp(-2t). A=9/4, B=9/32. Cauchy bound >= 3/2.
     Residual scalar({2});
     scalar.add({3},{2},1);
