@@ -158,7 +158,14 @@ detail::DoubleDouble affine_overdrive(const Device& v, double t, double target, 
 Source::Ramp Source::right_ramp(double t) const {
     if (wave == Wave::DC) return {};
     auto span = [](double a, double b, double left, double right) {
-        return Ramp{static_cast<long double>(b)-a,static_cast<long double>(right)-left};
+        auto tail=[](long double x,long double y,long double sum) {
+            long double part=sum-x;
+            return (x-(sum-part))+(y-part);
+        };
+        Ramp r{static_cast<long double>(b)-a,static_cast<long double>(right)-left};
+        r.delta_tail=tail(b,-a,r.delta);
+        r.width_tail=tail(right,-left,r.width);
+        return r;
     };
     if (wave == Wave::PWL) {
         const size_t i = upper(args,t);
@@ -177,8 +184,8 @@ Source::Ramp Source::right_ramp(double t) const {
 
 long double Source::right_slope(double t) const {
     if (wave == Wave::Sin) return sin_slope(t);
-    auto [delta,width]=right_ramp(t);
-    return delta/width;
+    auto r=right_ramp(t);
+    return r.delta/r.width;
 }
 
 double Source::next(double t) const {

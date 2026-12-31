@@ -37,8 +37,7 @@ struct Bound {
     // If E is the error on an unbounded ramp, a finite ramp leaves
     // E(t) - E(t-width). After the falling slope corner, integrate
     // |E'(s)| <= slope/s over that interval. The ordinary uniform
-    // estimate is still necessary on and near the ramp. A zero slope
-    // field means no derivative estimate was computed (direct modes).
+    // estimate is still necessary on and near the ramp.
     Real after(Real width, Real age) const {
         Real result=value;
         for (auto [cost,tau]:columns) result+=cost*(width>=tau ? 1 : width/tau);

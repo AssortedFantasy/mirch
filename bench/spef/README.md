@@ -455,6 +455,15 @@ a three-way split shifted the 3 s reading by 110 µV. The corrected
 result agrees with the one-pole prediction to 1 pV. The experiment
 isolates numerical cancellation. It omits instrument leakage.
 
+With unequal ramp durations, also preserve the low word of the slope
+before summation. A 1 PΩ return shunted by 1 fF sees ramps of 1 A in
+3 s and 0.5 A in 3 s opposed by 2 A in 4 s. KCL gives zero through
+2 s. On `10fa75a`, rounding each ratio separately created a false 1 µV
+rise at 0.4104 s on Linux x86-64. Reversing declaration order must
+preserve both the absence of this crossing and the nonzero signal
+when the first input starts 10 zA higher. The test also shifts one
+launch by 10 zs, checking that a brief unbalanced interval still counts.
+
 Change the connections with `bench/spef/modes.py --mesh --plates` on
 the [dense control](#driven-capacitor-plates). On 512 random networks
 with 3–144 free nodes (`--methods extract`), 175 direct and 337 projected

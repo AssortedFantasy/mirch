@@ -440,6 +440,11 @@ struct Modes : rc::Metric {
         return std::isfinite(error.value) && std::isfinite(error.slope);
     }
 
+    std::pair<Real,Real> current(const Row& direction,size_t j) const {
+        size_t i=sources.size()+j, tail=i+group.loads.size();
+        return {direction[i],tail<direction.size() ? direction[tail] : 0};
+    }
+
     // The conductance term at a driven terminal is g*V. For a
     // resistor mesh the DC profile need not equal any single rail.
     template<class V,class I> void bias(V voltage_at,I current_at,Row& step,Row& drive) const {
@@ -460,9 +465,9 @@ struct Modes : rc::Metric {
         }
         for (size_t j=0; j<group.loads.size(); ++j) {
             auto [a,b,d]=group.loads[j];
-            Real i=current_at(j,*d);
-            if (a>=0) rhs.add(a,-i);
-            if (b>=0) rhs.add(b,i);
+            auto [i,tail]=current_at(j,*d);
+            if (a>=0) { rhs.add(a,-i); if (tail) rhs.add(a,-tail); }
+            if (b>=0) { rhs.add(b,i); if (tail) rhs.add(b,tail); }
         }
         rhs.collect(*this);
         Metric::voltage(drive,step);
@@ -485,7 +490,9 @@ struct Modes : rc::Metric {
         auto [it,fresh]=plateaus.try_emplace(t);
         if (fresh) {
             Row step(n),drive(n);
-            bias(at,[&](size_t,const Device& d){return d.source.at(t,d.value);},step,drive);
+            bias(at,[&](size_t,const Device& d) {
+                return std::pair{Real(d.source.at(t,d.value)),Real(0)};
+            },step,drive);
             for (const auto& [pins,_]:group.probes)
                 it->second.push_back(difference(pins,step,at));
         }
@@ -513,10 +520,10 @@ struct Modes : rc::Metric {
             Real amplitude=input.gain(coefficients[k],tau[k]);
             record(k,amplitude,modes[k]);
             missing.remove(amplitude,q[k]);
-            error.value+=std::abs(amplitude)*defect[k];
+            error.column(std::abs(amplitude)*defect[k],tau[k]);
         }
-        error.value+=omitted(missing,input);
-        error.variation=error.value;
+        error.add(omitted(missing,input));
+        error.slope*=2; // two corners of the finite ramp
     }
 
     bool response(const Row& direction,Block& block,int limit) {
@@ -527,7 +534,7 @@ struct Modes : rc::Metric {
         };
         Row step(n);
         Input input{Row(n),{},{}};
-        bias(change,[&](size_t j,const Device&){return direction[sources.size()+j];},
+        bias(change,[&](size_t j,const Device&){return current(direction,j);},
              step,input.drive);
         for (auto [k,s]:group.plates) if (Real v=change(s)) {
             if (input.plates.empty()) input.plates.resize(caps.size());
@@ -620,7 +627,7 @@ struct Modes : rc::Metric {
                 return direction[pos-sources.begin()];
             };
             Row step(n), drive(n);
-            bias(change,[&](size_t j,const Device&){return direction[sources.size()+j];},
+            bias(change,[&](size_t j,const Device&){return current(direction,j);},
                  step,drive);
             auto& w=block.weights[id];
             w.resize(tau.size()+1);
@@ -668,18 +675,15 @@ struct Modes : rc::Metric {
                 pattern.add(d,start,rail_id==d.pin[0] ? 1 : -1);
             }
             for (const auto& load:group.loads) pattern.add(*load.source,start,1);
-            // Preserve exact cancellation of synchronized injections.
-            // Dividing 1 and .5 by a common 1.5 before summing can
-            // leave a false sensor current in a high-impedance region.
-            if (!group.loads.empty() && pattern.scale) {
-                auto& r=pattern.largest;
-                r.delta=std::copysign(std::scalbn(Real(1),std::ilogb(r.delta)),r.delta);
-                pattern.scale=r.delta/r.width;
-            }
             if (!std::isfinite(pattern.scale)) return false;
             int id=-1;
             if (pattern.scale) {
-                auto [it,fresh]=patterns.try_emplace(pattern.direction(),int(patterns.size()));
+                Row key=group.loads.empty() ? pattern.direction() :
+                                              pattern.current_direction(sources.size());
+                if (!std::isfinite(pattern.scale) || !pattern.scale ||
+                    !std::all_of(key.begin(),key.end(),[](Real x){return std::isfinite(x);}))
+                    return false;
+                auto [it,fresh]=patterns.try_emplace(std::move(key),int(patterns.size()));
                 id=it->second;
                 if (fresh) {
                     int cap=patterns.size()>4 ? rc::receiver_order : rc::max_order;

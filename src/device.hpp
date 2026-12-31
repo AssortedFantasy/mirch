@@ -17,7 +17,8 @@ struct Source {
     // DC uses Device.value. For time-varying sources DC operating point uses at(0).
     double at(double t, double dc) const;
     double sin_slope(double t = 0) const; // right derivative of SIN(offset amplitude Hz)
-    struct Ramp { long double delta=0, width=1; };
+    // Keep subtraction tails for sources that cancel in the same KCL row.
+    struct Ramp { long double delta=0, width=1, delta_tail=0, width_tail=0; };
     Ramp right_ramp(double t) const; // affine sources, before dividing by duration
     long double right_slope(double t) const; // whole affine segment, including after an interior event
     double next(double t) const; // next breakpoint strictly after t, or infinity

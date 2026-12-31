@@ -17,6 +17,7 @@ struct DrivePattern {
     void add(const Device& d,double t,int sign) {
         auto r=d.source.right_ramp(t);
         r.delta*=sign;
+        r.delta_tail*=sign;
         ramps.push_back(r);
         Real slope=r.delta/r.width;
         if (std::abs(slope)>std::abs(scale)) {
@@ -26,8 +27,41 @@ struct DrivePattern {
     }
     Row direction() const {
         Row key;
-        for (auto [delta,width]:ramps)
-            key.push_back(width==largest.width ? delta/largest.delta : (delta/width)/scale);
+        for (auto r:ramps)
+            key.push_back(r.width==largest.width ? r.delta/largest.delta : (r.delta/r.width)/scale);
+        return key;
+    }
+
+    // A shared duration cancels exactly, even if pulse periods round
+    // differently on later cycles. For different durations, divide
+    // before normalizing, retaining the quotient remainder by FMA.
+    // Use a binary scale in both cases. Otherwise 1/3 + 1/6 - 1/2
+    // can drive a false voltage across a high-impedance return.
+    Row current_direction(size_t first) {
+        auto loads=ramps.begin()+first;
+        bool common=std::all_of(loads,ramps.end(),[&](const auto& r) {
+            return !r.delta || (r.width==largest.width && r.width_tail==largest.width_tail);
+        });
+        auto power=[](Real x) {return std::copysign(std::scalbn(Real(1),std::ilogb(x)),x);};
+        if (!common) largest={scale,1};
+        largest.delta=power(largest.delta);
+        scale=largest.delta/largest.width;
+        Row key=direction();
+        for (size_t i=first;i<ramps.size();++i) {
+            auto r=ramps[i];
+            if (!r.delta) continue;
+            Real tail=r.delta_tail;
+            if (!common) {
+                Real q=r.delta/r.width;
+                tail=(std::fma(-q,Real(r.width),Real(r.delta))+
+                      (tail-q*r.width_tail))/r.width;
+            }
+            if (!tail) continue;
+            // Include low words in the cache key so distinct small
+            // currents cannot alias the same dominant waveform.
+            if (key.size()==ramps.size()) key.resize(2*ramps.size()-first);
+            key[ramps.size()+i-first]=tail/largest.delta;
+        }
         return key;
     }
 };

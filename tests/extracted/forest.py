@@ -316,6 +316,26 @@ C1 x 0 1f
     check(row["results"], "ramp", "V", .1*(1+math.exp(-1)), 1e-13)
     check(row["results"], "hold", "V", .2+.1*math.expm1(-1)*math.exp(-2), 1e-13)
 
+    # KCL is exactly zero despite the unequal ramp widths. Change
+    # an endpoint by 10 zA, or a launch by 10 zs. The two different
+    # perturbations produce opposite signals on this one-second pole.
+    for first in ("0 0", "0 1e-20", "0 0 1e-20 0"):
+        ramps = [f"I1 0 x pwl({first} 3 1)", "I2 0 x pwl(0 0 3 .5)", "I3 x 0 pwl(0 0 4 2)"]
+        body = ["R1 x 0 1e15", "C1 x 0 1f", ".tran to=2",
+                ".measure one v(x) at=1", ".measure two v(x) at=2"]
+        if first == "0 0":
+            body += [".measure hit v(x) rise=1 level=1e-6"]
+        for order in (ramps, ramps[::-1]):
+            row = solve("\n".join(order+body)+"\n", "--extract", success=first!="0 0")
+            assert row["stats"]["method"] == "rc-forest", row
+            if first == "0 0":
+                assert row["results"]["hit"]["status"] == "no_crossing_in_window"
+            for key, t in (("one", 1), ("two", 2)):
+                step = -math.expm1(-t)
+                ramp = t-step
+                shift = {"0 0": 0., "0 1e-20": 1-ramp/3, "0 0 1e-20 0": -step/3+ramp/9}
+                check(row["results"], key, "V", 1e-5*shift[first], 2e-16)
+
     # Branch currents only cancel after reaching the common root.
     # KCL over all the free nodes eliminates Iab, Cf and all internal
     # resistors. During the ramp x' + x = 1 + 1e-5 t. On hold the RHS
