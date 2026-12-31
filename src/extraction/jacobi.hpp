@@ -6,7 +6,8 @@
 namespace mirch::extraction {
 // Cyclic Jacobi rotations. The row vectors u[p] store the eigenvectors,
 // allowing unit-stride triangular solves when returning to physical units.
-inline bool diagonalize(vector<vector<long double>>& h, vector<vector<long double>>& u) {
+inline bool diagonalize(vector<vector<long double>>& h, vector<vector<long double>>& u,
+                        long double absolute = 0) {
     using Real = long double;
     constexpr Real eps = std::numeric_limits<Real>::epsilon();
     const int n = h.size();
@@ -14,10 +15,13 @@ inline bool diagonalize(vector<vector<long double>>& h, vector<vector<long doubl
     for (int sweep = 0; sweep < 32; ++sweep) {
         bool done = true;
         for (int p = 0; p < n; ++p) {
-            if (!(h[p][p] > 0)) return false;
+            if (!absolute && !(h[p][p] > 0)) return false;
             for (int q = p + 1; q < n; ++q) {
                 Real b = h[p][q], d = (h[q][q] - h[p][p]) / 2;
-                if (std::abs(b) <= 4 * eps * std::sqrt(h[p][p] * h[q][q])) continue;
+                // With a nonzero absolute threshold, permit algebraic
+                // modes. The caller rechecks their physical residuals.
+                if (absolute ? std::abs(b)<=absolute
+                             : std::abs(b)<=4*eps*std::sqrt(h[p][p]*h[q][q])) continue;
                 done = false;
                 Real t = b / (d + std::copysign(std::hypot(d,b),d));
                 Real c = 1 / std::sqrt(1 + t*t), s = c * t;

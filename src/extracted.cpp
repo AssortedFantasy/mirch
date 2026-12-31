@@ -9,6 +9,9 @@
 #include <cmath>
 
 namespace mirch {
+namespace extraction {
+bool forest(const Circuit&, Results&, Stats&, bool requested);
+}
 namespace {
 using namespace extraction;
 constexpr int none = -2;
@@ -476,10 +479,10 @@ bool grid(const Circuit& c, Results& results, Stats& stats) {
 }
 } // namespace
 
-bool extracted(const Circuit& c, Results& results, Stats& stats) {
+bool extracted(const Circuit& c, Results& results, Stats& stats, bool requested) {
     if (c.opt.analysis != Analysis::Tran || c.queries.empty()) return false;
     if (grid(c, results, stats)) return true;
-    if (!c.opt.given) return false;
+    if (!c.opt.given) return extraction::forest(c,results,stats,requested);
     try {
         return extraction::reduction::reduce(c, results, stats);
     } catch (const Error&) {

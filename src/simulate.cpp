@@ -121,7 +121,7 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
             }
             if (flags.strategy == Strategy::Logic &&
                 (flags.reuse ? logic_reuse(c,out,stats) : logic(c,out,stats))) return out;
-            if (flags.strategy == Strategy::Extract && extracted(c, out, stats)) return out;
+            if (flags.strategy == Strategy::Extract && extracted(c, out, stats, true)) return out;
             if (flags.strategy == Strategy::Memory && memory(c, out, stats)) return out;
             if (flags.strategy == Strategy::Auto && polynomial_kcl(c,out,stats))
                 return out;

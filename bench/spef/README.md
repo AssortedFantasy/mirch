@@ -120,6 +120,45 @@ the trapezoidal run above, the maximum difference on the same receiver
 sample was 0.006 fs. These are synthetic loads. Two integrators agreeing
 on a receiver says nothing about an unmeasured receiver on the same net.
 
+## Isolate work behind an ideal driver
+
+The earlier timings above include integrating every wire. Repeating the
+same driver with the core CLI before and after enabling `rc-forest` gave
+the following medians on Linux x86-64. Each time includes Python startup,
+parsing, generation, a fresh simulator process and consuming the report.
+The base is `55437ce`. Three interleaved runs per binary used identical
+public inputs and the default sample of 21 receivers.
+
+| Input | Free nodes retained | Base | RC forest | Largest crossing change |
+|---|---:|---:|---:|---:|
+| Element | 113 / 7,378 | 1.443 s | 0.146 s | 0.0034 fs |
+| MockArray | 84 / 29,274 | 6.710 s | 0.491 s | 0.0015 fs |
+
+An ideal voltage source fixes its rail independently of the current
+drawn by other trees. Remove that boundary when finding connected
+components, **keeping every coupling capacitor** between free nodes.
+Check all the resistive paths to ground or a prescribed rail, even in
+components with no voltage observation. One coupling to an otherwise
+unobserved tree brings that whole tree into the computation. A source
+current request, floating island or resistive mesh declines this method.
+
+Inside each measured component, let B accumulate drops along the tree
+with an edge weight of √R. For y in these coordinates the voltage is
+By. The conductance becomes the identity, and the equation becomes
+(BᵀCB) y′ + y = f. The symmetric time constants include zero for
+algebraic taps. Each PULSE or PWL ramp advances the modal response
+directly. Check each eigenvector against the original capacitors. A
+residual vector times a scalar waveform is filtered by unit-gain
+low passes in these coordinates. Its contribution in 2-norm is at most
+the vector norm times the maximum input magnitude. For a unit ramp the
+modal derivative is at most the reciprocal ramp duration. Accumulate
+the resulting voltage allowance over successive ramps, declining
+the reduction when it is too large.
+
+Run the [algebraic tap and independent-source tests](../../tests/extracted/forest.py)
+with `python3 tools/test.py extracted`. For a comparison on fully
+observed trees use `--methods extract bdf` in the command below.
+
 ## Independent prediction
 
 ```sh

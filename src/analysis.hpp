@@ -40,7 +40,7 @@ bool rc_pulse(const Circuit&, Results&, Stats&);
 bool exact_rc(const Circuit&, Results&, Stats&);
 bool logic(const Circuit&, Results&, Stats&);
 bool analog(const Circuit&, Results&, Stats&);
-bool extracted(const Circuit&, Results&, Stats&);
+bool extracted(const Circuit&, Results&, Stats&, bool requested = false);
 bool memory(const Circuit&, Results&, Stats&);
 bool feed_reuse(const Circuit&, Results&, Stats&);
 bool feed(const Circuit&, Results&, Stats&);

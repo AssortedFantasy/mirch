@@ -211,7 +211,7 @@ COMPONENTS = {
     "harmonic_meter": "four",
     "disturb disturb_domain disturb_flow disturb_tail": "disturb",
     "experiment_gradient experiment_links gradient_cli sensitivity": "gradients current_adjoint",
-    "extraction": "extracted",
+    "extraction rc_forest": "extracted spef",
     "fault fault_bridge fault_net fault_wire": "fault",
     "feedback_graph": "transient_feedback bdf bdf_quality transient",
     "step_budget": "bdf transient profile",

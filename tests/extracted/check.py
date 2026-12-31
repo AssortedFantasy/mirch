@@ -7,6 +7,8 @@ import random
 import subprocess
 import sys
 
+from forest import forest
+
 BINARY = Path(sys.argv[1] if len(sys.argv) > 1 else "out/mirch").resolve()
 
 
@@ -541,6 +543,7 @@ def irregular():
 
 if __name__ == "__main__":
     try:
+        forest(BINARY, check)
         pair()
         shuffled()
         irregular()

@@ -114,6 +114,21 @@ The voltage here is imposed **at the capacitor plate**. Driving that
 pin with a waveform measured at the other end of a long wire can give
 a different answer. Keep both nets when their loads interact.
 
+## Which parts need a transient solve?
+
+For passive trees behind ideal voltage sources, Mirch can solve the
+[observed RC modes](../bench/spef/README.md#isolate-work-behind-an-ideal-driver)
+directly. The JSON reports `stats.method` as `rc-forest` and
+`stats.active_states` counts the free wire nodes retained. Zero timesteps
+means a continuous response was evaluated. Automatic selection requires
+an unobserved region. Use `--extract` to try the method on fully observed
+trees as well. The direct eigensolve covers up to 48 free nodes per
+measured component, including neighboring wires linked by capacitance.
+Larger components, terminal-current requests, traces and unsupported
+source or probe types keep the other solver paths. A saved waveform can
+therefore exercise a different method. Use `tran.method=bdf` for an
+independent numerical replay.
+
 ## Scope and checks
 
 This is a line-oriented distributed RC subset. One record goes on each

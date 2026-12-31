@@ -63,8 +63,9 @@ def test(seed):
             expected[name] = v[node]
     body = "\n".join(deck) + "\n.end\n"
     rows = []
-    for method in ("auto", "sdirk2"):
-        proc = subprocess.run([args.mirch, "run", "-", "--json", "tran.method="+method],
+    for method in args.methods:
+        flag = "--extract" if method == "extract" else "tran.method="+method
+        proc = subprocess.run([args.mirch, "run", "-", "--json", flag],
                               text=True, capture_output=True, input=body, timeout=30)
         row = json.loads(proc.stdout)
         if proc.returncode:
@@ -80,12 +81,16 @@ if __name__ == "__main__":
     cli.add_argument("mirch", type=Path)
     cli.add_argument("--count", type=int, default=128)
     cli.add_argument("--jobs", type=int, default=1)
+    cli.add_argument("--methods", nargs="+", choices=("auto", "bdf", "trap", "sdirk2", "extract"),
+                     default=["auto", "sdirk2"])
     args = cli.parse_args()
     with ThreadPoolExecutor(args.jobs) as pool:
         records = list(pool.map(test, range(args.count)))
     valid = [r for r in records if r]
     print(len(valid), "paired cases,", sum(n for _,n in valid), "probes")
-    for index in (0,1):
+    for index, method in enumerate(args.methods):
+        if method == "extract":
+            print(sum(r[index][3] == "rc-forest" for r,_ in valid), "forest solves")
         print("worst (V, probe, seed, method, steps)", max(r[index] for r,_ in valid),
               "total steps", sum(r[index][-1] for r,_ in valid))
     if len(valid) != args.count or any(r[0][0] > 1e-5 for r,_ in valid):
