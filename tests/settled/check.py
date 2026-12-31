@@ -99,22 +99,27 @@ early - leak.value=1.2kOhm
 miss - --ask "other = settled(run.v(out), lower=950mV)" --ask "missing = elapsed(launch, other)"
 again -
 """
-p = subprocess.run([EXE, "--stream", "--reuse", "--record", "--ask", probe, "--ask", delay],
-                   input=lines, text=True, capture_output=True, timeout=10)
-assert p.returncode == 1, p
-base, early, miss, again = map(json.loads, p.stdout.splitlines())
-for row, entry in [(base, 6.06193e-9), (early, 6.15403e-9), (again, 6.06193e-9)]:
-    time(row, "ready", entry, 1e-14)
-    time(row, "latency", entry - 5.098039215686e-9, 1e-14)
-    assert row["stats"]["confirmed_at"]["latency"] == 7e-9
-    q = next(x for x in row["record"]["experiment"]["queries"] if x["name"] == "ready")
-    assert q["metric"] == "settled" and q["lower"] == .5 and "upper" not in q
-    assert q["to"] == 7e-9 and q["from"] == 5.1e-9
-assert base["results"] == again["results"]
-assert early["results"]["delay"]["value"] < base["results"]["delay"]["value"]
-assert early["results"]["latency"]["value"] > base["results"]["latency"]["value"]
-missing(miss, "other", "not_settled")
-missing(miss, "missing", "not_settled")
+for flags in [(), ("--generic",)]:
+    p = subprocess.run([EXE, *flags, "--stream", "--reuse", "--record", "--ask", probe, "--ask", delay],
+                       input=lines, text=True, capture_output=True, timeout=10)
+    assert p.returncode == 1, p
+    base, early, miss, again = map(json.loads, p.stdout.splitlines())
+    for row, entry in [(base, 6.06193e-9), (early, 6.15403e-9), (again, 6.06193e-9)]:
+        time(row, "ready", entry, 1e-14)
+        time(row, "latency", entry - 5.098039215686e-9, 1e-14)
+        if flags:
+            assert row["stats"]["confirmed_at"]["latency"] == 7e-9
+        else:
+            assert row["stats"]["method"] == "rc-mesh", row
+            assert "sampling" not in row["stats"] and "confirmed_at" not in row["stats"]
+        q = next(x for x in row["record"]["experiment"]["queries"] if x["name"] == "ready")
+        assert q["metric"] == "settled" and q["lower"] == .5 and "upper" not in q
+        assert q["to"] == 7e-9 and q["from"] == 5.1e-9
+    assert base["results"] == again["results"]
+    assert early["results"]["delay"]["value"] < base["results"]["delay"]["value"]
+    assert early["results"]["latency"]["value"] > base["results"]["latency"]["value"]
+    missing(miss, "other", "not_settled")
+    missing(miss, "missing", "not_settled")
 
 for args, code in [("", "E_MEASURE"), (", lower=1mA", "E_UNIT"), (", lower=0V, upper=0V", "E_MEASURE"),
                    (", lower=0V, from=2ns, to=2ns", "E_WINDOW"), (", upper=1V, above=0V", "E_ARGUMENT")]:

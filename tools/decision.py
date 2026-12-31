@@ -23,6 +23,7 @@ from mirch._worker import Worker, WorkerError, arguments, decode
 
 CONTROLS = {"rtol": "", "atol": "V", "maxstep": "s"}
 ANALYTIC = ("exact-rc", "pulse-rc")
+PASSIVE_MODES = ("rc-forest", "rc-mesh", "rc-krylov", "rc-mesh-krylov")
 
 
 def require(ok, message):
@@ -213,6 +214,12 @@ def run_batch(command, selected, goals, cases, levels, history, read, inputs):
         typed = path.endswith(".mi") or "--mi" in command
         controls = [f"tran.{k}={settings[k]}" + (unit if typed else "")
                     for k, unit in CONTROLS.items()]
+        # Tightening maxstep alone cannot challenge a modal solution.
+        # Cross-check its circuit on a real time grid and keep refining
+        # that grid. Only auto dispatch can choose these methods.
+        if history[key] and history[key][0].get("method") in PASSIVE_MODES:
+            edits = tuple(e for e in edits if e.lower() != "tran.method=auto")
+            controls.append("tran.method=bdf")
         line = arguments(path, [*edits, *controls])
         groups.setdefault(line, []).append(key)
     for row, keys in read(groups):

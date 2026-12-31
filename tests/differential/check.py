@@ -218,6 +218,9 @@ def choice():
                   ["--at-most", "trip", "208ns", "--minimize", "early", "1uV"]):
         args = ["compare", DECK, "--vary", "Rf.r", "500", "1k", *goals, "--json"]
         report = solve(args)
+        for history in report["history"].values():
+            if history[0]["method"] == "rc-forest":
+                assert len(history) >= 4 and all(level["steps"] for level in history[1:]), history
         if report["winner"] != "Rf.r=1k":
             raise AssertionError(f"{args}: {report['winner']}, {report['checks']}")
 
