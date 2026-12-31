@@ -65,6 +65,9 @@ def build(args, scratch):
     shutil.copy2(ROOT / "lib/mirch.h", stage / "lib")
     shutil.copy2(ROOT / "models/bsim4/mirror.cir", stage / "examples")
     shutil.copy2(ROOT / "examples/filter.mi", stage / "examples")
+    for fixture in ("pair.spef", "pair.inc", "pair.cir"):
+        shutil.copy2(ROOT / "examples/spef" / fixture, stage / "examples")
+    shutil.copy2(ROOT / "examples/pss/track_hold.cir", stage / "examples")
     shutil.copy2(ROOT / "packaging/README.md", stage)
     args.dist.mkdir(parents=True, exist_ok=True)
     with tarfile.open(args.dist / (name + ".tar.gz"), "w:gz") as archive:

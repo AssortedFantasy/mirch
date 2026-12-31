@@ -34,6 +34,11 @@ with NativeSession(divider, ["R1.r"], {"v": "V"}) as sim:
     print(voltage[0], jacobian[0])  # 0.6667 V and -0.0002222 V/ohm
 ```
 
+For [routed wires](https://github.com/AssortedFantasy/mirch/blob/main/docs/spef.md),
+`mirch spef chip.spef --net clk` shows a net and its couplings. The standalone
+archive includes a pair of lines and a sampled-noise example. From its root,
+try `bin/mirch run examples/pair.cir` for the 149.13 ps crossing.
+
 Packages target Linux (glibc 2.28+, x86-64 and ARM64) and Apple Silicon
 (macOS 15+). Linux uses the OpenSSL 3 runtime for hashes including
 `--version` and `--record`. The command and shared library include BSIM4

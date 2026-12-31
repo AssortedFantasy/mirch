@@ -128,14 +128,19 @@ Vdd d 0 1
     for v in (0, 1):
         row = run(f"BSIM4 bias {v}", device + f"Vg g 0 {v}\n.op\n", "bias", "--json")
         charges.append(row["devices"]["Mn"]["terminals"]["g"]["q"])
-    result = run("BSIM4 ramp", device + """Vg g 0 pwl(0 0 100p 1)
+    ramp = device + """Vg g 0 pwl(0 0 100p 1)
 .tran to=100p maxstep=1p
 .measure total i(Vg) integral
-""")
+"""
+    result = run("BSIM4 ramp", ramp)
     dq = charges[0] - charges[1]
     if not -5e-15 < dq < -1e-15:
         raise ValueError(f"unexpected BSIM4 gate charge {dq} C")
     near("gate charge", measured(result, "total", "C"), dq, "C", rel=1e-6)
+    adjoint = run("BSIM4 adjoint", ramp, "sensitivity", "--compact-geometry", "--json")
+    near("adjoint charge", measured(adjoint, "total", "C"), dq, "C", rel=1e-8)
+    # This ideal card has no width offsets. Qg is proportional to W.
+    near("width slope", adjoint["total"]["derivatives"]["Mn.w"] * 1e-6, dq, "C", rel=1e-6)
 
 
 def main(binary):

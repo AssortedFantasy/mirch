@@ -15,6 +15,8 @@ VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["versi
 DIST = Path(sys.argv[1] if len(sys.argv) > 1 else "dist").resolve()
 wheel, = DIST.glob("*.whl")
 archive, = DIST.glob("*.tar.gz")
+tag = wheel.name.removeprefix(f"mirch-{VERSION}-py3-none-").removesuffix(".whl")
+assert archive.name == f"mirch-{VERSION}-{tag}.tar.gz", (archive, wheel)
 
 
 def check(work):
@@ -75,17 +77,25 @@ def check(work):
         assert math.isclose(answer["results"]["half"]["value"], half, rel_tol=1e-5), answer
 
     # Exercise the installed SPEF helper and its private Python imports.
-    pair = ROOT / "examples/spef"
+    pair = kit / "examples"
     for binary in (cli, kit / "bin/mirch"):
         wires = run(binary, "spef", pair / "pair.spef", "--emit", "pair")
         deck = (pair / "pair.cir").read_text().replace('.include "pair.inc"', wires)
         edge = json.loads(run(binary, "run", "-", "--json", stdin=deck))["results"]["edge"]
         assert math.isclose(edge["value"], 149.12964e-12, abs_tol=2e-15), edge
-        stack = pair / "stack"
+        assert wires == (pair / "pair.inc").read_text()
+        stack = ROOT / "examples/spef/stack"
         route = run(binary, "spef", "--assemble", stack / "package.json", "--stitch", "link")
         body = (stack / "stack.cir").read_text().replace('.include "link.inc"', route)
         early = json.loads(run(binary, "run", "-", "opposite=0", "--json", stdin=body))
         assert early["results"]["sample"]["value"] > .8, early
+        # A long track equilibrates C. Independent held samples have
+        # one-sided baseband density 2 kT / (C fclk) well below Nyquist.
+        held = json.loads(run(binary, "pss", pair / "track_hold.cir", "--period", "100n",
+                              "--probe", "out", "--pnoise", "@all", "10k", "1024",
+                              "--sample-at", "90n", "--json"))["pnoise"]
+        expected = 2 * 1.380649e-23 * 300.15 / (1e-12 * 1e7)
+        assert math.isclose(held["contribution_v2_per_hz"], expected, rel_tol=.02), held
         run(sys.executable, "-I", ROOT / "bench/qualification/check.py", binary)
 
     # The BSIM4 private drain can cross Vds=0 on releasing the initial

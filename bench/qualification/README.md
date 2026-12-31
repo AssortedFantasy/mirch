@@ -24,7 +24,14 @@ checks the transient against the same model's bias evaluations. A shared
 model error can survive it. These probes do not establish model accuracy
 against hardware or replace the longer regression suites.
 
-The [packaging checks](../../packaging/check.py) also run
+From 0.3.0, the BSIM4 check also compares the transient adjoint's charge
+and width derivative to the static gate charges. The [packaging checks](../../packaging/check.py)
+exercise a coupled SPEF pair, a die-to-die assembly and sampled noise on
+[a 10 MHz track and hold](../../examples/pss/track_hold.cir). The one-sided
+sampled density at 10 kHz should approach 2 kT / (C fclk) with increasing
+alias count. Check within 2% at 1024 sidebands on each side.
+
+The packaging checks also run
 [Ronna 14](../../tests/ronna/README.md) on the installed CLI. This five-stage
 ring exercises the BSIM4 gate and body networks at startup. The fifth
 and sixth edges must agree with the timing checks on every target.
