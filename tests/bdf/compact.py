@@ -229,6 +229,27 @@ def main():
         check_word(result)
     compare("bdf", sensed, {key: direct[key] for key in ("edge", "charge")})
 
+    # A projected current can leave a sub-picovolt residual in
+    # the CMG contact constraint. Feeding it to trap as dQ/dt used
+    # to stall Newton at the first edge, 80 ps before the probe.
+    stack = """Va a 0 pulse(0 .7 20p 10p 10p 80p 250p)
+Vb b 0 pulse(0 .7 40p 10p 10p 80p 250p)
+Mp out b vdd vdd pmos_rvt nfin=3
+Mn out a mid 0 nmos_rvt nfin=3
+Mx mid b 0 0 nmos_rvt nfin=3
+.tran 2p 200p
+.measure mean v(out) avg
+"""
+    bare = solve(stack, "trap", temp=27)
+    for method in ("sdirk2", "trap"):
+        seen = solve(stack + ".measure rail i(Vdd) at=100p\n", method, temp=27)
+        assert abs(seen["mean"]-bare["mean"]) < 2e-6, (method, bare, seen)
+        if method == "sdirk2":
+            leakage = seen["rail"]
+            assert -1e-9 < leakage < -1e-12, seen
+        else:
+            assert abs(seen["rail"]-leakage) < 1e-13, (seen, leakage)
+
     # Trap can sustain alternating supply current on a smooth charge
     # trajectory. At 27 C the measured rail could drive the timestep
     # down to one clock tick in the middle of the input ramp.

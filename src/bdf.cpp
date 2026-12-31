@@ -1514,6 +1514,12 @@ class BDF {
                 std::fill_n(history.begin(),c.nodes,0.);
                 for (int i : constraints) history[i]=0;
             } else for (int i : algebraic_kcl) history[i]=0;
+#ifdef MIRCH_OSDI
+            // CMG107's auxiliary contact equation is algebraic. Projecting
+            // an instantaneous current can leave a small KVL residual here.
+            // Trap must not feed it back as fictitious displacement current.
+            for (const auto& drop : cmg_drops) history[drop.row]=0;
+#endif
             for (int i : behavior_constraints) history[i]=0;
             branch_kcl.clear_rows(history);
             linear.balance_floating(history);

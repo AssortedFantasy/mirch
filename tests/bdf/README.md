@@ -266,6 +266,15 @@ junction transient.
 
 ### Trapezoidal history in feedback loops
 
+The [CMG107 stack](compact.py) checks the same three transistors with
+and without a supply current sample at 100 ps. At `d643c49` the sample
+caused a Newton failure just after 20 ps. The private contact constraint
+`V(inner) − V(pin) + drop = 0` has no storage. Carrying a 0.67 pV
+projection residual into trap history conflicted with the next KVL
+correction. Clear that history and keep the physical residual check.
+At 27 °C the average output moved by 24 nV with the probe, and the
+−67.22 pA sample agreed with SDIRK2 within 2 fA.
+
 A converged endpoint satisfies `F + dQ/dt = 0` to Newton tolerance.
 Carrying `F` to the next step also carries its residual. An algebraic
 equation with no charge can then alternate between two small errors
