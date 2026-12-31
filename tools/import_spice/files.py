@@ -41,7 +41,7 @@ class DirectoryIncludes(Includes):
         self.remaining = 64 * 1024 * 1024
         self.count = 0
 
-    def take(self, name, parents):
+    def take(self, name, parents, *, quoted=False):
         if name in self.paths:
             if name not in self.unused:
                 raise ValueError(f"Already used --include binding {name!r}. Refusing automatic fallback.")
@@ -51,7 +51,8 @@ class DirectoryIncludes(Includes):
 
         try:
             parent = Path(parents[-1]).parent
-            if Path(name).is_absolute() or parent.is_absolute() or name.startswith("~") or "$" in name:
+            if (Path(name).is_absolute() or parent.is_absolute() or name.startswith("~")
+                    or ("$" in name and not quoted)):
                 raise ValueError("expected a literal relative path within the deck directory")
             parts = list(Path(name).parts)
             while parts and parts[0] == ".." and parent.parts:

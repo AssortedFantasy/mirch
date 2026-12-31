@@ -52,7 +52,9 @@ out/mirch check out/job.cir
 - `--follow-includes` permits the input to select files under the named
   deck's directory. **Review the whole directory first.** Each literal
   `.include` or `.inc` resolves beside the file containing it. Quote paths
-  with spaces. Source paths in the inventory are relative to the deck's
+  with spaces or comment markers (`;`, `//` or whitespace followed by `$`).
+  Single and double quotes preserve the literal name without variable
+  expansion. Source paths in the inventory are relative to the deck's
   directory, with local line numbers. Leading `../` components may climb
   within the tree. Absolute paths, symlinks, nonregular files, cycles and
   paths outside the tree need review. Automatic reads are bounded to 4,096
@@ -243,7 +245,8 @@ startup-file configuration or dialect detection.
   coefficient for each of 1 to 1024 controls. E and G use voltage pairs,
   F and H use V sources. Higher powers and omitted terms block emission.
   Sources accept ordinary DC, real AC, SIN, PULSE and a strictly increasing
-  PWL starting at zero. A leading DC value must match the waveform at zero.
+  PWL starting at zero. A single real `AC magnitude` can precede or follow
+  the waveform. A leading DC value must match the waveform at zero.
   Review explicit DC with a phase-shifted sine separately.
 - `K12 L1 L2 0.9` couples two distinct linear inductors in the same scope.
   Either winding can appear later in the file. The first pin of each winding
@@ -308,7 +311,8 @@ startup-file configuration or dialect detection.
   `zero_conductance` without a finite placeholder resistance.
 - `.op` and `.dc` report top-level node voltages and branch currents, or
   explicit simple `.print op` and `.print dc` probes. Sweep one or two
-  independent constant V or I sources with literal `SOURCE START STOP STEP`
+  independent constant V or I sources (including braced arithmetic for
+  the nominal bias) with literal `SOURCE START STOP STEP`
   groups. Each interval must take a whole number of directed steps. The
   first source varies fastest. A native sweep can warm start from earlier
   solutions. Check direction and order when multiple equilibria are possible.

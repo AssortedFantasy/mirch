@@ -15,9 +15,14 @@ def _render(token, value):
 
 
 def source(text, unit, contacts, read, nominal):
-    wave = re.fullmatch(r"(?:(.*?\S)\s+)?(pulse|pwl|sin)\s*\((.*)\)", text, re.I)
+    # Normalize both AC placements through the same bias check. A second
+    # AC or a phase argument must still fail, including on bare waveforms.
+    parts = text.rsplit(None, 2)
+    trailing = parts[1:] if len(parts) == 3 and parts[1].lower() == "ac" else []
+    drive = parts[0] if trailing else text
+    wave = re.fullmatch(r"(?:(.*?\S)\s+)?(pulse|pwl|sin)\s*\((.*)\)", drive, re.I)
     if not wave:
-        wave = re.fullmatch(r"(?:(.*?\S)\s+)?(pulse|pwl|sin)\s+([^()]+)", text, re.I)
+        wave = re.fullmatch(r"(?:(.*?\S)\s+)?(pulse|pwl|sin)\s+([^()]+)", drive, re.I)
     if wave:
         prefix, kind, args = wave.groups()
         tokens = args.replace(",", " ").split()
@@ -51,12 +56,12 @@ def source(text, unit, contacts, read, nominal):
             times = list(map(float, args[::2]))
             if times[0] or any(b <= a for a, b in zip(times, times[1:])):
                 raise ValueError("PWL must start at zero and have strictly increasing times")
-        dc, suffix = bias((prefix or "").split(), unit)
+        dc, suffix = bias((prefix or "").split() + trailing, unit, read)
         initial = 1 if kind.lower() == "pwl" else 0
         if (dc is not None and kind.lower() == "sin" and len(args) == 6
                 and (args[5] != 0 or tokens[5].startswith("{"))):
             raise ValueError("review explicit DC against the phase-shifted SIN startup value")
-        if dc is not None and tokens[initial].startswith("{"):
+        if dc is not None and (isinstance(dc, str) or tokens[initial].startswith("{")):
             raise ValueError("an edit could change waveform startup independently of explicit DC")
         if dc is not None and args[initial] != dc:
             raise ValueError("explicit DC differs from time-zero drive. Review startup separately.")
@@ -92,7 +97,8 @@ def fill_pulse(row, step):
     head, pulse, tail = row.detail.partition(" pulse(")
     if not pulse:
         return
-    args, _, suffix = tail.rpartition(")")
+    drive, ac, amplitude = tail.partition(" ac ")
+    args, suffix = drive.removesuffix(")"), ac + amplitude
     values = args.split()
     if len(values) >= 5:
         return
@@ -105,7 +111,7 @@ def fill_pulse(row, step):
     row.detail = head + pulse + " ".join(values) + ")" + suffix
 
 
-def bias(tokens, unit, read=literal):
+def bias(tokens, unit, read):
     if len(tokens) >= 2 and tokens[-2].lower() == "ac":
         suffix = " ac " + str(read(tokens[-1], unit))
         tokens = tokens[:-2]

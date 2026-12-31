@@ -39,11 +39,18 @@ def lines(text, *, titled=False, source=""):
     return title, statements
 
 
+def _uncomment(line):
+    # Only outside a quoted filename does punctuation start a comment.
+    for token in re.finditer(r"""'[^']*'|"[^"]*"|;|//|(?<!\S)\$""", line):
+        if token[0] in (";", "//", "$"):
+            return line[:token.start()]
+    return line
+
+
 def _code(row):
     # Keep the original lines for review. Strip deck comments before joining
     # continuations. Quoted or dynamic expressions never translate.
-    lines = [re.split(r";|//|(?<!\S)\$", line, 1)[0].strip()
-             for line in row.text.split("\n")]
+    lines = [_uncomment(line).strip() for line in row.text.split("\n")]
     return " ".join([lines[0]] + [s[1:].strip() for s in lines[1:]]).strip()
 
 
@@ -63,7 +70,7 @@ class Includes:
     def __init__(self, bindings):
         self.unused = dict(bindings or {})
 
-    def take(self, name, parents):
+    def take(self, name, parents, *, quoted=False):
         if name not in self.unused:
             raise ValueError(f"External dependency {name!r} left unopened. Bind the exact name once "
                              "with --include NAME=FILE or review the directory before --follow-includes.")
@@ -141,7 +148,7 @@ def inventory(rows, hierarchy, includes, issues, strip_control, parents=("",)):
             row.detail = "Include nesting exceeds 64 levels."
             continue
         try:
-            source, text = includes.take(name, parents)
+            source, text = includes.take(name, parents, quoted=match[3] is None)
         except ValueError as exc:
             row.detail = str(exc)
             continue

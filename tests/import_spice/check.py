@@ -939,7 +939,14 @@ run
     for axis in ("Vin 0 1 .3", "Vin 0 1 .1 vIN 0 1 1", "Vin 0 1 .001 Itrim 0 1 .01",
                  "Rhi 0 1 .1", "Vin 0 1 .1 Itrim 1m 0 .1m", "Vin 1e16 10000000000000002 1"):
         refused(plan(source.replace("Vin 0 1 .1", axis), strip_control=True))
-    refused(plan(source.replace("rail 0 1", "rail 0 sin(0 1 1k)"), strip_control=True))
+    # Grouping a DC expression and an AC magnitude must not classify the
+    # source as a transient waveform. Both grid axes override nominal bias.
+    formulas = double.replace("Vin rail 0 1", ".param v0=2\nVin rail 0 {(v0+1)*2} ac {v0+1}").replace(
+        "Itrim 0 out 0", "Itrim 0 out dc {v0*1m}")
+    assert "{((v0+1)*2)}" in plan(formulas, strip_control=True).native()
+    assert sweep_points(binary, formulas) == points
+    for wave in ("sin(0 1 1k)", "pulse(0 1) ac 1", "pwl(0 0 1u 1)"):
+        refused(plan(source.replace("rail 0 1", "rail 0 " + wave), strip_control=True))
 
 
 def ac_sweeps(binary):
@@ -1037,6 +1044,21 @@ def stimuli(binary):
         # Rise time follows TSTEP, even if the step cap shrinks to TMAX or STOP/50.
         assert math.isclose(results["mid"], .375)
         assert math.isclose(results["trip"], 12e-9)
+    # AC and transient drive different analyses. Reordering the terms must
+    # preserve both the editable AC magnitude and the time-domain source.
+    for wave in ("pulse(0 1 10n)", "pulse 0 1 10n", "sin(0 1 1Meg)", "pwl(0 0 20n 1)"):
+        source = ("AC and transient\n.param amp=1\nVs in 0 DC 0 " + wave + " AC {amp+1}\n"
+                  "R1 in 0 1k\n.ac lin 1 1k 1k\n.tran 4n 100n\n.meas tran mid find v(in) at=12n\n.end")
+        after = plan(source)
+        before = plan(source.replace(wave + " AC {amp+1}", "AC {amp+1} " + wave))
+        for job in ("J1", "J2"):
+            assert after.native(job) == before.native(job)
+        assert run(binary, after, "J1", edits=("amp=2",))["node_in_real"] == 3
+        if wave.startswith("pulse"):
+            assert math.isclose(run(binary, after, "J2")["mid"], .5)
+        for invalid in ("AC 1 " + wave + " AC 2", wave + " AC 1 90", wave + " AC", wave + " AC {missing}"):
+            bad = plan(source.replace(wave + " AC {amp+1}", invalid))
+            assert bad.status == "blocked" and all(j.native is None for j in bad.jobs), invalid
     readings = run(binary, plan(DAMPED))
     assert math.isclose(readings["start"], .1 + math.sqrt(3)/4)
     assert math.isclose(readings["later"], .1 + .25 * math.exp(-.125), abs_tol=1e-6)
@@ -1138,6 +1160,14 @@ run
         assert result["node_fast"]["value"] == .5 and result["node_slow"]["value"] == .25
         assert not (root / "ran").exists()
 
+        # Punctuation inside a quoted include path is literal. The same
+        # characters after the closing quote still introduce a comment.
+        for quote, name, comment in [('"', "parts/a;b.lib", "//"), ("'", "parts//a $b.lib", ";"),
+                                     ("'", "parts/c;d.lib", "$")]:
+            (src / name).write_text(part)
+            main.write_text(deck.replace('"parts/board rev2.lib"', f"{quote}{name}{quote} {comment} trailing"))
+            assert solve()["node_fast"]["value"] == .5
+        main.write_text(deck)
         # Explicit names win. Once consumed, they must never fall back to disk.
         alternate = root / "chosen.inc"
         alternate.write_text(arms.replace("n 1k", "n 3k"))

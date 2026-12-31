@@ -59,7 +59,9 @@ def dc_grid(rows, name, start, stop, delta, limit):
         raise ValueError("expected an independent voltage or current source to sweep")
     source = next((r.detail for r in rows if r.scope == "deck" and r.kind == "device" and r.status == "mapped"
                    and _code(r).split()[0].lower() == name.lower()), "")
-    if not source or "(" in source:
+    # Mapped sources have two pins and then either a scalar or a named
+    # drive. Braced DC and AC expressions can both contain parentheses.
+    if not source or re.match(r"[a-zA-Z]+\(", source.split(None, 3)[3]):
         raise ValueError(f"expected an existing DC source named {name} without a transient waveform")
     unit = "V" if name[0].lower() == "v" else "A"
     values = tuple(literal(t, unit) for t in (start, stop, delta))
