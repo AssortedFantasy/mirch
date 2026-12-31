@@ -58,7 +58,7 @@ M1 out g 0 0 n {dims}
                 if not (m["unit"] == a["unit"] == unit and m["status"] == a["status"] == "ok"
                         and math.isclose(m["value"],a["value"],rel_tol=1e-8,abs_tol=limit)):
                     raise ValueError(f"{method} {kind} {model} {p} expected {a}, got {m}")
-            if method == "trap" and "level=54" in card:
+            if not ac and "level=54" in card:
                 # All voltages are prescribed. At 170 ps the gate bias
                 # is ±0.56 V with slope ±8 GV/s. The imaginary small-
                 # signal ammeter reading gives omega*dQdrain/dVgate.
@@ -69,4 +69,4 @@ M1 out g 0 0 n {dims}
                             + sign*8/math.tau*ac_row["results"]["i"]["value"])
                 actual = both["results"]["m2"]["value"]
                 if abs(actual-expected) > 1e-10:
-                    raise ValueError(f"{kind} at 170 ps expected {expected} A, got {actual}")
+                    raise ValueError(f"{method} {kind} at 170 ps expected {expected} A, got {actual}")

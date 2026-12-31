@@ -43,7 +43,7 @@ inline MosPoint::Pins mos_delta(const MosPoint& base, const MosPoint& point, con
 // node or a branch constraint. Keep F and Q separate until evaluating
 // dQ/dt with exactly the stage weights used in the Newton equations.
 inline bool MosSamples::step(const Circuit& c, const Vec& x, const Vec& first,
-                             const Vec& last, double h, bool restart) {
+                             const Vec& last, double h, bool restart, const Vec* prescribed_rate) {
     using sdirk::gamma;
     bool jump = false;
     for (size_t j=0; j<x.size(); ++j) stage[j] = x[j]+first[j];
@@ -51,17 +51,27 @@ inline bool MosSamples::step(const Circuit& c, const Vec& x, const Vec& first,
     for (size_t j=0; j<x.size(); ++j) stage[j] = x[j]+last[j];
     for (auto& [d,p] : ports) {
         p.next = mos_point(c,*d,stage);
-        auto a = mos_delta(p.previous,p.middle,first);
         auto b = mos_delta(p.previous,p.next,last);
+        // When independent sources prescribe all terminal voltages the
+        // series ammeter uses dQ/dV times the exact ramp slope. Match its
+        // two point limits while retaining the charge increment for area.
+        MosPoint::Pins departing{}, arriving{};
+        if (prescribed_rate) {
+            if (restart) departing = p.previous.displacement(*prescribed_rate);
+            arriving = p.next.displacement(*prescribed_rate);
+        } else {
+            auto a = mos_delta(p.previous,p.middle,first);
+            for (int k=0; k<4; ++k) {
+                arriving[k] = (b[k]-sdirk::ratio*a[k])/(gamma*h);
+                // Otherwise extrapolate the right limit from both stages.
+                if (restart) departing[k] = (a[k]/(gamma*h)-gamma*arriving[k])/(1-gamma);
+            }
+        }
         for (int k=0; k<4; ++k) {
-            double rate1 = a[k]/(gamma*h);
-            double rate2 = (b[k]-sdirk::ratio*a[k])/(gamma*h);
-            p.end[k] = p.next.f[k] + rate2;
+            p.end[k] = p.next.f[k] + arriving[k];
             p.mean[k] = std::lerp(p.middle.f[k],p.next.f[k],gamma) + b[k]/h;
-            // A slope break changes displacement, not the arriving
-            // sample. Extrapolate its departing rate from both stages.
             if (restart) {
-                double right = p.previous.f[k]+(rate1-gamma*rate2)/(1-gamma);
+                double right = p.previous.f[k]+departing[k];
                 jump |= right != p.left[k];
                 p.left[k] = right;
             }

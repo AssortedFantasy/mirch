@@ -106,11 +106,13 @@ history nor charge.
 
 A compact MOS test fixture can impose every voltage with independent
 sources, leaving no free storage state. For fixed R/C and DC, PWL or
-PULSE drives, trapezoidal integration then projects the instantaneous
-branch currents using the terminal derivative `(dQ/dV) V′`. The solved
-voltage slopes include series ammeters and floating voltage drives.
-The projection rechecks KCL at unchanged voltages. A private gate,
-source, drain or body node disqualifies this shortcut.
+PULSE drives, the drain probe and a series ammeter then use the same
+instantaneous displacement current `(dQ/dV) V′`. The solved voltage
+slopes include floating voltage drives. SDIRK2 and BDF require fixed
+drain-to-source voltage for this projection. Trapezoidal integration
+also accepts moving drain bias. A private gate, source, drain or body
+node disqualifies this shortcut. Whole steps still integrate the actual
+change in terminal charge.
 
 All three methods require a DC bias start without delayed lines for
 these probes. Feedback switches and guarded sources use SDIRK2. An

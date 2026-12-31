@@ -2956,7 +2956,8 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             // conduction current, leaving the arriving sample intact.
             if (right_pending) mos->start(c,x);
             step.observe(end,[&](double, const Vec& last, const Vec& first) {
-                right_pending |= mos->step(c,x,first,last,end-t,restart || right_pending);
+                right_pending |= mos->step(c,x,first,last,end-t,restart || right_pending,
+                                           limits.prescribed_rate());
             });
         }
         if (right_pending) {

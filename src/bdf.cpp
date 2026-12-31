@@ -2318,8 +2318,7 @@ class BDF {
     }
 
     void prescribed_current(MosState& value) const {
-        value.rate={};
-        for (auto [i,j,v] : value.point.dq) value.rate[i]+=v*get(*corners.prescribed_rate(),j);
+        value.rate = value.point.displacement(*corners.prescribed_rate());
     }
 
     // Match the derivative of the projected ammeter or the Newton residual.
