@@ -24,6 +24,40 @@ def run(*args, error=None, batch=None):
     return record
 
 
+def independent_sections(root):
+    # Device corner and load corner can coincide or cross. A repeated
+    # declaration in the same mode is still an error.
+    path = root/'separate.mi'
+    (root/'process.lib').write_text("".join(f""".lib {section}
+.model rm r rsh={r}
+.subckt load plus minus
+R0 plus minus {r}
+.ends load
+.endl {section}
+""" for section,r in [('tt',1000),('high',2000)]))
+    text = """models sheet from "process.lib" section tt
+components fab from "process.lib" section tt
+net rail,tap
+source = V(rail,0,1V)
+top = R(rail,tap,model=sheet.rm,l=1um,w=1um)
+bottom = fab.load(plus=tap,minus=0)
+dc = op()
+v = dc.v(tap)
+"""
+    path.write_text(text)
+    cases = [('tt','tt',.5),('high','tt',1/3),('tt','high',2/3),('high','high',.5)]
+    rows = ''.join(f'r{i} {json.dumps(str(path)) if i==0 else "-"} sheet.section={s} fab.section={f}\n'
+                   for i,(s,f,_) in enumerate(cases))
+    for item,(s,f,value) in zip(run('--batch','--reuse','--record',batch=rows),cases,strict=True):
+        assert math.isclose(item['results']['v']['value'],value,rel_tol=1e-13),item
+        bound = item['record']['experiment']['model_imports']
+        assert (bound['sheet']['section'],bound['fab']['section'])==(s,f)
+    path.write_text(text.replace('models sheet','components sheet'))
+    run(path,error='E_DUPLICATE')
+    path.write_text(text.replace('models sheet','models fab'))
+    run(path,error='E_DUPLICATE')
+
+
 def core(root):
     # Native pin order deliberately differs from MOS order. A forward X
     # reference and two instances exercise local-card shadowing and scaling.
@@ -360,6 +394,7 @@ M1 d g 0 0 direct w={width_nm}n l=180n m={fingers}
 
 with tempfile.TemporaryDirectory() as folder:
     core(Path(folder))
+    independent_sections(Path(folder))
     substrate(Path(folder))
     unused(Path(folder))
     shadowed_function(Path(folder))

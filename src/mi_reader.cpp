@@ -383,7 +383,10 @@ struct Reader {
             for (char& c : section) if ('A' <= c && c <= 'Z') c += 'a' - 'A';
         }
         for (auto& previous : program.imports.models) {
-            if (alias.text == previous.name || (resolved == previous.path && section == previous.section))
+            // A process section can supply both bare model cards and X
+            // wrappers. Their namespaces select corners independently.
+            if (alias.text == previous.name || (resolved == previous.path && section == previous.section &&
+                                                components == previous.wrappers))
                 throw Error("E_DUPLICATE", alias.source.location() + " repeated model " +
                             (alias.text == previous.name ? "namespace " + alias.text : "path " + resolved) +
                             ", first declared at " + previous.source.location());
@@ -596,9 +599,9 @@ void select_sections(Program& program, const Overrides& set) {
     }
     if (program.section_edits.empty()) return;
     // Check the final assignment, allowing two imports to swap sections.
-    std::set<std::tuple<string,string,string>> selected;
+    std::set<std::tuple<string,string,string,bool>> selected;
     for (const auto& item : program.imports.models)
-        if (!selected.emplace(item.name.substr(0, item.name.rfind('.')+1), item.path, item.section).second)
+        if (!selected.emplace(item.name.substr(0, item.name.rfind('.')+1), item.path, item.section, item.wrappers).second)
             throw Error("E_DUPLICATE", item.source.location() + " repeated model path " +
                         item.path + " section " + item.section);
 }

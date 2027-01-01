@@ -643,6 +643,10 @@ search path or backslash escaping. Use
 [named process section](pdk.md#bring-your-own-electrical-library).
 A section name can also be quoted. Each namespace must be unique.
 The same path can supply distinct sections in separate namespaces.
+A `models` import and a SPICE `components` import can also use the same
+section, so a transistor corner and a load corner can vary independently
+and coincide at nominal. Repeating a path and section in the same mode
+remains an error.
 With an explicit section, `process.section=slow` selects a different
 section on a request. The namespace is case-sensitive. Section labels
 ignore ASCII case. This edit cannot supply a file path. A missing edit
