@@ -56,8 +56,9 @@ python3 tools/osdi_windows.py --fetch --model cmg111 out/bsimcmg.osdi
 python3 tools/osdi_windows.py --fetch --va tests/osdi_generic/cell.va out/cell.osdi
 ```
 
-Use `cmg107` for ASAP7 or `psp103` for SG13G2. Windows pins in
-`tools/models.py` come from Ubuntu 24.04's MinGW GCC 13 POSIX toolchain.
+Use `cmg107` for ASAP7, `psp103` for SG13G2 MOS or `r3` for its
+R3_CMC resistors. Windows pins in
+`tools/models.py` and `bench/ihp/r3.py` come from Ubuntu 24.04's MinGW GCC 13 POSIX toolchain.
 Rebuild twice in independent directories when updating them. A change in
 the linker or runtime may require the [explicit builder hash](../docs/pdk.md).
 Transfer trusted modules

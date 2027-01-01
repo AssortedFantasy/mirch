@@ -44,13 +44,14 @@ ZERO = (", nf=1, ad=0[m^2], as=0[m^2], pd=0m, ps=0m,\n"
 KITS = {
     "sky130": Kit("pdk.skyfamily", "BSIM4", "1.8V", "sky130_fd_pr__nfet_01v8",
                   "sky130_fd_pr__pfet_01v8", "150nm", "w=650nm", "w=1um", ZERO,
-                  "SkyWater MOS. Deterministic process sections and nominal mismatch."),
+                  "SkyWater MOS. Add --junctions or --analog. Use --analog-only for a core RC example."),
     "asap7": Kit("asap7.cards", "BSIM-CMG 107 via OSDI", "700mV", "nmos_rvt",
                  "pmos_rvt", "21nm", "nfin=3", "nfin=3", "",
                  "Predictive FinFET models for research. Requires a separate CMG 107 module."),
     "sg13g2": Kit("ihp.build", "PSP103VA via OSDI", "1.2V", "sg13_lv_nmos",
                   "sg13_lv_pmos", "130nm", "w=1um", "w=2um", "",
-                  "IHP low-voltage MOS at fixed geometry. Requires a separate PSP103VA module."),
+                  "IHP fixed-geometry PSP103VA MOS. Use --analog to add passives, PNP and diodes, "
+                  "--analog-only for core or --r3 with the R3_CMC resistor module."),
     "gf180": Kit("gf180.gf180", "BSIM4", "3.3V", "nmos_3p3", "pmos_3p3",
                  "280nm", "w=1um", "w=2um", ZERO,
                  "GF180MCU MOS. Statistical variation and mismatch disabled."),
@@ -131,16 +132,26 @@ def source_cache(name, cache):
 
 
 def resolve(name, corner, cache, fetch=False, *, all_corners=False, ngspice47=False, junctions=False,
-            analog=False, analog_only=False):
+            analog=False, analog_only=False, r3=False):
+    if r3 and name != "sg13g2":
+        raise ValueError("--r3 requires sg13g2")
+    analog_only = analog_only or r3
     analog = analog or analog_only
     if junctions and name != "sky130":
         raise ValueError("--junctions selects the SKY130 standalone diode cards")
     info = describe(name)
     if analog:
-        if name != "sky130":
-            raise ValueError("--analog requires sky130")
-        from bench.pdk import skyanalog
-        info["corners"] = list(skyanalog.CORNERS)
+        if name == "sky130":
+            from bench.pdk import skyanalog
+            info["corners"] = list(skyanalog.CORNERS)
+        elif name == "sg13g2":
+            from bench.ihp import analog as ihp, r3 as sheet
+            mos = [] if analog_only else info["corners"][1:]
+            info["corners"] = [*ihp.CORNERS, *mos]
+            if r3:
+                info["corners"].extend(sheet.CORNERS)
+        else:
+            raise ValueError("--analog requires sky130 or sg13g2")
     if "compatibility" in info and not ngspice47:
         raise ValueError(f"{name} requires --ngspice47. {convert.MAPPING}")
     if "compatibility" not in info and ngspice47:
@@ -158,11 +169,20 @@ def resolve(name, corner, cache, fetch=False, *, all_corners=False, ngspice47=Fa
             inputs = {} if analog_only else adapter.files(cache, fetch=fetch)
             libraries = {}
             devices = {}
+            if analog and name == "sg13g2":
+                text,extra = ihp.sources(cache, fetch, r3)
+                inputs.update(extra)
             for section in selection:
-                active = skyanalog.transistor_corner(section) if analog else section
+                if analog and name == "sky130":
+                    active = skyanalog.transistor_corner(section)
+                else:
+                    active = section if section in adapter.CORNERS else "tt"
                 if active not in devices:
                     devices[active] = "" if analog_only else adapter.library(cache, active)
                 libraries[section] = devices[active]
+                if analog and name == "sg13g2":
+                    libraries[section] += ihp.library(text, section, r3)
+                    continue
                 if analog:
                     cards, extra = skyanalog.library(cache, section, fetch)
                 elif junctions:
@@ -194,7 +214,11 @@ def resolve(name, corner, cache, fetch=False, *, all_corners=False, ngspice47=Fa
     lock = dict(schema="mirch.pdk.v1", kit=name, corner=corner, engine=info["engine"],
                 sources=info["sources"], inputs_sha256=inputs,
                 library_sha256=hashlib.sha256(cards).hexdigest())
-    if analog_only:
+    if analog and name == "sg13g2":
+        lock["normalization"] = ihp.NORMALIZATION
+    if r3:
+        lock.update(r3=True, engine="R3_CMC via OSDI")
+    elif analog_only:
         lock.update(analog_only=True, engine="core")
     elif analog:
         lock["analog"] = True
@@ -212,7 +236,11 @@ def library_name(lock):
 
 
 def starter(lock):
-    return "settle.mi" if lock.get("analog_only") else "inverter.mi"
+    if lock.get("r3"):
+        return "divider.mi"
+    if lock.get("analog_only"):
+        return "detector.mi" if lock["kit"] == "sg13g2" else "settle.mi"
+    return "inverter.mi"
 
 
 def init(args):
@@ -228,9 +256,12 @@ def init(args):
     if args.sources and not args.build_module:
         raise ValueError("--sources requires --build-module")
     module = None
+    target = "sg13g2-r3" if args.r3 else args.kit
+    if args.analog_only and (args.build_module or args.module):
+        raise ValueError("--analog-only runs in the core build without a module")
     if args.build_module or args.module:
         from tools import pdk_module
-        pin = pdk_module.digest(args.kit)  # Reject non-OSDI kits before fetching.
+        pin = pdk_module.digest(target)  # Reject non-OSDI kits before fetching.
         if args.module:
             module = models.native_module(args.module, args.module_sha256 or pin)
         else:
@@ -238,9 +269,9 @@ def init(args):
     cache = source_cache(args.kit, args.cache)
     cards, lock = resolve(args.kit, corner, cache, args.fetch, all_corners=args.all_corners,
                           ngspice47=args.ngspice47, junctions=args.junctions, analog=args.analog,
-                          analog_only=args.analog_only)
+                          analog_only=args.analog_only, r3=args.r3)
     if args.build_module:
-        module = pdk_module.build(args.kit, cache, args.sources, args.fetch, local_build=args.local_build)
+        module = pdk_module.build(target, cache, args.sources, args.fetch, local_build=args.local_build)
     if module is not None:
         lock["module_sha256"] = hashlib.sha256(module).hexdigest()
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -249,7 +280,10 @@ def init(args):
     if module is not None:
         with (dst/"process.osdi").open("xb") as output:
             output.write(module)
-    if args.analog_only:
+    if args.kit == "sg13g2" and (args.r3 or args.analog_only):
+        from bench.ihp import analog
+        design = analog.starter(corner if args.all_corners else None,args.r3)
+    elif args.analog_only:
         from bench.pdk import skyanalog
         design = skyanalog.starter(corner if args.all_corners else None)
     else:
@@ -289,18 +323,21 @@ def verify(args):
     cards, expected = resolve(name, lock.get("corner"), args.cache, all_corners=all_corners,
                               ngspice47=lock.get("compatibility") == "ngspice47",
                               junctions=lock.get("junctions") is True, analog=lock.get("analog") is True,
-                              analog_only=lock.get("analog_only") is True)
+                              analog_only=lock.get("analog_only") is True, r3=lock.get("r3") is True)
     module = dst/"process.osdi"
     if args.local_build or args.module_sha256 or "module_sha256" in lock or module.exists() or module.is_symlink():
         from tools import pdk_module
+        target = "sg13g2-r3" if expected.get("r3") else name
+        if expected.get("analog_only"):
+            raise ValueError("unexpected OSDI module for an analog-only project")
         if args.local_build:
             # Never use a digest from process.json as a trust anchor. Recreate
             # the exact bytes offline without executing the supplied module.
-            rebuilt = pdk_module.build(name, source_cache(name, args.cache), args.sources,
+            rebuilt = pdk_module.build(target, source_cache(name, args.cache), args.sources,
                                        fetch=False, local_build=True)
             expected["module_sha256"] = hashlib.sha256(rebuilt).hexdigest()
         else:
-            expected["module_sha256"] = args.module_sha256 or pdk_module.digest(name)
+            expected["module_sha256"] = args.module_sha256 or pdk_module.digest(target)
         if hashlib.sha256(module.read_bytes()).hexdigest() != expected["module_sha256"]:
             kind = "local build of" if args.local_build else "pinned"
             raise ValueError(f"{module} differs from the {kind} {name} module")
@@ -329,11 +366,12 @@ def main():
                       help="interpret FreePDK45 and bulk PTM version 4.0 as BSIM4v5, keeping last repeats")
     devices = make.add_mutually_exclusive_group()
     devices.add_argument("--analog-only", action="store_true",
-                         help="only SKY130 analog devices and settle.mi, no MOS catalog or BSIM4 needed")
+                         help="SKY130 or SG13G2 analog devices and a core example, without MOS cards")
     devices.add_argument("--analog", action="store_true",
-                         help="add SKY130 junctions, PNP, sheet and contact resistors, "
-                              "interconnect and MIM capacitors and LL/HH/HL/LH corners")
-    make.add_argument("--junctions", action="store_true",
+                         help="add SKY130 or SG13G2 analog devices and family corners to the MOS catalog")
+    devices.add_argument("--r3", action="store_true",
+                         help="SG13G2 R3_CMC resistors and analog devices, with an OSDI divider example")
+    devices.add_argument("--junctions", action="store_true",
                       help="add eight SKY130 standalone diode models with SI area and perimeter")
     make.add_argument("--all-corners", action="store_true",
                       help="write every process corner as a named section in process.lib")
@@ -378,10 +416,11 @@ def main():
     for sub in (listing, make, check, cells):
         sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     args, rest = parser.parse_known_args()
-    if args.action == "init" and args.analog_only and args.kit != "sky130":
-        parser.error("--analog-only requires sky130")
-    if args.action == "init" and args.analog and args.kit != "sky130":
-        parser.error("--analog requires sky130")
+    if args.action == "init" and (args.analog_only or args.analog) and args.kit not in ("sky130","sg13g2"):
+        flag = "--analog-only" if args.analog_only else "--analog"
+        parser.error(f"{flag} requires sky130 or sg13g2")
+    if args.action == "init" and args.r3 and args.kit != "sg13g2":
+        parser.error("--r3 requires sg13g2")
     if args.action == "init" and args.junctions and args.kit != "sky130":
         parser.error("--junctions requires sky130")
     if args.action == "init" and args.module_sha256 and not args.module:
@@ -409,8 +448,8 @@ def main():
     if args.action == "cells":
         from tools import pdk_cells
         process = verify(args)
-        if process.get("analog_only"):
-            raise ValueError("Standard cells require MOS cards. Use pdk init sky130 --analog.")
+        if process.get("analog_only") or process.get("r3"):
+            raise ValueError("Standard cells require MOS cards. Choose a supported MOS project.")
         kit = process["kit"]
         return pdk_cells.run(args, process, source_cache(kit, args.cache), KITS[kit].layout)
     if args.action == "list":
@@ -436,11 +475,13 @@ def main():
         status = "Wrote" if args.action == "init" else "Verified"
         sections = " ".join(lock.get("sections", [lock["corner"]]))
         print(f"{status} {lock['kit']} {sections}  {args.directory/library_name(lock)}")
+        if "normalization" in lock:
+            print(lock["normalization"])
         if "compatibility" in lock:
             print(convert.MAPPING)
         if args.action == "init":
             import shlex
-            osdi = args.kit in ("asap7", "sg13g2")
+            osdi = not args.analog_only and args.kit in ("asap7", "sg13g2")
             solver = args.osdi_solver if osdi else args.bsim4_solver
             if args.kit == "local" or args.analog_only:
                 solver = str(args.mirch)

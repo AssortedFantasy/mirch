@@ -1,5 +1,7 @@
 # IHP SG13G2 low-voltage MOS
 
+For passives, PNP and diodes see the [analog adapter](analog.md).
+
 A process corner supplies the parameters. The device equations come from
 IHP's four-terminal PSP103VA Verilog-A source, compiled to a native OSDI
 library. Both are needed. The default pair has one finger each, 130 nm

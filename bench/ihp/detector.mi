@@ -1,0 +1,10 @@
+# Charge the MIM capacitor through a Schottky array, then let it discharge.
+components fab from "process.lib" section tt
+net pad, hold
+source = V(pad, 0, pulse(0V, 450mV, 1ns, 50ps, 50ps, 5ns, 20ns))
+detector = fab.schottky_nbl1(a=pad, c=hold, s=0, nx=2)
+plate = fab.cap_cmim(plus=hold, minus=0, w=10um, l=10um)
+load = R(hold, 0, 100kOhm)
+step = tran(stop=12ns, maxstep=20ps, start=dc, temperature=300.15K)
+charged = at(step.v(hold), 6ns)
+retained = at(step.v(hold), 11ns)

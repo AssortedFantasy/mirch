@@ -15,6 +15,9 @@ OPENVAF = ("https://github.com/OpenVAF/OpenVAF-Reloaded/releases/download/"
 def digest(name):
     if models.WINDOWS_X64 and name in models.WINDOWS_X64_MODULES:
         return models.WINDOWS_X64_MODULES[name]
+    if name == "sg13g2-r3":
+        from bench.ihp import r3
+        return r3.WINDOWS if models.WINDOWS_X64 else r3.ARM64 if models.LINUX_ARM64 else r3.MODULE
     if name == "sg13g2":
         from bench.ihp.build import MODULES
         if models.LINUX_ARM64:
@@ -72,6 +75,11 @@ def build(name, cache, sources, fetch, *, local_build=False):
         if name == "asap7":
             xyce_sources(sources, build107, acquire)
             pin = build107.build(sources/"Xyce", compiler, out, local_build=local_build)
+        elif name == "sg13g2-r3":
+            from bench.ihp import r3
+            r3.compile_verified(cache, compiler, Path(tmp))
+            out = Path(tmp)/"r3_cmc.osdi"
+            pin = models.compiled_digest(out,expected,local_build)
         else:
             from bench.ihp.build import compile_modules, compile_verified
             out = Path(tmp)/"psp103.osdi"

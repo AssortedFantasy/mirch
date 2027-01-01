@@ -101,6 +101,51 @@ such as `w=20um` in checked designs and `w=20u` in native decks. Generated
 libraries use SI geometry throughout. The source libraries' global micrometre
 scale does not apply.
 
+## Charge an IHP SG13G2 MIM capacitor
+
+This [detector](../bench/ihp/detector.mi) holds the peak of a 450 mV
+pulse. A two-cell Schottky array drives the top plate. The 100 kΩ
+load discharges it. The core solver can run this design.
+
+```sh
+m=out/mirch
+cache=out/ihp-sources
+"$m" pdk init sg13g2 out/detect --analog-only --all-corners --fetch --cache "$cache"
+"$m" run out/detect/detector.mi
+"$m" run out/detect/detector.mi fab.section=dio_ff
+"$m" pdk verify out/detect --cache "$cache"
+```
+
+At 27 °C expect 203.220 mV at 6 ns and 143.730 mV at 11 ns.
+Changing only the diode corner to `dio_ff` raises these to 213.245 mV
+and 151.058 mV. Use the Schottky model below substrate breakdown.
+The export uses an additive 1 fA avalanche current at BV. See the
+[parameter mapping and independent checks](../bench/ihp/analog.md).
+
+Use `--analog` for the same six components alongside the fixed-geometry
+PSP103VA pair. The combined starter is `inverter.mi`. Independent
+`models` and `components` imports let the capacitor and the active
+transistors select the same section or separate ones.
+
+### Heat one arm of a divider
+
+`--r3` adds the three R3_CMC resistors to the analog-only library.
+The solver needs a separate native module. On Linux x86-64 try
+
+```sh
+"$m" pdk init sg13g2 out/heated --r3 --all-corners --build-module --fetch --cache "$cache"
+"$m" --osdi out/heated/process.osdi run out/heated/divider.mi
+"$m" --osdi out/heated/process.osdi run out/heated/divider.mi upper.sw_et=0
+"$m" --osdi out/heated/process.osdi sensitivity out/heated/divider.mi --wrt upper.l --json
+```
+
+The upper resistor heats by 2.401 K, moving the tap from 599.999 mV
+to 601.657 mV. Increasing its length by 1 nm changes the tap by about
+−96.86 µV locally. The model includes a body terminal and a separate
+thermal state per instance. Use `--module FILE` for a trusted prebuilt
+module. The [cross-build instructions](../bench/ihp/analog.md#other-targets)
+cover Windows x64 and Linux ARM64.
+
 ## Add SKY130 junctions
 
 ```sh
@@ -604,7 +649,7 @@ cache was warm.
 | `sky130` | tt, ss, ff, sf, fs and [analog options](#check-a-sky130-wire-and-mim-load) ll, hh, hl, lh | Eight [SkyWater families](../bench/pdk/SKYFAMILY.md), 807 BSIM4 cards per corner. Regular, low and high threshold options, high-voltage devices and a native device with discrete sizes. |
 | `gf180` | typical, ff, ss, fs, sf | Five [GF180MCU families](../bench/gf180/README.md), including 3.3 V and 6 V, with 36 BSIM4 cards per corner. Use [pdk gf180](#bind-gf180-resistors-capacitors-and-transistors) for mixed passive and MOS decks. |
 | `asap7` | tt, ss, ff | [Four threshold options](../bench/asap7/README.md) of each polarity, BSIM-CMG 107. This is a [predictive research kit](https://asap.asu.edu/). Use fin counts. |
-| `sg13g2` | tt, ss, ff, sf, fs | [IHP PSP103VA](../bench/ihp/README.md) low-voltage pair. The card equations depend on geometry. Widths are fixed at 1 µm NMOS and 2 µm PMOS, both 130 nm long. Other sizes require regeneration. |
+| `sg13g2` | tt, ss, ff, sf, fs | [IHP PSP103VA](../bench/ihp/README.md) low-voltage pair. The card equations depend on geometry. Widths are fixed at 1 µm NMOS and 2 µm PMOS, both 130 nm long. Other sizes require regeneration. [Analog devices](#charge-an-ihp-sg13g2-mim-capacitor) have separate diode, PNP, plate and resistor corners. |
 | `freepdk45` | nom, ff, ss | Four MOS pairs, including thick oxide. Requires `--ngspice47`. |
 | `ptm-22hp` through `ptm-130` | nom | Nine bulk model sets. Each has its own nominal NMOS and PMOS. Requires `--ngspice47`. |
 

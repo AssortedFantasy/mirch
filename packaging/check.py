@@ -55,6 +55,26 @@ def check(work):
         for bad in (module.name, kit / "lib/libmirch.dll"):
             error = json.loads(run(binary, "run", "flow.cir", "--osdi", bad, "--json", status=2))
             assert error["error"]["code"] == "E_OSDI", error
+    # A bare model and an X wrapper can select the same source section.
+    # Check the local numeric node, geometry and clipped contact on every
+    # packaged host without requiring a process download or native plugin.
+    (work / "parts.lib").write_text(""".lib tt
+.model sheet r rsh=1000
+.subckt load p n scale=2
+R1 p 1 {500*max(1,scale)}
+R2 1 n 1k
+.ends load
+.endl tt
+""")
+    (work / "tap.mi").write_text("""models cards from "parts.lib" section tt
+components parts from "parts.lib" section tt
+net supply, tap
+src = V(supply, 0, 1V)
+upper = R(supply, tap, model=cards.sheet, w=1um, l=1um)
+lower = parts.load(p=tap, n=0)
+dc = op()
+output = dc.v(tap)
+""")
     mirror = kit / "examples/mirror.cir"
     rc = kit / "examples/filter.mi"
     sensor = work / "sensor input.cir"
@@ -93,6 +113,11 @@ def check(work):
         for file in ("charge.npy", "charge.raw", "charge.csv", "plot.html"):
             (work / file).unlink()
         assert "sky130" in run(*command, "pdk", "list")
+        missing = json.loads(run(*command, "pdk", "init", "sg13g2", "test-kit", "--r3",
+                                 "--cache", "empty-cache", "--json", status=1))
+        assert missing["error"]["code"] == "E_PDK" and "--fetch" in missing["error"]["message"], missing
+        tap = json.loads(run(*command, "sensitivity", "tap.mi", "--wrt", "lower.scale", "--json"))
+        assert math.isclose(tap["results"]["output"]["derivatives"]["lower.scale"], 1/18), tap
         answer = json.loads(run(*command, "run", "-", "--json", stdin=divider))
         assert math.isclose(answer["results"]["v"]["value"], 2/3), answer
         bad = json.loads(run(*command, "run", "-", "--json", status=1,

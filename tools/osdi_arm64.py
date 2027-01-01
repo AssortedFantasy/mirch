@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from bench.ihp import build as ihp
+from bench.ihp import build as ihp, r3
 from models.osdi import build, build107
 from tools import models, pdk_module
 
@@ -34,8 +34,13 @@ def cross(args, work):
     build107.build(xyce, archive, work/"bsimcmg_107.osdi", target=TARGET, local_build=True)
     ihp.compile_verified(args.ihp_cache, archive, work, ["psp103.osdi"], target=TARGET)
 
+    modules = models.ARM64_MODULES.copy()
+    if args.r3:
+        ihp.ensure_files(args.ihp_cache, r3.pins(), args.fetch)
+        r3.compile_verified(args.ihp_cache, archive, work, target=TARGET)
+        modules["r3_cmc.osdi"] = r3.ARM64
     pins = {name: models.compiled_digest(work/name, expected, args.local_build)
-            for name, expected in models.ARM64_MODULES.items()}
+            for name, expected in modules.items()}
     args.output.mkdir()
     for name, pin in pins.items():
         (work/name).rename(args.output/name)
@@ -50,6 +55,7 @@ def main():
     parser.add_argument("--ihp-cache", type=Path, default=Path("out/sg13-source"),
                         help="directory with the pinned IHP PDK inputs")
     parser.add_argument("--fetch", action="store_true", help="download missing verified inputs")
+    parser.add_argument("--r3", action="store_true", help="also build the SG13G2 R3_CMC resistor module")
     parser.add_argument("--local-build", action="store_true",
                         help="trust this toolchain and report host-specific output hashes")
     args = parser.parse_args()

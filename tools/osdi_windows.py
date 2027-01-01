@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from bench.ihp import build as ihp
+from bench.ihp import build as ihp, r3
 from models.osdi import build, build107
 from tools import models, pdk_module
 
@@ -44,6 +44,10 @@ os.replace(args[i], dest)
         if args.va:
             subprocess.run([models.compiler(archive, work), *TARGET, "--target_cpu", "generic",
                             args.va.resolve(), "-o", artifact], cwd=work, check=True)
+        elif args.model == "r3":
+            ihp.ensure_files(args.ihp_cache, r3.pins(), args.fetch)
+            r3.compile_verified(args.ihp_cache, archive, work, target=TARGET)
+            artifact = work / "r3_cmc.osdi"
         elif args.model == "psp103":
             ihp.files(args.ihp_cache, args.fetch)
             ihp.compile_verified(args.ihp_cache, archive, work, ["psp103.osdi"], target=TARGET)
@@ -68,7 +72,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("output", type=Path, help="new file, e.g. out/windows/bsimcmg.osdi")
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--model", choices=("cmg111", "cmg107", "psp103"))
+    source.add_argument("--model", choices=("cmg111", "cmg107", "psp103", "r3"))
     source.add_argument("--va", type=Path, help="trusted local Verilog-A source file")
     parser.add_argument("--sources", type=Path, default=Path("out/model-sources"))
     parser.add_argument("--ihp-cache", type=Path, default=Path("out/sg13-source"))

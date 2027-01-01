@@ -74,7 +74,11 @@ def files(root: Path, fetch=False) -> dict[str, str]:
     """Verify the full input manifest, downloading missing sources only on request."""
     pins = {str(MODELS / k): v for k, v in (FILES | EXTRA_FILES).items()}
     pins.update({str(PSP / k): v for k, v in VA.items()})
+    return ensure_files(root, pins, fetch)
 
+
+def ensure_files(root, pins, fetch):
+    """Acquire only the selected manifests from the same pinned revision."""
     def verify(name):
         path, digest = root / name, pins[name]
         if path.exists():

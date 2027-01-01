@@ -385,7 +385,8 @@ def host_tools(stage):
                  "bench/asap7/cards.py",
                  "bench/asap7/cdl.py", "bench/asap7/files.sha256",
                  "bench/academic/convert.py", "bench/academic/files.sha256",
-                 "bench/ihp/build.py", "bench/ihp/sg13.py",
+                 "bench/ihp/build.py", "bench/ihp/sg13.py", "bench/ihp/analog.py", "bench/ihp/r3.py",
+                 "bench/ihp/detector.mi", "bench/ihp/divider.mi",
                  "bench/pdk/sky130.py", "bench/pdk/skyhd.py", "bench/pdk/files.sha256",
                  "bench/pdk/skyfamily.py", "bench/pdk/skyanalog.py", "bench/pdk/settle.mi",
                  "bench/pdk/skyfamily.sha256"):

@@ -1,0 +1,10 @@
+# Equal high-sheet resistors. Only the upper arm includes self-heating.
+components fab from "process.lib" section tt
+param supply = 1.2V
+net rail, tap
+source = V(rail, 0, supply)
+upper = fab.rhigh(plus=rail, minus=tap, bn=0, l=3um, w=1um, sw_et=1)
+lower = fab.rhigh(plus=tap, minus=0, bn=0, l=3um, w=1um)
+dc = op(temperature=300.15K)
+output = dc.v(tap)
+current = dc.i(source)

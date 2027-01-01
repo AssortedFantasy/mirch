@@ -41,6 +41,8 @@ with tempfile.TemporaryDirectory(prefix="pdk µ ") as tmp:
     pe[64:70], pe[87], pe[88:90] = b"PE\0\0\x64\x86", 0x20, b"\x0b\x02"
     dll = root / "example.osdi"
     with patch.object(models, "WINDOWS_X64", True):
+        from bench.ihp import r3
+        assert pdk_module.digest("sg13g2-r3") == r3.WINDOWS
         assert pdk_module.digest("asap7") != pdk_module.digest("sg13g2")
         dll.write_bytes(pe)
         assert models.native_module(dll, sha256(pe).hexdigest()) == pe
@@ -86,6 +88,12 @@ with tempfile.TemporaryDirectory(prefix="pdk µ ") as tmp:
     pdk("init", "gf180", "example", "--analog", error="requires sky130")
     pdk("init", "local", "example", "--analog-only", error="requires sky130")
     pdk("init", "sky130", "example", "--analog", "--analog-only", error="not allowed")
+    pdk("init", "sky130", "example", "--r3", error="requires sg13g2")
+    pdk("init", "sg13g2", "example", "--analog-only", "--module", dll, error="without a module")
+    pdk("init", "sg13g2", "example", "--analog-only", "--corner", "res_bcs", error="unknown sg13g2")
+    pdk("init", "sg13g2", "example", "--r3", "--corner", "ff", error="unknown sg13g2")
+    pdk("init", "sg13g2", "example", "--analog", "--r3", error="not allowed")
+    pdk("init", "sg13g2", "example", "--analog-only", "--cache", root, error="missing")
     pdk("init", "gf180", "example", "--build-module", "--cache", root, error="BSIM4")
     pdk("init", "asap7", "example", "--sources", root, error="requires --build-module")
     pdk("init", "asap7", "example", "--local-build", error="requires --build-module")
