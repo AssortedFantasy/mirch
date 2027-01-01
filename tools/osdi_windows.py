@@ -20,11 +20,20 @@ TARGET = ("--target", "x86_64-pc-windows-gnu")
 def cross(args, work):
     # The pinned OpenVAF invokes "ld" even when targeting Windows. Let
     # MinGW link its Windows CRT and import libraries, scoped to this build.
-    gcc = "x86_64-w64-mingw32-gcc-posix"
-    if not shutil.which(gcc):
-        raise ValueError(f"Install {gcc} on PATH.")
+    if not shutil.which("x86_64-w64-mingw32-gcc-posix"):
+        raise ValueError("Install x86_64-w64-mingw32-gcc-posix on PATH.")
+    # The PE linker embeds the output basename and uses it to pick the
+    # image base. OpenVAF's temporary output includes its process ID.
+    # Link under a stable name inside the private work directory.
     linker = work / "ld"
-    linker.write_text(f'#!/bin/sh\nexec {gcc} -Wl,--no-insert-timestamp "$@"\n')
+    linker.write_text("""#!/usr/bin/env python3
+import os, subprocess, sys
+args = sys.argv[1:]
+i = args.index("-o") + 1
+dest, args[i] = args[i], "device.osdi"
+subprocess.run(["x86_64-w64-mingw32-gcc-posix", "-Wl,--no-insert-timestamp", *args], check=True)
+os.replace(args[i], dest)
+""")
     linker.chmod(0o700)
     archive = args.sources / "openvaf.tgz"
     pdk_module.ensure(archive, models.ARCHIVE, pdk_module.OPENVAF, args.fetch)

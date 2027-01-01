@@ -38,6 +38,12 @@ with mirch.NativeSession(runtime / "examples/mirror.cir", ["Vout.dc"], {"drain":
     currents, _ = mirror.evaluate([0.8], jacobian=False)
     assert math.isclose(currents[0], -95.85622e-6, rel_tol=1e-5), currents
 if modules:
+    sys.path.insert(0, str(runtime))
+    from tools import models
+    from hashlib import sha256
+    module = Path(modules[0])
+    data = module.read_bytes()
+    assert models.WINDOWS_X64 and models.native_module(module, sha256(data).hexdigest()) == data
     with mirch.NativeSession("flow.cir", ["N1.area"], {"v2": "V"},
                              osdi=modules) as device:
         voltage, jacobian = device.evaluate([1.0])

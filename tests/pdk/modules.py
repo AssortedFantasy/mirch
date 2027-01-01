@@ -3,6 +3,7 @@ import argparse
 from hashlib import sha256
 import json
 import math
+import os
 import shlex
 import shutil
 from pathlib import Path
@@ -73,10 +74,12 @@ def main():
             replay = options + (local + sources if args.local_build else [])
         hint = subprocess.check_output(make+[root/"cards", "--cache", args.cache.resolve()],
                                        cwd=root, text=True)
-        assert "--osdi PATH_TO_MATCHING_MODULE run" in hint
+        assert "--osdi PATH_TO_MATCHING_MODULE run" in hint.replace("'", "")
         single = root/"single"
         message = subprocess.check_output(make+[single]+build+options[:-1], cwd=root, text=True)
         command = shlex.split(message.splitlines()[-1])
+        if os.name == "nt":
+            assert command.pop(0) == "&"
         assert Path(command[0]).is_absolute() and command[1:] == [
             "--osdi", str(single/"process.osdi"), "run", str(single/"inverter.mi")]
         subprocess.run(command, check=True, cwd=root, capture_output=True, timeout=30)

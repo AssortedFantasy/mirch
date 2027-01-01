@@ -30,7 +30,7 @@ def check(work):
 
     def run(*args, stdin=None, status=0, **overrides):
         p = subprocess.run(args, cwd=work, env={**env, **overrides}, input=stdin,
-                           capture_output=True, text=True, timeout=90)
+                           capture_output=True, encoding="utf-8", timeout=90)
         if p.returncode != status:
             raise RuntimeError(f"{args} exited {p.returncode}, expected {status}\n{p.stderr}\n{p.stdout[:1000]}")
         return p.stdout
@@ -45,7 +45,7 @@ def check(work):
         # Explicit trusted test module from the cross-build. The package
         # itself ships no compiled Verilog-A or machine-specific PDK.
         assert windows
-        module = work / "test device.osdi"
+        module = work / "test device 測試.osdi"
         modules.append(module)
         shutil.copyfile(sys.argv[2], module)
         shutil.copyfile(ROOT / "tests/osdi_generic/flow.cir", work / "flow.cir")
@@ -53,7 +53,7 @@ def check(work):
         assert record["record"]["osdi"]["sha256"] == hashlib.sha256(module.read_bytes()).hexdigest()
         assert math.isclose(record["results"]["v2"]["value"], 1.75)
         for bad in (module.name, kit / "lib/libmirch.dll"):
-            error = json.loads(run(binary, "run", "flow.cir", "--osdi", bad, "--json", status=1))
+            error = json.loads(run(binary, "run", "flow.cir", "--osdi", bad, "--json", status=2))
             assert error["error"]["code"] == "E_OSDI", error
     mirror = kit / "examples/mirror.cir"
     rc = kit / "examples/filter.mi"

@@ -13,6 +13,8 @@ OPENVAF = ("https://github.com/OpenVAF/OpenVAF-Reloaded/releases/download/"
 
 
 def digest(name):
+    if models.WINDOWS_X64 and name in models.WINDOWS_X64_MODULES:
+        return models.WINDOWS_X64_MODULES[name]
     if name == "sg13g2":
         from bench.ihp.build import MODULES
         if models.LINUX_ARM64:

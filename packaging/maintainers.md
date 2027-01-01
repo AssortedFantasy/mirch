@@ -56,7 +56,11 @@ python3 tools/osdi_windows.py --fetch --model cmg111 out/bsimcmg.osdi
 python3 tools/osdi_windows.py --fetch --va tests/osdi_generic/cell.va out/cell.osdi
 ```
 
-Use `cmg107` for ASAP7 or `psp103` for SG13G2. Transfer trusted modules
+Use `cmg107` for ASAP7 or `psp103` for SG13G2. Windows pins in
+`tools/models.py` come from Ubuntu 24.04's MinGW GCC 13 POSIX toolchain.
+Rebuild twice in independent directories when updating them. A change in
+the linker or runtime may require the [explicit builder hash](../docs/pdk.md).
+Transfer trusted modules
 alongside your decks and pass an explicit path to `--osdi`. On Windows,
 `python packaging/check.py dist out/cell.osdi` also checks the module
 hash, five-terminal device, and DLL Jacobian. CI transfers this test

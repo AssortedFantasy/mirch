@@ -576,7 +576,7 @@ For this 5 fF example the last edit reduces rising delay from 33.85 ps to
 a less ideal load, try [ASAP7 standard cells with extracted
 parasitics](../examples/asap7/README.md).
 
-On Linux ARM64 or x86-64, `--module FILE` can install an existing
+On Windows x64 and Linux ARM64 or x86-64, `--module FILE` can install an existing
 generic library instead of running the compiler. For example, after
 [preparing the ARM64 libraries](models.md#linux-arm64), run on ARM64
 
@@ -585,6 +585,16 @@ out/mirch pdk init asap7 out/fins --module out/arm64/bsimcmg_107.osdi --all-corn
 out/mirch pdk init sg13g2 out/ihp --module out/arm64/psp103.osdi --all-corners --fetch
 out/mirch pdk verify out/fins
 out/mirch --osdi out/fins/process.osdi run out/fins/inverter.mi process.section=ss
+```
+
+For Windows, [cross-compile the module](../packaging/maintainers.md#windows-x64)
+on Linux using `--model cmg107` or `--model psp103`. Transfer the resulting
+files to Windows. With the wheel active, try
+
+```powershell
+mirch pdk init asap7 fins --module .\bsimcmg_107.osdi --all-corners --fetch
+mirch pdk verify fins
+mirch run fins\inverter.mi --osdi .\fins\process.osdi process.section=ss
 ```
 
 `init` checks the native format and the expected module digest for the

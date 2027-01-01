@@ -398,7 +398,12 @@ def main():
                 print(f"Use a build with {lock['engine']}.")
             elif osdi and not (args.build_module or args.module):
                 print(f"Supply a trusted {lock['engine']} module or prepare a new design with --module or --build-module.")
-            print(shlex.join([*words, "run", str(args.directory/"inverter.mi")]))
+            words.extend(["run", str(args.directory/"inverter.mi")])
+            if os.name == "nt":
+                # PowerShell needs its call operator for a quoted executable.
+                print("& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in words))
+            else:
+                print(shlex.join(words))
 
 
 if __name__ == "__main__":

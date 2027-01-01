@@ -8,6 +8,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from unittest.mock import patch
+from tools import models, pdk_module
 from tools.pdk_cells import component
 from bench.pdk import skyhd
 
@@ -33,6 +35,25 @@ def pdk(*args, error=None, code=None):
 
 with tempfile.TemporaryDirectory(prefix="pdk µ ") as tmp:
     root = Path(tmp)
+    # Check container and machine without executing any external model.
+    pe = bytearray(128)
+    pe[:2], pe[60] = b"MZ", 64
+    pe[64:70], pe[87], pe[88:90] = b"PE\0\0\x64\x86", 0x20, b"\x0b\x02"
+    dll = root / "example.osdi"
+    with patch.object(models, "WINDOWS_X64", True):
+        assert pdk_module.digest("asap7") != pdk_module.digest("sg13g2")
+        dll.write_bytes(pe)
+        assert models.native_module(dll, sha256(pe).hexdigest()) == pe
+        for index in (0, 60, 64, 68, 87, 88):
+            wrong = pe.copy()
+            wrong[index] = 0
+            dll.write_bytes(wrong)
+            try:
+                models.native_module(dll, sha256(wrong).hexdigest())
+            except ValueError as error:
+                assert "Windows x64 shared library" in str(error), error
+            else:
+                raise AssertionError(f"wrong Windows module accepted at {index}")
     # Resolve tools relative to the executable even if the cwd has a decoy.
     (root/'bench').mkdir()
     (root/'bench/__init__.py').write_text("raise AssertionError()")
@@ -74,7 +95,7 @@ with tempfile.TemporaryDirectory(prefix="pdk µ ") as tmp:
     wrong.write_bytes(b"\x7fELF\x02\x01" + bytes(10) + b"\x03\x00\xf3\x00" + bytes(44))
     pdk("init", "asap7", "example", "--module", wrong, error="checksum mismatch")
     pdk("init", "asap7", "example", "--module", wrong, "--module-sha256",
-        sha256(wrong.read_bytes()).hexdigest(), error="Linux")
+        sha256(wrong.read_bytes()).hexdigest(), error="Windows" if models.WINDOWS_X64 else "Linux")
     assert not (root/"example").exists()
     pdk("verify", root, "--sources", root, error="requires --local-build")
     pdk("cells", root, "--fet", error="unrecognized arguments")

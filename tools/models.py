@@ -26,6 +26,12 @@ ARM64_MODULES = {
     "bsimcmg_107.osdi": "d528db7a2dbe9c26f642be92cd6bec9bee27a4bed1a5cf98cc74bff6977e2c53",
     "psp103.osdi": "2daf10a9f0cb1ad9bcaec8fe10e36ea273cf7a1018333f7b5a030726c880f0f5",
 }
+# Rebuilt with tools/osdi_windows.py on Ubuntu 24.04, MinGW GCC 13 POSIX.
+WINDOWS_X64_MODULES = {
+    "asap7": "653e1fec1165ff0195d1a3f0a7db8ddce5b87e03c9c8a26e8e67fb5573ac34a4",
+    "sg13g2": "971cbeed656169016ad4623237df27f7ccb11e5c69f4e696dec57af11dcfaa5d",
+}
+WINDOWS_X64 = platform.system() == "Windows" and platform.machine().lower() in ("amd64", "x86_64")
 LINUX_ARM64 = platform.system() == "Linux" and platform.machine() in ("aarch64", "arm64")
 APPLE_SILICON = platform.system() == "Darwin" and platform.machine() in ("arm64", "aarch64")
 MAKE = "gmake" if APPLE_SILICON else "make"
@@ -94,9 +100,17 @@ def digest_arg(value):
 def native_module(path, digest):
     data = checked(path, digest)
     # Catch a trusted library for the wrong machine before rebuilding or loading.
+    if WINDOWS_X64:
+        pe = int.from_bytes(data[60:64], "little")
+        # DOS header, PE signature, AMD64 COFF, DLL flag and PE32+.
+        if (data[:2] != b"MZ" or pe < 64 or pe + 26 > len(data)
+                or data[pe:pe+6] != b"PE\0\0\x64\x86"
+                or not data[pe+23] & 0x20 or data[pe+24:pe+26] != b"\x0b\x02"):
+            raise ValueError(f"Expected a Windows x64 shared library at {path}")
+        return data
     machine = {"x86_64": 62, "aarch64": 183, "arm64": 183}.get(platform.machine())
     if platform.system() != "Linux" or not machine:
-        raise ValueError("Precompiled module setup supports Linux x86-64 and ARM64.")
+        raise ValueError("Precompiled module setup supports Linux x86-64, Linux ARM64 and Windows x64.")
     if (len(data) < 64 or data[:6] != b"\x7fELF\x02\x01" or
             int.from_bytes(data[16:18], "little") != 3 or
             int.from_bytes(data[18:20], "little") != machine):
@@ -105,6 +119,9 @@ def native_module(path, digest):
 
 
 def require_compiler(alternative):
+    if WINDOWS_X64:
+        raise ValueError("Compile with tools/osdi_windows.py on Linux x86-64, then "
+                         "use pdk init --module FILE with the Windows build.")
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise ValueError("The pinned OpenVAF compiler runs on Linux x86-64. "
                          f"For Linux ARM64 use tools/osdi_arm64.py on x86-64, then {alternative}.")
