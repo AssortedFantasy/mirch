@@ -612,12 +612,15 @@ class Worker:
                     os.killpg(self.proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            except PermissionError:
-                # Darwin can report EPERM for a process group whose
-                # leader has already exited. Keep the original worker
-                # failure in the handoff. Never ignore a live worker.
-                if self.proc.poll() is None:
-                    raise
+            except PermissionError as denied:
+                # On Darwin a dying group may already reject SIGKILL
+                # while its leader is closing pipes, before it becomes
+                # waitable. Reap that exit so the original worker failure
+                # reaches the study. A live worker still surfaces EPERM.
+                try:
+                    self.proc.wait(timeout=.25)
+                except subprocess.TimeoutExpired:
+                    raise denied from None
 
     def close(self):
         self.kill()

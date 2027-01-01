@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 MIRCH = Path(sys.argv[1]).absolute()
@@ -94,6 +95,30 @@ def frozen():
         path.unlink()
     invoke("replay", "old", "again", *args)
     assert show("again", "entry")[0]["reply"]["results"] == original
+
+
+def exiting_worker():
+    # Darwin can deny the group signal after pipe EOF but before waitpid
+    # reports the exit. Hold the last part of exit until a bounded wait
+    # begins. No sleeps or assumptions about scheduler speed.
+    sys.path.insert(0, str(ROOT / "python"))
+    from mirch._worker import Worker
+    worker = Worker([sys.executable, "-c", "import os; os.close(1); os.read(0,1)"], Path.cwd())
+    try:
+        assert worker.proc.stdout.read() == b""
+        assert worker.proc.poll() is None
+        wait = worker.proc.wait
+
+        def release(timeout=None):
+            assert timeout is not None and 0 < timeout < 1
+            worker.proc.stdin.close()
+            return wait(timeout=timeout)
+
+        with patch("os.killpg", side_effect=PermissionError), patch.object(worker.proc, "wait", release):
+            worker.kill()
+            assert worker.proc.returncode == 0
+    finally:
+        worker.close()
 
 
 def faults():
@@ -182,7 +207,7 @@ def interrupt(grouped=False):
     assert [line.split()[0] for line in events.read_text().splitlines()] == names[:-1] + names[done:]
 
 
-for test in [checked, frozen, faults, interrupt, lambda: interrupt(True)]:
+for test in [exiting_worker, checked, frozen, faults, interrupt, lambda: interrupt(True)]:
     with tempfile.TemporaryDirectory(prefix="mirch study ") as temp:
         os.environ.update(STUDY_EVENTS=temp, TMPDIR=temp)
         os.chdir(temp)
