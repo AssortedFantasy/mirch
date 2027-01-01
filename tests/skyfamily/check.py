@@ -26,7 +26,13 @@ def test_manifest():
     pins = [line.split() for manifest in (sky.sky130.MANIFEST, sky.MANIFEST)
             for line in manifest.read_text().splitlines()]
     assert all(re.fullmatch('[0-9a-f]{64}', digest) for digest, _ in pins)
-    assert len(paths) == 87 and paths == sorted(path for _, path in pins if path.startswith('pr/'))
+    # The optional diode inputs must leave the MOS-only download unchanged.
+    optional = {f'pr/models/corners/{corner}/nonfet.spice' for corner in sky.CORNERS}
+    optional.update(sky.sky130.process_file("nfet_05v0_nvt", corner+".corner")
+                    for corner in sky.CORNERS)
+    optional.update(f'pr/cells/diode_{d}/sky130_fd_pr__diode_{d}.model.spice' for d in sky.JUNCTIONS)
+    assert len(paths) == 87 and len(optional) == 18 and optional.isdisjoint(paths)
+    assert sorted(paths + list(optional)) == sorted(path for _, path in pins if path.startswith('pr/'))
     assert sky.LOD not in sky._paths(sky.sky130.MODELS, ('tt',))
     rejects('corner', sky._paths, sky.DEVICES, ('fs', 'fs'))
     rejects('corner', sky._paths, sky.DEVICES, ('absent',))

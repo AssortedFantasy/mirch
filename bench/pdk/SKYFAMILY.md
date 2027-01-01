@@ -43,6 +43,10 @@ apply finger geometry internally. Use separate devices for independent
 terminals or an explicit `m` for identical parallel copies. Wrapper `mult`
 appears in the statistical terms and is not an electrical replica count.
 
+To add standalone junctions, see [SKY130 junctions](../../docs/pdk.md#add-sky130-junctions).
+The full five-corner extension adds 18 pinned inputs to the 87 used for MOS.
+A MOS-only initialization still reads the same files as before.
+
 ## Available geometry
 
 The five deterministic sections are `tt`, `ss`, `ff`, `sf` and `fs`.
