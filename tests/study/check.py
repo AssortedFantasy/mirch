@@ -1,5 +1,6 @@
 """End-to-end handoff tests for tools/study.py, including lost acknowledgements."""
 from collections import Counter
+from copy import deepcopy
 import json
 import math
 import os
@@ -17,6 +18,8 @@ MIRCH = Path(sys.argv[1]).absolute()
 FAKE = Path(__file__).with_name("fault_worker.py").absolute()
 CLI = [sys.executable, ROOT / "tools/study.py"]
 FILTER = ROOT / "examples/filter.mi"
+sys.path.insert(0, str(ROOT / "python"))
+from mirch._worker import FrozenInputs, Worker
 
 
 def invoke(*args, code=0):
@@ -97,12 +100,50 @@ def frozen():
     assert show("again", "entry")[0]["reply"]["results"] == original
 
 
+def mixed_corners():
+    # Two declarations read the same section at nominal. The wrapper
+    # occurs in both import tables but has only one source entry.
+    lib = Path("parts.lib")
+    lib.write_text("".join(f""".lib {corner}
+.model sheet r rsh={r}
+.subckt load p n
+R1 p n {r}
+.ends load
+.endl {corner}
+""" for corner,r in [("tt",1000),("ss",2000)]))
+    design = Path("tap.mi")
+    design.write_text("""models cards from "parts.lib" section tt
+components parts from "parts.lib" section tt
+net rail, tap
+supply = V(rail,0,1V)
+top = R(rail,tap,model=cards.sheet,l=1um,w=1um)
+bottom = parts.load(p=tap,n=0)
+dc = op()
+v = dc.v(tap)
+""")
+    cases = plan(["top","cards.section=ss"],["bottom","parts.section=ss"],
+                 ["both","cards.section=ss","parts.section=ss"],["nominal"])
+    invoke("run", "switch", design, cases, "--mirch", MIRCH)
+    lib.unlink()
+    design.unlink()
+    invoke("replay", "switch", "again", "--mirch", MIRCH)
+    for name in ("switch","again"):
+        rows = show(name, "top", "bottom", "both", "nominal")
+        for row,value in zip(rows,(1/3,2/3,.5,.5),strict=True):
+            assert math.isclose(row["reply"]["results"]["v"]["value"],value),row
+    # Losing either visit must still invalidate the record.
+    saved = FrozenInputs(rows[-1]["reply"]["record"])
+    record = rows[0]["reply"]["record"]
+    short = deepcopy(record)
+    short["inputs"].pop()
+    assert not saved.accepts(short)
+    assert saved.accepts(record)
+
+
 def exiting_worker():
     # Darwin can deny the group signal after pipe EOF but before waitpid
     # reports the exit. Hold the last part of exit until a bounded wait
     # begins. No sleeps or assumptions about scheduler speed.
-    sys.path.insert(0, str(ROOT / "python"))
-    from mirch._worker import Worker
     worker = Worker([sys.executable, "-c", "import os; os.close(1); os.read(0,1)"], Path.cwd())
     try:
         assert worker.proc.stdout.read() == b""
@@ -207,7 +248,7 @@ def interrupt(grouped=False):
     assert [line.split()[0] for line in events.read_text().splitlines()] == names[:-1] + names[done:]
 
 
-for test in [exiting_worker, checked, frozen, faults, interrupt, lambda: interrupt(True)]:
+for test in [exiting_worker, mixed_corners, checked, frozen, faults, interrupt, lambda: interrupt(True)]:
     with tempfile.TemporaryDirectory(prefix="mirch study ") as temp:
         os.environ.update(STUDY_EVENTS=temp, TMPDIR=temp)
         os.chdir(temp)

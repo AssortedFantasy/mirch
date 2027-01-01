@@ -70,10 +70,12 @@ class FrozenInputs:
                 return False
         if sections in self.sections:
             return inputs == self.sections[sections]
-        # The root and all declared imports must survive, even if several
-        # aliases visit the same file. Only nested model includes can vary.
-        required = Counter(item["path"] for group in (self.components, self.models)
-                           for item in group.values())
+        # A SPICE wrapper exposes both models and components from one
+        # declaration. Count that alias once, but keep separate visits by
+        # different aliases to the same path. Only nested includes can vary.
+        declarations = {(alias, item["path"]) for table in (self.components, self.models)
+                        for alias, item in table.items()}
+        required = Counter(path for _, path in declarations)
         if (record["request"]["dialect"] != "mi"
                 or not required <= Counter(src["path"] for src in inputs[1:])
                 or any((src["path"], src["sha256"], src.get("bytes")) not in self._sources
