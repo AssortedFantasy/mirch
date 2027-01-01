@@ -183,6 +183,25 @@ used. Neither the lumped metal model nor this screen includes routing
 capacitance beyond the specified loads. Physical signoff needs layout
 extraction, more corners and silicon evidence.
 
+### Can the MOS capacitor corner alone change that decision?
+
+Start the ramp at 0.2 V, set the wire width to 0.55 µm and keep the MOS,
+resistor and MIM corners at FS, SS and FF. Add a 12 × 10 µm `nmoscap_3p3`
+to ground and a 6 × 12 µm `pmoscap_3p3_b` to the 3.3 V rail. The width
+was chosen to put the 1.7 ns deadline inside the range of these loads.
+
+| MOS capacitor corner | Mirch falling edge | ngspice 47 falling edge | By 1.7 ns? |
+|---|---:|---:|---|
+| FF | 1693.767 ps | 1693.767 ps | Yes |
+| Typical | 1708.292 ps | 1708.291 ps | No |
+| SS | 1722.778 ps | 1722.778 ps | No |
+
+At FF the original ngspice wrapper ran out of timestep at its internal
+current probe before the ramp. For these three comparisons only, use
+ngspice abstol 10⁻¹⁰ A and vntol 10⁻⁶ V. Refining its maximum step from
+1 to 0.5 ps and reltol from 10⁻⁷ to 10⁻⁸ moved each crossing by less
+than 1 fs. The Mirch settings and pass criteria are unchanged.
+
 ## The 700 nm boundary
 
 Each generated family specifies `.bins FAMILY ngspice47`. The NMOS 6 V

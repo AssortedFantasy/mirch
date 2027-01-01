@@ -23,11 +23,19 @@ def cases():
     for label, temp, corner in [('nominal', 25, 'typical'), ('hot', 125, 'ss')]:
         for width in ('0.5', '1'):
             deck = base.replace('.temp 25', f'.temp {temp}').replace('r_width=.5u', f'r_width={width}u')
-            yield f'{label}_{width}um', deck, (corner, corner, corner)
-    yield 'return', (HERE / 'holdout.cir').read_text(), ('fs', 'ff', 'ss')
+            yield f'{label}_{width}um', deck, (corner, corner, corner, None)
+    yield 'return', (HERE / 'holdout.cir').read_text(), ('fs', 'ff', 'ss', None)
     poly = base.replace('2 mm metal-1 run', 'Three-terminal poly').replace('.temp 25', '.temp 85').replace(
         'rc rm1 r_length=2000u r_width=.5u', 'rc sub ppolyf_u_1k r_length=20u r_width=1u\nVsub sub 0 .2')
-    yield 'poly', poly.replace('30u c_width=40u', '10u c_width=10u'), ('sf', 'ss', 'ff')
+    yield 'poly', poly.replace('30u c_width=40u', '10u c_width=10u'), ('sf', 'ss', 'ff', None)
+    # Two different rails, one extra process axis. Hold the other
+    # corners fixed so the MOS capacitor alone can change the decision.
+    tuned = base.replace('r_width=.5u', 'r_width=.55u').replace('0 .8 1n .8', '0 .2 1n .2')
+    tuned = tuned.replace('Xn out', '''Xct rc 0 nmoscap_3p3 c_length=12u c_width=10u
+Xc2 rc dd pmoscap_3p3_b c_length=6u c_width=12u
+Xn out''')
+    for cap in ('ff', 'typical', 'ss'):
+        yield 'moscap_'+cap, tuned, ('fs', 'ss', 'ff', cap)
 
 
 def measurements(path):
@@ -47,13 +55,18 @@ def measurements(path):
 
 
 def reference(ngspice, work, source, corners, fine, diagnostic=False):
-    mos, res, mim = corners
+    mos, res, mim, moscap = corners
     step, reltol = ('.5p', '1e-8') if fine else ('1p', '1e-7')
     # The original poly wrapper can abort at the ramp with the strict
     # settings. Preserve its loose diagnostic separately from both refinements.
     controls = ('reltol=1e-4 abstol=1e-10 vntol=1e-6' if diagnostic else
                 f'reltol={reltol} abstol=1e-15 vntol=1e-10')
     circuit = source.split('.tran')[0]
+    if moscap:
+        # With tighter absolute tolerances ngspice 47 collapses at the
+        # wrapper's internal current probe before the input ramp.
+        controls = f'reltol={reltol} abstol=1e-10 vntol=1e-6'
+        circuit = f".lib 'sm141064.ngspice' moscap_{moscap}\n" + circuit
     deck = f"""* GF180 receiver
 .include 'design.ngspice'
 .param sw_stat_global=0 sw_stat_mismatch=0
@@ -97,8 +110,8 @@ def sweep(args, work):
     model = work / 'sm141064.ngspice'
     original = model.read_bytes()
     for name, source, corners in cases():
-        mos, res, mim = corners
-        deck = reader.circuit(source, mos=mos, res=res, mim=mim)
+        mos, res, mim, moscap = corners
+        deck = reader.circuit(source, mos=mos, res=res, mim=mim, moscap=moscap or 'typical')
         (work / 'receiver.cir').write_text(deck)
         run = json.loads(invoke(work, args.mirch, '--generic', 'receiver.cir'))
         require(run['solve'] == run['status'] == 'ok', f'{name}: {run}')
@@ -107,7 +120,8 @@ def sweep(args, work):
             value = run['results'][key]
             require(value['unit'] == ('s' if key == 'edge' else 'V') and value['status'] == 'ok', value)
             result[key] = value['value']
-        row = dict(mos=mos, res=res, mim=mim, mirch=result, passed=result['edge'] <= DEADLINE,
+        row = dict(mos=mos, res=res, mim=mim, moscap=moscap, mirch=result,
+                   passed=result['edge'] <= DEADLINE,
                    source_sha256=sha256(source.encode()).hexdigest(), deck_sha256=sha256(deck.encode()).hexdigest())
         model.write_bytes(original)
         row['reference'] = 'original'

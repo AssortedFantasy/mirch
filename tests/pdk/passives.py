@@ -210,17 +210,20 @@ def check_biased(report):
         'hot_1um': (True, 'ss', 'ss', 'ss'),
         'return': (False, 'fs', 'ff', 'ss'),
         'poly': (False, 'sf', 'ss', 'ff'),
+        **{'moscap_'+cap: (cap == 'ff', 'fs', 'ss', 'ff') for cap in ('ff', 'typical', 'ss')},
     }
     assert report['deadline_s'] == 1.7e-9 and report['cases'].keys() == expected.keys()
     for key, (passed, mos, res, mim) in expected.items():
         row = report['cases'][key]
         assert (row['mos'], row['res'], row['mim']) == (mos, res, mim)
+        assert row['moscap'] == (key.removeprefix('moscap_') if key.startswith('moscap_') else None)
+        initial = 3 if key == 'return' else .2 if row['moscap'] else .8
         assert row['reference'] == ('reordered' if key == 'poly' else 'original')
         assert row['passed'] == passed
         for engine in ('mirch', 'coarse', 'fine'):
             reading = row[engine]
             assert (reading['edge'] <= 1.7e-9) == passed
-            assert abs(reading['initial'] - (3 if key == 'return' else .8)) < 1e-7
+            assert abs(reading['initial'] - initial) < 1e-7
             assert abs(reading['edge'] - row['fine']['edge']) <= 1e-12
             assert abs(reading['sense'] - row['fine']['sense']) <= 5e-6
     assert report['cases']['poly']['original']['edge'] < 1.7e-9
