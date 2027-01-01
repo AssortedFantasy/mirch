@@ -35,7 +35,7 @@ private:
         vector<VoltageLaw> laws;
         // A zero-resistance junction exposes a terminal current and an
         // internal charge equation in addition to its two external pins.
-        struct Junction { int row, branch, plus, minus; };
+        struct Junction { int row, branch, plus, minus; bool prescribed; };
         vector<Junction> junctions;
         Vec capacitance;
         size_t voltage_entries = 0; // fixed tree stamp preceding the bias-dependent charge Jacobian

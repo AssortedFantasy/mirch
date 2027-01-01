@@ -21,18 +21,23 @@ template<class T> T diode_scale(T n, T temp_k) {
 }
 
 template<class T>
-DiodeData<T> diode_data(T is, T n, T eg, T xti, T tnom, T temp_k) {
+T diode_shift(T n, T eg, T xti, T tnom, T temp_k) {
     T nominal_k = tnom + 273.15;
-    T scale = diode_scale(n, temp_k);
     T delta = (temp_k - nominal_k) / nominal_k;
     T log_ratio;
     if constexpr (std::is_same_v<T, double>) {
-        if (delta == 0) return {is, scale};
+        if (delta == 0) return 0.;
         log_ratio = std::log1p(delta);
     } else {
         log_ratio = ir_log1p(delta);
     }
-    T shift = eg * delta / scale + xti * log_ratio / n;
+    return eg * delta / diode_scale(n,temp_k) + xti * log_ratio / n;
+}
+
+template<class T>
+DiodeData<T> diode_data(T is, T n, T eg, T xti, T tnom, T temp_k) {
+    T scale = diode_scale(n, temp_k);
+    T shift = diode_shift(n,eg,xti,tnom,temp_k);
     // A multiplier outside the exponential range can still give a
     // representable final current. Preserve IS exactly at TNOM.
     if constexpr (std::is_same_v<T, double>) {

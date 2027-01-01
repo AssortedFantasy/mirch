@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <optional>
 
 namespace mirch {
 namespace {
@@ -231,7 +232,7 @@ SlopeCorners::SlopeCorners(const Circuit& c, vector<int>* mapping, Use use)
     if (std::any_of(c.devices.begin(),c.devices.end(),junction_diode) &&
         std::all_of(c.devices.begin(),c.devices.end(),[&](const Device& d) {
             if (junction_diode(d))
-                return junction_depletion(d) && !junction_resistance(d,c.opt.temp_c+273.15);
+                return junction_storage(d) && !junction_resistance(d,c.opt.temp_c+273.15);
             // Additional charge must have a stamp in the slope
             // network. A current sensor could send a correction
             // straight back into an algebraic drive.
@@ -695,9 +696,9 @@ void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_ad
             }
             if (nonlinear_coil(d)) { ind = i = true; break; }
             if (junction_diode(d)) {
-                // With series resistance Vj is a free state. With TT alone
-                // the differential storage can vanish in reverse bias.
-                if (stage_adjoint || !junction_depletion(d) || junction_resistance(d,c.opt.temp_c+273.15))
+                // With series resistance Vj is a free state. Check the
+                // rank of transit-only branches in current_network.
+                if (stage_adjoint || !junction_storage(d) || junction_resistance(d,c.opt.temp_c+273.15))
                     return;
                 cap = junction = true;
                 break;
@@ -750,6 +751,20 @@ bool SlopeCorners::Boundary::current_network(const Circuit& c, vector<int>* mapp
     Islands graph(c.nodes);
     bool loop = false;
     if (!voltage_graph(c,graph,loop,junction,external,mapping)) return false;
+    // TT alone can give a zero differential capacitance in reverse
+    // bias. Its current is still determined if a path of independent
+    // voltage sources fixes Vj'. In that case dQ/dV is a multiplier,
+    // never a pivot needed to recover the slope.
+    std::optional<Islands> drives;
+    if (junction) {
+        drives.emplace(c.nodes);
+        for (const auto& d : c.devices) if (d.kind == Kind::V) drives->join(d);
+    }
+    auto prescribed = [&](const Device& d) {
+        return drives && drives->root(d.pin[0]+1) == drives->root(d.pin[1]+1);
+    };
+    if (junction) for (const auto& d : c.devices)
+        if (junction_diode(d) && !junction_depletion(d) && !prescribed(d)) return false;
     // A tree has no voltage-source current jump to project. Its capacitor
     // currents are still observable, so the meter needs the tree as well.
     if (!loop && !mapping) return true;
@@ -763,7 +778,7 @@ bool SlopeCorners::Boundary::current_network(const Circuit& c, vector<int>* mapp
     });
     for (auto& d : c.devices) {
         if (junction_diode(d)) {
-            net.junctions.push_back({d.physics_start,d.branch,node[d.pin[0]+1],node[d.pin[1]+1]});
+            net.junctions.push_back({d.physics_start,d.branch,node[d.pin[0]+1],node[d.pin[1]+1],prescribed(d)});
             continue;
         }
         if (d.kind != Kind::V && (external || (d.kind != Kind::E && !voltage_law(d,mapping)))) continue;
@@ -1030,8 +1045,11 @@ void SlopeCorners::Boundary::load_charge(const System& sys) {
     } else {
         for (auto e : sys.dq) if (e.row == e.col) capacitance[e.row] += e.value;
     }
-    for (auto j : junctions) if (!(capacitance[j.row] > 0))
-        throw Error("E_STORAGE","Expected positive differential junction capacitance.");
+    for (auto j : junctions) {
+        double slope = capacitance[j.row];
+        if (!std::isfinite(slope) || (!j.prescribed && !(slope > 0)))
+            throw Error("E_STORAGE","Expected finite junction capacitance, positive on free storage nodes.");
+    }
 }
 
 // External KCL already contains Iterminal. Adding the internal equation

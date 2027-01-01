@@ -954,7 +954,7 @@ struct CardBinding {
                 for (auto key : {"cjo","vj","m","fc","tt","rs","bv","ibv","nbv",
                                  "trs","trs2","ttt1","ttt2","tcv","area","pj",
                                  "jsw","ns","cjsw","php","mjsw","fcs","tlev","tlevc","tm1","tm2","gap1","gap2",
-                                 "cta","ctp","tpb","tphp","ikf","ikr","ikp",
+                                 "cta","ctp","tpb","tphp","ikf","ikr","ikp","isr","nr",
                                  "jtun","jtunsw","ntun","xtitun","keg","xw",
                                  "lm","wm","lp","wp","xom","xoi","xm","xp"}) {
                     auto token = fields.take(key);

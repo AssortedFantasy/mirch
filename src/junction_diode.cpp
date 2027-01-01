@@ -11,7 +11,7 @@ enum Field {
     Is, N, Eg, Xti, Tnom, Cjo, Vj, M, Fc, Tt, Rs, Bv, Ibv, Nbv,
     Trs, Trs2, Ttt1, Ttt2, Tcv, BaseEnd,
     Jsw = BaseEnd, Ns, Cjsw, Php, Mjsw, Fcs, Tlev, Tlevc, Cta, Ctp, Tpb, Tphp,
-    Ikf, Ikr, Ikp, Jtun, Jtunsw, Ntun, Xtitun, Keg, Xw, Density, Tm1, Tm2, Gap1, Gap2,
+    Ikf, Ikr, Ikp, Jtun, Jtunsw, Ntun, Xtitun, Keg, Xw, Density, Tm1, Tm2, Gap1, Gap2, Isr, Nr,
     Xom, Xoi, Xm, Xp, Lm, Wm, Lp, Wp, Area, Pj, Mult, Dtemp, FixedC, W, L, LayoutEnd
 };
 
@@ -121,7 +121,7 @@ T stored_charge(const Junction<T>& j, T v, T fc, T grade, T current) {
 template<class T>
 struct Layout {
     Junction<T> bottom, edge;
-    T temp, area, perimeter, ibv, tunnel, tunnel_edge, overlap, grade;
+    T temp, area, perimeter, ibv, shift, tunnel_shift, overlap, grade;
 };
 
 template<class Read, class T>
@@ -161,7 +161,9 @@ Layout<T> layout(Read p, T ambient) {
     bottom.breakdown = choose(p(Tlev)>0.,
         p(Bv)*(1.-p(Tcv)*(temp-273.15-p(Tnom))),bottom.breakdown);
     T ibv = p(Ibv)*choose(p(Density)>0.,area,p(Mult));
-    T tunnel = diode_data(one,p(Ntun),activation(p,temp)*p(Keg),p(Xtitun),p(Tnom),temp).is;
+    T gap = activation(p,temp);
+    T shift = diode_shift(one,gap,p(Xti),p(Tnom),temp);
+    T tunnel_shift = diode_shift(p(Ntun),gap*p(Keg),p(Xtitun),p(Tnom),temp);
     // Oxide thicknesses use the card's Angstrom convention. Dimensions
     // and mask offsets use metres. Each plate exists only as a W,L pair.
     auto plate = [&](T length, T width, T offset, T thickness) {
@@ -170,26 +172,29 @@ Layout<T> layout(Read p, T ambient) {
     constexpr double epsilon_oxide = 3.9*8.8541878128e-12;
     T overlap = (epsilon_oxide*1e10)*p(Mult)*
         (plate(p(Lm),p(Wm),p(Xm),p(Xom)) + plate(p(Lp),p(Wp),p(Xp),p(Xoi)));
-    return {bottom,edge,temp,area,perimeter,ibv,tunnel*p(Jtun)*area,
-            tunnel*p(Jtunsw),overlap,grade};
+    return {bottom,edge,temp,area,perimeter,ibv,shift,tunnel_shift,overlap,grade};
 }
 
 Layout<double> layout_at(const Vec& params, double ambient) {
     return layout([&](Field i){ return params[i]; },ambient);
 }
 
-// Guard inactive lanes before exponentiation and differentiation. A side
-// with zero perimeter must contribute exactly zero at any finite bias.
+// nominal * exp(shift) * expm1(z). At low temperature exp(shift)
+// can lose almost every bit before exp(z) restores a measurable current.
+// Combine exponents first. Use expm1 only on the nonpositive argument.
+// Four bounded factors span even the ratio DBL_MAX / denorm_min.
+// Multiplying from the nominal value keeps the zero-density lane exactly
+// zero without erasing its one-sided derivative or taking log(0).
 template<class T>
-T emission(T sat, T z) {
-    if constexpr (std::is_same_v<T,double>) return sat ? diode_current(sat,z) : 0.;
-    else {
-        // At zero density the current vanishes but its one-sided slope
-        // is still expm1(z). Mask only the alternate logarithmic path.
-        auto x = ir_select(sat>0.,z,0.);
-        auto log_sat = ir_log(ir_select(sat>0.,sat,1.));
-        return ir_select(z <= 709.,sat*ir_expm1(ir_min(z,709.)),
-                         ir_select(sat>0.,ir_exp(ir_max(x,0.)+log_sat)-sat,0.));
+T emission(T nominal, T shift, T z) {
+    if constexpr (std::is_same_v<T,double>) {
+        if (!nominal) return 0.;
+        double factor = std::exp(std::min(700.,.25*(shift+std::max(z,0.))));
+        return nominal*factor*factor*factor*factor*(z>0. ? -std::expm1(-z) : std::expm1(z));
+    } else {
+        auto factor = ir_exp(ir_min(.25*(shift+ir_select(z>0.,z,0.)),700.));
+        auto sign = ir_select(z>0.,-1.,1.);
+        return nominal*factor*factor*factor*factor*sign*ir_expm1(sign*z);
     }
 }
 
@@ -204,16 +209,44 @@ T knee(T current, T limit) {
     }
 }
 
+// SPICE's fitted depletion-region generation/recombination term. The
+// reverse plateau begins at -3*N*VT, even when NR differs from N.
+// Differentiate the complete voltage-dependent factor in the same graph
+// as DC. Its slope contributes to both conductance and diffusion charge.
+template<class Read, class T>
+T recombination(Read p, const Layout<T>& g, T v) {
+    if constexpr (std::is_same_v<T,double>) if (!p(Isr)) return 0.;
+    T floor = -3.*g.bottom.forward.scale;
+    // A hard max makes TT*dI/dt jump on a perfectly smooth ramp.
+    // Integrate the cubic smoothstep over a narrow band around the
+    // fitted reverse join. The C2 patch changes u by at most 3*w/16.
+    T w = 1e-6*g.bottom.forward.scale;
+    T t = ((v-floor)/w+1.)*.5;
+    T u;
+    if constexpr (std::is_same_v<T,double>) {
+        u = t>=1 ? v : t<=0 ? floor : floor+w*t*t*t*(2.-t);
+    } else {
+        auto q = ir_clamp(t,0.,1.);
+        u = ir_select(t>=1.,v,floor+w*q*q*q*(2.-q));
+    }
+    T x = 1.-u/g.bottom.phi;
+    T h = x*x+.005;
+    T factor;
+    if constexpr (std::is_same_v<T,double>) factor = std::pow(h,.5*g.grade);
+    else factor = ir_exp(.5*g.grade*ir_log(h));
+    return emission(p(Isr)*g.area,g.shift/p(Nr),u/diode_scale(p(Nr),g.temp))*factor;
+}
+
 template<class Read, class T>
 T conduction(Read p, const Layout<T>& g, T v) {
     auto f = g.bottom.forward, sw = g.edge.forward;
-    T i = emission(f.is,v/f.scale);
+    T i = emission(p(Is)*g.area,g.shift/p(N),v/f.scale) + recombination(p,g,v);
     // Apply IKP to a current density before multiplying by PJ. Dividing
     // a zero current by a zero knee would lose the slope at PJ=0.
-    T side = emission(sw.is,v/sw.scale);
+    T side = emission(p(Jsw),g.shift/choose(p(Ns)>0.,p(Ns),1.+p(Ns)*0.),v/sw.scale);
     T z = -v/diode_scale(p(Ntun),g.temp);
-    i = i - emission(g.tunnel,z);
-    side = side - emission(g.tunnel_edge,z);
+    i = i - emission(p(Jtun)*g.area,g.tunnel_shift,z);
+    side = side - emission(p(Jtunsw),g.tunnel_shift,z);
     T a = choose(p(Nbv)>0.,diode_scale(p(Nbv),g.temp),f.scale);
     T bv = choose(p(Bv)>0.,g.bottom.breakdown,1.+p(Bv)*0.);
     T reverse = choose(p(Bv)>0.,-v,v*0.);
@@ -263,6 +296,7 @@ PhysicsModel make_junction_diode(bool geometry = false) {
         {"xw"}, {"__density",Stage::Model,0,false,true,false},
         {"tm1"}, {"tm2"}, {"gap1",Stage::Model,7.02e-4,false,true},
         {"gap2",Stage::Model,1108.,false,true},
+        {"isr",Stage::Model,0,false,true}, {"nr",Stage::Model,2,true},
         {"xom",Stage::Model,1e4,true}, {"xoi",Stage::Model,1e4,true},
         {"xm"}, {"xp"}, {"lm",Stage::Instance,0,false,true}, {"wm",Stage::Instance,0,false,true},
         {"lp",Stage::Instance,0,false,true}, {"wp",Stage::Instance,0,false,true},
@@ -456,15 +490,22 @@ bool valid_junction(const Vec& p, double temp) {
         auto g = layout_at(p,temp);
         const auto& b = g.bottom;
         const auto& e = g.edge;
+        auto saturation = [&](double value, double shift) {
+            return !value || positive(std::exp(std::log(value)+shift));
+        };
+        double rec_scale = diode_scale(p[Nr],g.temp);
         return positive(g.temp) && positive(g.area) && std::isfinite(g.perimeter) && g.perimeter>=0 &&
             (!p[W] || (positive(p[W]+p[Xw]) && positive(p[L]+p[Xw]))) &&
             valid_diode(b.forward) && positive(e.forward.scale) && positive(1/e.forward.scale) &&
             scaled(e.forward.is*g.perimeter,p[Jsw] && g.perimeter) &&
+            saturation(p[Isr],g.shift/p[Nr]) && scaled(p[Isr]*g.area,p[Isr]) &&
+            positive(rec_scale) && positive(1/rec_scale) &&
             p[M]<=.95 && g.grade>=0 && g.grade<=.95 && p[Fc]<=.95 && p[Mjsw]<=.95 && p[Fcs]<=.95 &&
             positive(b.phi0) && positive(b.phi) && positive(e.phi0) && positive(e.phi) &&
             scaled(b.cap,p[Cjo]) && scaled(e.cap,p[Cjsw] && g.perimeter) &&
             scaled(b.series,p[Rs]) && scaled(b.transit,p[Tt]) &&
-            scaled(g.tunnel,p[Jtun]) && scaled(g.tunnel_edge*g.perimeter,p[Jtunsw] && g.perimeter) &&
+            saturation(p[Jtun],g.tunnel_shift) && scaled(p[Jtun]*g.area,p[Jtun]) &&
+            (!g.perimeter || saturation(p[Jtunsw],g.tunnel_shift)) &&
             std::isfinite(g.overlap) &&
             (!p[Bv] || (positive(b.breakdown) && positive(g.ibv) &&
                 (p[Density] || g.ibv > -b.forward.is*std::expm1(-b.breakdown/b.forward.scale)))) &&
@@ -504,7 +545,7 @@ double junction_temperature(const Device& d, double ambient) {
 bool junction_simple_shot(const Device& d) {
     if (!layout_diode(d)) return true;
     const auto& p = d.physics->params;
-    if (p[Jtun] || p[Ikf] || p[Ikr]) return false;
+    if (p[Jtun] || p[Isr] || p[Ikf] || p[Ikr]) return false;
     if (!p[Pj] && !p[W]) return true;
     return !p[Jtunsw] && (!p[Jsw] || (!p[Ikp] && (!p[Ns] || p[Ns]==p[N])));
 }

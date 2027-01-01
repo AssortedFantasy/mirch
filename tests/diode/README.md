@@ -85,6 +85,18 @@ coefficient of a geometry-aware diode.
   M copies contribute M independent flicker powers at current I/M each.
   The noise report lists local temperature overrides under
   `local_device_kelvin`.
+- ISR adds a bottom recombination current before the knee correction.
+  NR defaults to 2. With `u = max(Vj, −3 N kT/q)` and local
+  temperature-adjusted VJ and MJ, the current per unit area is
+  `ISR(T) expm1(u/(NR kT/q)) ((1−u/VJ)²+0.005)^(MJ/2)`.
+  ISR uses the same thermal exponent as IS with NR in place of N.
+  A twice continuously differentiable join within `10⁻⁶ N kT/q` of
+  the reverse plateau prevents an artificial jump in the TT current.
+  It moves u by at most `1.875 × 10⁻⁷ N kT/q`. AC and TT use the
+  derivative of the whole product. A fit dominated by ISR near VJ
+  can have negative incremental conductance. Check the fit range.
+  The reverse knee IKR applies to any net reverse bottom current,
+  including between the plateau and zero bias.
 - TLEV 0 uses additive TCV. TLEV 1 and 2 use fractional TCV. With
   TLEV 2 the activation energy is E(T) = EG − GAP1 T² / (T + GAP2)
   with defaults 1.16 V, 7.02e−4 V/K and 1108 K. The current exponent
@@ -131,7 +143,9 @@ VJ = 1, M = FC = 0.5. Both M and FC must lie in [0, 0.95].
 BV adds an opposing exponential to the Shockley law. With
 b = NBV kT/q the added term is proportional to
 `exp(-(BV+u)/b) - exp(-BV/b)`. Its coefficient sets I(−BV) = −IBV,
-including leakage, while I(0) stays zero. IBV defaults to 1 mA and
+including Shockley leakage, while I(0) stays zero. This level 1
+normalization precedes additional recombination, tunneling, sidewall
+and knee terms. IBV defaults to 1 mA and
 must exceed the reverse leakage there. NBV defaults to N. This smooth
 law differs from the piecewise ngspice reverse continuation. BV cards
 use the net-current shot approximation and omit avalanche excess noise.
@@ -166,6 +180,13 @@ python3 tests/diode/check.py out/mirch --buck --ngspice out/references/bin/ngspi
   Reverse leakage there is appreciable. Ngspice iteratively matches
   an offset breakdown knee. Mirch enforces the specified current at
   precisely −BV. Neither law predicts avalanche multiplication noise.
+- A 0.61 V ramp in 2 ns across a floating, zero-RS junction with
+  ISR = 1 nA and TT = 30 ns crosses the reverse plateau. Integrating
+  conduction independently and adding TT times the change in conduction
+  gives 24.502917 fC. SDIRK2, trap and BDF agreed within 1 ppm at
+  `rtol=1e-6`. A path of ideal voltage sources fixes the junction
+  voltage slope, so displacement current remains observable even
+  when the differential capacitance vanishes.
 - The [recovery fixture](recovery.cir) reverses a 50 Ω drive from +1 V
   to −1 V in 500 ps. The current is already negative while the diode
   voltage is still positive. SDIRK2 and BDF both give a 30.3293 mA

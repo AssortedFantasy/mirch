@@ -148,6 +148,109 @@ def imports(run):
         near(run(path,"part.w=4um")["results"]["i"]["value"],native*26/16)
 
 
+def recombination(run):
+    # Independent voltage law. Deliberately separate N from NR and
+    # use TLEVC=1 so VJ is unchanged as local device temperature moves.
+    def current(v, t, isr, nr):
+        shift = 1.11*(1/300.15-1/t)/KQ + 3*math.log(t/300.15)
+        u = max(v, -3*KQ*t*1.15)
+        depletion = ((1-u/.68)**2+.005)**.2
+        ideal = 2e-8*math.exp(shift/1.15)*math.expm1(v/(1.15*KQ*t))
+        rec = isr*math.exp(shift/nr)*math.expm1(u/(nr*KQ*t))*depletion
+        return (ideal+rec)*AREA*3
+
+    for v, temp in [(-1.,-40),(-.04,85),(.285,27),(.69,50)]:
+        t = temp + 273.15
+        deck = f""".model pn d level=3 is=20n n=1.15 isr=.1 tlevc=1 vj=.68 m=.4 tt=15n
+Vd n 0 {v} ac 1
+D1 n 0 pn area=6p m=3 temp={temp}
+"""
+        dc = deck+".op\n.measure i i(D1)\n"
+        near(run("-",text=dc)["results"]["i"]["value"],current(v,t,.1,2))
+        ac = deck+".ac freq=100Meg\n.measure g i(D1) real\n.measure b i(D1) imag\n"
+        row = run("-",text=ac)["results"]
+        # The recombination term varies with depletion width. It must
+        # use the full product derivative in both G and TT*dI/dV.
+        if v>-.5:
+            h = 1e-6
+            slope = (current(v+h,t,.1,2)-current(v-h,t,.1,2))/(2*h)
+            near(row["g"]["value"],slope,1e-8)
+            near(row["b"]["value"],math.tau*1e8*15e-9*slope,1e-8)
+        for field, expected in [
+            ("D1.isr",current(v,t,1,2)-current(v,t,0,2)),
+            ("D1.nr",(current(v,t,.1,2.00001)-current(v,t,.1,1.99999))/2e-5),
+        ]:
+            deriv = run("sensitivity","--json","-","--wrt",field,text=dc)
+            near(deriv["results"]["i"]["derivatives"][field],expected,1e-7)
+
+    # The same law also accepts level 1 relative areas and defaults
+    # to net-current shot noise, never the one-emitter two-stream law.
+    src = """.model pn d is=1f isr=3p nr=1.7
+D1 n 0 pn area=2
+Vd n 0 .31 ac 1
+"""
+    expected = run("-",text=src+".op\n.measure i i(D1)\n")["results"]["i"]["value"]
+    args = ("--noise","--input","Vd","--contributors","--sampled","-")
+    ac = src+".ac freq=1Meg\n.measure i i(Vd) mag\n"
+    point = run(*args,text=ac)["results"]["i"]["points"][0]
+    near(point["output_psd"],2*Q*expected)
+    run(*args,"--junction-shot","bidirectional",text=ac,error="E_NOISE_MODEL")
+    for field in ("isr=-1","nr=0"):
+        run("-",text=ac.replace("isr=3p nr=1.7",field),error="E_RANGE")
+
+
+def cold_emission(run):
+    # At 17 K a temperature-adjusted 1 nA component has only one or
+    # two subnormal bits left before bias restores 91.6 pA. At zero
+    # density its slope must survive even though exp(V/VT) overflows.
+    t, v = 17., 1.058
+    shift = 1.11*(1/300.15-1/t)/KQ + 3*math.log(t/300.15)
+    restored = math.exp(shift+v/(KQ*t))
+    for field, params in (("isr","nr=1"),("jsw","ns=1"),("jtun","ntun=1"),("jtunsw","ntun=1")):
+        sign = -1 if field.startswith("jtun") else 1
+        ideal = 1e-12*(math.exp((shift+sign*v/(KQ*t))/2)-math.exp(shift/2))
+        slope = sign*restored
+        if field=="isr":
+            slope *= ((1-v)**2+.005)**.25
+        for amount in (0.,1e-9):
+            src = f""".model pn D is=1p n=2 {params} {field}={amount} tlevc=1
+Vd n 0 {sign*v}
+D1 n 0 pn temp=-256.15 pj=1
+.op
+.measure i i(D1)
+"""
+            fieldname = "D1."+field
+            result = run("sensitivity","--json","-","--wrt",fieldname,text=src)["results"]["i"]
+            near(result["value"],ideal+amount*slope)
+            near(result["derivatives"][fieldname],slope)
+
+
+def transit_ramp(run):
+    # Prescribed Vj' makes i = J + TT*dJ/dt directly observable even
+    # when TT alone stores charge. Put the drive on a floating return.
+    def j(v):
+        vt = KQ*300.15
+        u = max(v,-3*1.15*vt)
+        return (20e-15*math.expm1(v/(1.15*vt)) +
+                1e-9*math.expm1(u/(2*vt))*((1-u/.68)**2+.005)**.2)
+    start, end, dt, tt = -.25,.36,2e-9,30e-9
+    count = 16384
+    mean = math.fsum(j(start+(end-start)*(k+.5)/count) for k in range(count))/count
+    expected = (j(start)+j(end))*1e-9 + mean*dt + tt*(j(end)-j(start))
+    deck = """.model pn d is=20f n=1.15 isr=1n nr=2 tt=30n vj=.68 m=.4
+Vd n ref pwl(0 -.25 1n -.25 3n .36 4n .36)
+Vref ref 0 2.5
+D1 n ref pn
+.tran to=4n maxstep=2p rtol=1e-6 maxsteps=10000
+.measure q i(D1) integral
+.measure supply i(Vd) integral
+"""
+    for method in ("sdirk2","bdf","trap"):
+        result = run("-", "tran.method="+method, text=deck)["results"]
+        near(result["q"]["value"],expected,3e-6)
+        near(result["supply"]["value"],-expected,3e-6)
+
+
 def temperature_laws(run):
     # Evaluate the two absolute band gaps, independently of the
     # cancellation-free factored form used in the model.
@@ -184,11 +287,14 @@ def check(run):
     bias(run)
     storage(run)
     temperature_laws(run)
+    recombination(run)
+    cold_emission(run)
+    transit_ramp(run)
     noise(run)
     imports(run)
     # At 15 K the sidewall saturation can underflow while the bottom
     # law is finite. The forward exponential could restore ~197 nA.
-    for field in ("jsw=1m ns=1", "jtun=1m ntun=1", "jtunsw=1m ntun=1"):
+    for field in ("jsw=1m ns=1", "isr=1m nr=1", "jtun=1m ntun=1", "jtunsw=1m ntun=1"):
         src = ".model pn d level=3 is=1p n=2 "+field+"\n"+DC.format(shape=SHAPE+" temp=-258.15")
         run("-",text=src.replace(".5\n","1.07\n"),error="E_RANGE")
     for field, shape, error in [("tlev=3",SHAPE,"E_RANGE"), ("cta=.1",SHAPE,"E_MODEL"),
