@@ -16,6 +16,15 @@ struct Bipolar {
     double cje = 0, vje = 0.75, mje = 0.33, tf = 0, xtf = 0, vtf = 0, itf = 0, tr = 0, cjc = 0, vjc = 0.75, mjc = 0.33, cjs = 0, vjs = 0.75, mjs = 0, fc = 0.5;
     double iss = 0, ns = 1, subs = 0, tnom = 27, xti = 3, xtb = 0, eg = 1.11;
     double vt = 0;
+    double tlev = 0, tlevc = 0, cte = 0, ctc = 0, cts = 0, tvje = 0, tvjc = 0, tvjs = 0;
+
+    // Retain only supplied polynomials. Even TBF1=0 overrides XTB.
+    struct Scale {
+        std::string_view prefix;
+        double Bipolar::*field;
+        double first, second;
+    };
+    vector<Scale> temperature;
 
     bool stores_charge() const { return tf || tr || cje || cjc || cjs; }
 };
@@ -33,7 +42,32 @@ inline constexpr std::pair<std::string_view, double Bipolar::*> bipolar_fields[]
     {"mjs", &Bipolar::mjs}, {"fc", &Bipolar::fc}, {"iss", &Bipolar::iss},
     {"ns", &Bipolar::ns}, {"subs", &Bipolar::subs}, {"tnom", &Bipolar::tnom},
     {"xti", &Bipolar::xti}, {"xtb", &Bipolar::xtb}, {"eg", &Bipolar::eg},
+    {"tlev", &Bipolar::tlev}, {"tlevc", &Bipolar::tlevc},
+    {"cte", &Bipolar::cte}, {"ctc", &Bipolar::ctc}, {"cts", &Bipolar::cts},
+    {"tvje", &Bipolar::tvje}, {"tvjc", &Bipolar::tvjc}, {"tvjs", &Bipolar::tvjs},
 };
+
+// Unit-aware and SPICE readers share the same explicitly supported
+// temperature laws. A missing pair never allocates storage on the card.
+template<class Read>
+void bipolar_scales(Bipolar& m, Read read) {
+    static constexpr std::pair<std::string_view, double Bipolar::*> laws[] = {
+        {"tbf",&Bipolar::bf}, {"tbr",&Bipolar::br},
+        {"tnf",&Bipolar::nf}, {"tnr",&Bipolar::nr}, {"tne",&Bipolar::ne},
+        {"tnc",&Bipolar::nc}, {"tns",&Bipolar::ns},
+        {"tvaf",&Bipolar::vaf}, {"tvar",&Bipolar::var},
+        {"tikf",&Bipolar::ikf}, {"tikr",&Bipolar::ikr},
+        {"trb",&Bipolar::rb}, {"tre",&Bipolar::re}, {"trc",&Bipolar::rc},
+        {"ttf",&Bipolar::tf}, {"ttr",&Bipolar::tr}, {"titf",&Bipolar::itf},
+        {"tmje",&Bipolar::mje}, {"tmjc",&Bipolar::mjc}, {"tmjs",&Bipolar::mjs},
+    };
+    for (auto [prefix,field] : laws) {
+        auto first = read(string(prefix)+"1",1);
+        auto second = read(string(prefix)+"2",2);
+        if (first || second)
+            m.temperature.push_back({prefix,field,first.value_or(0),second.value_or(0)});
+    }
+}
 
 // Signed intrinsic collector and base currents, including area. The
 // substrate junction and expanded series resistors are separate elements.

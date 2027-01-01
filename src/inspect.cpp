@@ -541,6 +541,9 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
             out << ",\"model\":" << json(d.model.name) << ",\"area\":" << d.value;
             for (const auto& [name, field] : bipolar_fields)
                 out << ",\"" << name << "\":" << (*d.model.bipolar).*field;
+            for (const auto& tc : d.model.bipolar->temperature)
+                out << ",\"" << tc.prefix << "1\":" << tc.first
+                    << ",\"" << tc.prefix << "2\":" << tc.second;
         } else if (mos || d.kind == Kind::D) {
             const auto& m = d.model;
             out << ",\"model\":" << json(m.name);

@@ -165,6 +165,8 @@ Dimension bipolar_unit(std::string_view key) {
     if (key == "cje" || key == "cjc" || key == "cjs") return capacitance_dim;
     if (key == "tf" || key == "tr") return time_dim;
     if (key == "tnom") return temperature_dim;
+    if (key.starts_with("ct")) return {.kelvins=-1};
+    if (key.starts_with("tvj")) return {.volts=1, .kelvins=-1};
     return scalar_dim;
 }
 
@@ -461,6 +463,11 @@ struct Elaboration {
             if (key == "subs" && std::abs(card->subs) != 1)
                 fail(arg->source, args.path + ".subs requires 1 (vertical) or -1 (lateral)", "E_RANGE");
         }
+        bipolar_scales(*card, [&](const string& name, int order) -> std::optional<double> {
+            auto arg = args.take(name);
+            if (!arg) return {};
+            return property(scope, args.path+"."+name, *arg, {.kelvins=-order});
+        });
         args.finish();
         try {
             input::validate_bipolar(*card);

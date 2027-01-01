@@ -15,6 +15,11 @@ void validate_bipolar(const Bipolar&);
 struct BipolarGroup {
     std::shared_ptr<const Bipolar> nominal;
     vector<size_t> devices;
+    struct Contact {
+        size_t resistor, owner;
+        double Bipolar::*field;
+    };
+    vector<Contact> contacts;
 };
 vector<BipolarGroup> bipolar_terminals(Circuit&);
 void bipolar_temperature(Circuit&, const vector<BipolarGroup>&, double temp_c);

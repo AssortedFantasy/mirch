@@ -120,7 +120,7 @@ int main() {
     auto bipolar = [](const string& kelvin) {
         return parse_program("amplifier.mi", R"(net b
 drive = V(b, 0, 600mV)
-q = NPN(c=0, b=b, e=0, is=1fA, rb=30Ohm)
+q = NPN(c=0, b=b, e=0, is=1fA, rb=30Ohm, trb1=0.002/1K, tbf2=-0.0001/1K/1K, tlevc=1, tvje=1mV/1K)
 dc = op(temperature=)" + kelvin + ")\ncurrent = dc.i(drive.p)");
     };
     auto nominal = bipolar("300.15K");
@@ -134,14 +134,22 @@ dc = op(temperature=)" + kelvin + ")\ncurrent = dc.i(drive.p)");
     bind_experiment(bipolar("350K"), amp);
     assert(device()->is > original->is);
     auto hot = device();
-    try {
-        bind_experiment(bipolar("1K"), amp);
-        assert(false);
-    } catch (const Error& e) {
-        assert(e.code == "E_RANGE");
+    assert(std::abs(hot->vje - (.75-.001*49.85)) < 1e-14);
+    assert(std::abs(hot->bf - 100*(1-.0001*49.85*49.85)) < 1e-12);
+    auto contact = [&] { return circuit.devices.back().value; };
+    double hot_r = contact();
+    assert(std::abs(hot_r - 30*(1+.002*49.85)) < 1e-12);
+    for (auto trial : {"410K", "1K"}) {
+        try {
+            bind_experiment(bipolar(trial), amp);
+            assert(false);
+        } catch (const Error& e) {
+            assert(e.code == "E_RANGE");
+        }
+        assert(device() == hot && contact() == hot_r);
     }
-    assert(device() == hot);
     bind_experiment(nominal, amp);
+    assert(contact() == 30);
     assert(device()->is == original->is && device()->vt == original->vt);
     assert(circuit.nodes == 2 && circuit.devices.size() == 3);
 }

@@ -162,7 +162,72 @@ Vb b 0 .6
         assert math.isclose(currents[1],2*currents[0],rel_tol=1e-10), currents
 
 
+def temperature_laws(exe):
+    # Construct a second card nominal at the new measurement temperature.
+    # Use nonunit area, all contact resistances and a driven substrate.
+    nominal = dict(is_=3e-16, ise=1e-15, isc=2e-16, iss=1e-16, bf=150, br=2, ne=1.5,
+                   nc=1.8, nf=1.01, nr=1.03, ikf=.03, ikr=.04, vaf=70, var=30,
+                   rb=35, rc=2, re=.8, tf=2e-10, tr=4e-9, cje=1e-12, cjc=4e-13,
+                   cjs=2e-13, vje=.78, vjc=.7, vjs=.6, mje=.33, mjc=.4, mjs=.2)
+    nominal["is"] = nominal.pop("is_")
+    fitted = dict(tbf1=0, tbr2=4e-6, tnf1=1e-4, tnr1=2e-5, tne1=.0004, tnc2=-1e-6,
+                  tikf1=-.003, tikr1=.002, tvaf2=1e-5, tvar1=.001, trb1=.001,
+                  tre1=.003, trc2=2e-6, ttf1=.0001, ttr1=-.002, tmje1=.001,
+                  tmjc1=.0005, tmjs1=-.0005)
+    junction = dict(tlevc=1, cte=1e-3, ctc=2e-3, cts=-.001, tvje=.0015, tvjc=.002, tvjs=.001)
+
+    def ac(card, t, sign, error=None):
+        kind = 'npn' if sign > 0 else 'pnp'
+        args = ' '.join(f'{k}={v}' for k,v in card.items())
+        deck = f""".temp {t}
+.model cell {kind} subs=1 {args}
+Vc c 0 {sign*1.5}
+Vb b 0 {sign*.62} ac 1
+Vs sub 0 {-sign*.15} ac .1
+Q1 c b 0 sub cell area=3
+.ac freq=25Meg
+.measure ic i(Vc) real
+.measure qc i(Vc) imag
+.measure ib i(Vb) real
+.measure qb i(Vb) imag
+.measure qs i(Vs) imag
+"""
+        p = subprocess.run([exe, '-'], input=deck, text=True, capture_output=True, timeout=10)
+        if error:
+            assert p.returncode and error in p.stderr, p
+            return
+        assert p.returncode == 0, p.stderr
+        return {k:r['value'] for k,r in json.loads(p.stdout)['results'].items()}
+
+    for t, sign in [(-40, 1), (125, -1), (75, 1)]:
+        dt = t-25
+        ratio = (t+273.15)/298.15
+        vt = VT*(t+273.15)/300.15
+        factor = math.exp(1.11*dt/(298.15*vt))*ratio**3
+        for mode in (0,1):
+            card = nominal | fitted | junction | dict(tref=25, xtb=.003, tlev=mode)
+            adjusted = nominal | dict(tnom=t)
+            beta = 1+.003*dt if mode else ratio**.003
+            for key in ('is','iss'):
+                adjusted[key] *= factor
+            for key in ('e','c'):
+                adjusted['is'+key] *= factor**(1/nominal['n'+key])/beta
+            for key, value in fitted.items():
+                adjusted[key[1:-1]] *= 1+value*dt**int(key[-1])
+            for key in ('e','c','s'):
+                adjusted['cj'+key] *= 1+dt*junction['ct'+key]
+                adjusted['vj'+key] -= dt*junction['tvj'+key]
+            actual, predicted = ac(card,t,sign), ac(adjusted,t,sign)
+            for k, v in actual.items():
+                assert math.isclose(v,predicted[k],rel_tol=2e-10,abs_tol=1e-19), (t,mode,k,v,predicted[k])
+    ac(dict(tref=25, tnom=27),27,1,'E_DUPLICATE')
+    ac(dict(tlevc=2),27,1,'E_MODEL')
+    ac(dict(cte=.001),27,1,'E_MODEL')
+    ac(dict(tref=25, rb=5, trb1=-.01),125,1,'E_RANGE')
+
+
 def main(exe, report):
+    temperature_laws(exe)
     area_scale(exe)
     check_transit_range(exe)
     check_temperature_range(exe)

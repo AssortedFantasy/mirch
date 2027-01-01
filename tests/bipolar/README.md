@@ -112,7 +112,19 @@ same terminal currents, charges and derivatives. Use `init=op` or
 | Diffusion charge | TF, XTF, VTF, ITF, TR |
 | Substrate | SUBS, ISS, NS, CJS, VJS, MJS |
 | [Base flicker noise](../../bench/noise/README.md#semiconductor-sources) | KF, AF |
-| Temperature | TNOM, EG, XTI, XTB and deck `.temp` in °C |
+| Temperature | TNOM (alias TREF), EG, XTI, XTB, TLEV and deck `.temp` in °C |
+| Linear junction temperature shifts | TLEVC=1, CTE, CTC, CTS, TVJE, TVJC, TVJS |
+| First and second order coefficients | TBF, TBR, TNF, TNR, TNE, TNC, TNS, TVAF, TVAR, TIKF, TIKR, TRB, TRE, TRC, TTF, TTR, TITF, TMJE, TMJC, TMJS with suffix `1` or `2` |
+
+For ΔT in kelvin from TNOM, `tre1=.002 tre2=1e-6` multiplies RE by
+`1 + .002 ΔT + 1e−6 ΔT²`. Use inverse kelvin and inverse kelvin squared in
+`.mi`. Explicit TBF or TBR coefficients (even zero) replace the XTB law
+for that gain only. The common leakage correction still uses XTB.
+TLEV=0 uses the absolute temperature ratio raised to XTB, and TLEV=1
+uses `1 + XTB ΔT`. TLEVC=0 applies the usual silicon junction correction.
+TLEVC=1 scales each zero-bias capacitance by `1 + CT* ΔT` and subtracts
+`TVJ* ΔT` from its junction potential. A temperature change always starts
+from the original card, including the contact network.
 
 [The card](../../src/bipolar.hpp) lists defaults. [Binding](../../src/bipolar_input.cpp)
 creates ordinary resistor branches at intrinsic terminals and applies
