@@ -39,6 +39,46 @@ def check(module):
         out = run(deck, "sensitivity", "--json", "--wrt", "N1.area")
         return {k: r["derivatives"]["N1.area"] for k, r in out["results"].items()}
 
+    # The same descriptors inside a checked SPICE component. Terminal
+    # count is per device and instance fields are independent of pin names.
+    with tempfile.TemporaryDirectory() as temp:
+        lib = Path(temp)/"parts.lib"
+        source = Path(temp)/"top.mi"
+        body = """.model amp osdi module=follower gain=3
+.subckt stage inp out offset size=2
+.model film osdi module=shunt g=1m
+R1 inp 1 1k
+N1 1 0 film area={size}
+N2 out 0 1 0 offset amp
+.ends stage
+"""
+        lib.write_text(body)
+        source.write_text("""components fab from "parts.lib" spice
+net drive, trim, y
+a = V(drive,0,1V)
+b = V(trim,0,0.25V)
+dut = fab.stage(inp=drive,out=y,offset=trim,size=1)
+load = R(y,0,1kOhm)
+dc = op()
+result = dc.v(y)
+""")
+        def checked(*options, error=None):
+            cmd = [args.mirch,"--osdi",module,*options,source,"--json"]
+            p = subprocess.run(cmd,capture_output=True,text=True,timeout=20)
+            row = json.loads(p.stdout)
+            if error:
+                assert p.returncode and row["error"]["code"]==error,(p.stderr,row)
+                return
+            assert not p.returncode,(cmd,p.stderr)
+            return row["results"]["result"]
+
+        close(checked()["value"],1.75)
+        close(checked("sensitivity","--wrt","dut.size")["derivatives"]["dut.size"],-.75)
+        lib.write_text(body.replace("1 0 offset amp","1 0 amp"))
+        checked(error="E_OSDI")
+        lib.write_text(body.replace("area={size}", "g={size}"))
+        checked(error="E_OSDI")
+
     flow = (HERE / "flow.cir").read_text()
     chain = (HERE / "chain.cir").read_text()
     # The second descriptor adds an MNA branch equation and reads a fifth pin.

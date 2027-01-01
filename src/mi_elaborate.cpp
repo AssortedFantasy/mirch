@@ -606,6 +606,7 @@ struct Elaboration {
         auto accepts = [&](Kind kind) {
             if (mos) return kind == Kind::NMOS || kind == Kind::PMOS;
             if (instance.type == "BJT") return kind == Kind::NPN || kind == Kind::PNP;
+            if (instance.type == ".osdi") return kind == Kind::OSDI;
             if (instance.type == "R") return kind == Kind::R;
             if (instance.type == "C") return kind == Kind::C;
             return kind == Kind::D;
@@ -692,6 +693,16 @@ struct Elaboration {
 
         auto card = d.model.basic();
         auto& p = card.passive;
+        input::passive_coefficients(p,[&](string key, double& value, std::string_view = {}) {
+            auto a = args.take(key);
+            if (!a) return false;
+            string name = d.name+"."+key;
+            if (key=="tnom")
+                value = a->expr.kind==Expr::Kind::Spice ? property(scope,name,*a,scalar_dim) :
+                                                          property(scope,name,*a,temperature_dim,Kelvin);
+            else value = property(scope,name,*a,Dimension{0,0,0,0,key=="tc2" ? -2 : -1});
+            return true;
+        });
         p.has_mult = args.fields.contains("m");
         p.has_scale = args.fields.contains("scale");
         p.mult = read("m",scalar_dim).value_or(1);
@@ -706,7 +717,7 @@ struct Elaboration {
             if (p.fixed_temp) fail(t->source,"choose TEMP or DTEMP","E_MODEL");
             p.dtemp = property(scope,d.name+".dtemp",*t,temperature_dim);
         }
-        if (d.model.noiseless && (p.fixed_temp || p.dtemp))
+        if (d.model.noiseless && (p.fixed_temp || p.dtemp || p.tc1 || p.tc2 || p.tce))
             fail(args.site,"a noiseless resistance has fixed temperature","E_MODEL");
 
         // Bind only after the experiment supplies its temperature. Keep
@@ -752,6 +763,27 @@ struct Elaboration {
             pin("p1"); pin("n1"); pin("p2"); pin("n2");
             d.value = property(scope, path + ".z0", args.need("z0"), resistance_dim, Positive);
             d.td = property(scope, path + ".td", args.need("td"), time_dim, Positive);
+        } else if (type == ".osdi") {
+#ifdef MIRCH_OSDI
+            bind_model(scope,d,args,instance,args.need(".model").expr);
+            d.osdi_binding = std::make_shared<OsdiBinding>();
+            for (size_t j=0;; ++j) {
+                auto a = args.take("."+std::to_string(j));
+                if (!a) break;
+                auto t = terminal(scope,path,"pin"+std::to_string(j+1),*a);
+                if (j < d.pin.size()) d.pin[j] = t.node;
+                d.osdi_binding->pins.push_back(t.node);
+                instance.terminals.push_back(std::move(t));
+            }
+            // The wrapper's units belong to the public formal parameters.
+            // Generic model descriptors receive native scalar quantities.
+            for (const auto& [name,a] : args.fields)
+                d.osdi_binding->parameters.emplace_back(name,property(scope,path+"."+name,*a,scalar_dim));
+            args.fields.clear();
+            instance.type = "OSDI";
+#else
+            fail(call.source, path+" needs an OSDI-enabled build", "E_MODEL");
+#endif
         } else if (mos) {
             pin("d"); pin("g"); pin("s"); pin("b");
             bind_model(scope, d, args, instance, args.need("model").expr);
@@ -876,7 +908,7 @@ struct Elaboration {
     };
     Type resolve_type(Scope& scope, const Call& call) {
         auto& name = call.constructor;
-        if (intrinsic(name)) return {};
+        if (intrinsic(name) || (scope.file().wrappers && name == ".osdi")) return {};
         auto* file = &scope.file();
         auto dot = name.find('.');
         if (dot != string::npos) {

@@ -154,6 +154,20 @@ inline double passive_slope(const Device& d, bool length) {
 
 // Inherit each coefficient independently. A mixed polynomial/exponential
 // specification would silently discard one of the supplied laws in SPICE.
+template<class Assign>
+void passive_coefficients(PassiveCard& p, Assign assign) {
+    assign("tnom", p.tnom);
+    if (p.tnom <= -273.15) fail("tnom must exceed absolute zero", "E_RANGE");
+    bool tc = assign("tc", p.tc1);
+    bool tc1 = assign("tc1", p.tc1,"tc1r");
+    if (tc && tc1) fail("tc and tc1 set the same coefficient", "E_DUPLICATE");
+    bool tc2 = assign("tc2", p.tc2,"tc2r");
+    p.polynomial |= tc || tc1 || tc2;
+    p.exponential |= assign("tce", p.tce);
+    if (p.polynomial && p.exponential)
+        fail("choose TC1/TC2 or TCE, including inherited coefficients", "E_MODEL");
+}
+
 template<class Read>
 void passive_fields(Fields& fields, Model& model, double nominal_temp, bool instance, Read read) {
     auto card = model.basic();
@@ -165,16 +179,7 @@ void passive_fields(Fields& fields, Model& model, double nominal_temp, bool inst
         target = read(field, token);
         return true;
     };
-    assign("tnom", p.tnom);
-    if (p.tnom <= -273.15) fail("tnom must exceed absolute zero", "E_RANGE");
-    bool tc = assign("tc", p.tc1);
-    bool tc1 = assign("tc1", p.tc1,"tc1r");
-    if (tc && tc1) fail("tc and tc1 set the same coefficient", "E_DUPLICATE");
-    bool tc2 = assign("tc2", p.tc2,"tc2r");
-    p.polynomial |= tc || tc1 || tc2;
-    p.exponential |= assign("tce", p.tce);
-    if (p.polynomial && p.exponential)
-        fail("choose TC1/TC2 or TCE, including inherited coefficients", "E_MODEL");
+    passive_coefficients(p,assign);
     if (instance) {
         p.has_mult = assign("m",p.mult);
         p.has_scale = assign("scale",p.scale);

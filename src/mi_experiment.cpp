@@ -503,8 +503,15 @@ static void passive_direction(Design& design, const Device& d, double ambient) {
     add("m",(d.kind==Kind::R ? -d.value : d.value)/p.mult);
     add("scale",d.value/p.scale);
     double dt = p.celsius(ambient)-p.tnom;
-    add(p.fixed_temp ? "temp" : "dtemp",p.exponential ?
-        d.value*std::log1p(.01)*p.tce : p.nominal*p.multiplier(d.kind)*(p.tc1+2*p.tc2*dt));
+    long double scale = p.nominal*p.multiplier(d.kind);
+    long double temperature = p.exponential ? d.value*std::log1p(.01L)*p.tce :
+                                              scale*(p.tc1+2*p.tc2*dt);
+    add(p.fixed_temp ? "temp" : "dtemp",temperature);
+    add("tnom",-temperature);
+    add("tc",scale*dt);
+    add("tc1",scale*dt);
+    add("tc2",scale*dt*dt);
+    add("tce",d.value*std::log1p(.01L)*dt);
     if (active) design.edit.fields[d.name+".value"] = slope;
 }
 

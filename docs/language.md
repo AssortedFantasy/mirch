@@ -304,9 +304,14 @@ both the component path and model section, and reuses the same
   multiplies micrometres by `1u` itself, use `units(w=1um,l=1um)` with
   the default device scale.
 - Supported bodies use checked identifiers, local parameters and model
-  cards, MOS, D, three- or four-terminal Q, simple R/C/L, DC V/I, linear E/G,
-  and X calls to other top-level definitions in the same library. A
-  subcircuit declared inside another subcircuit cannot be called here.
+  cards, MOS, D, three- or four-terminal Q, R/C/L, DC V/I, linear E/G,
+  [generic OSDI N devices](models.md) and X calls to other top-level
+  definitions in the same library. Internal numeric nodes keep their
+  spelling. `1` and `01` are distinct, and `0` is ground. Give the
+  public terminals names. N devices follow descriptor terminal order,
+  including thermal pins. Instance fields use native scalar values after
+  the wrapper's unit conversions. Supply the trusted module explicitly
+  with `--osdi`. A subcircuit declared inside another subcircuit cannot be called here.
   File-scope `.func` bodies see their library’s parameters, even when
   a wrapper parameter shadows one of them. Function arguments use the
   caller’s scope. Use native SPICE for local functions and per-instance
@@ -365,6 +370,13 @@ and a sample strictly beyond the rounded stop time is rejected.
 | `BJT` | Named `c, b, e, model`. Optional substrate `s` defaults to ground and dimensionless `area` defaults to 1 |
 | `NMOS`, `PMOS` | Model cards with named `vto` in V, `kp` in A/V², optional `lambda` in 1/V, `cgs` and `cgd` in F |
 | `MOS` | Named `d, g, s, b, model, w, l` with both lengths in metres, or `nfin` in place of `w` for CMG. Optional [`delvto`](models.md#shift-one-transistors-threshold) in V |
+
+For `R` and `C` use `tc1` in `[1/K]`, `tc2` in `[1/K^2]` and `tnom` in K.
+For example `R(in, out, 1kOhm, tc1=.002[1/K], tnom=300.15K)` gives
+1.1 kΩ at 350.15 K. The alternative `tce` in `[1/K]` uses
+`1.01^(tce * ΔT)`. A coefficient on an instance overrides only that
+coefficient on its model. Mixing polynomial and exponential laws is an
+error. Imported SPICE cards and instances keep their Celsius TNOM.
 
 For a level 54 `MOS`, `w` covers all `nf` fingers. Use `m` for parallel
 copies. `ad` and `as` are areas, `pd`, `ps`, `sa`, `sb`, `sd` and `sc`

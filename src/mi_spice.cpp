@@ -105,7 +105,13 @@ struct Wrappers {
         auto pin = [&](const string& key, View node) {
             bool ground = node == "0";
             auto [ref, fresh] = nets.try_emplace(lower(node),string(node));
-            if (fresh && !ground) def.nets.push_back({identifier(node),at});
+            if (fresh && !ground) {
+                // Numeric internal nodes are names in a SPICE subcircuit.
+                // Preserve spelling (01 and 1 are different nets). Ports
+                // still require checked names on the caller boundary.
+                bool number = node.find_first_not_of("0123456789") == View::npos;
+                def.nets.push_back({number ? string(node) : identifier(node),at});
+            }
             call.args.push_back({key, {ground ? K::Literal : K::Name,ref->second,at,{}}, at});
         };
         auto field = [&](const string& key, View value, const string& unit) {
@@ -128,6 +134,15 @@ struct Wrappers {
                 if (it == child.parameters.end()) fail(call.name + " unknown parameter " + key,"E_FIELD");
                 field(key,value,it->expr.args.at(0).expr.text);
             }
+        } else if (tag == 'n') {
+            // Private keys cannot shadow an instance field named "model"
+            // or "p1". Bind in descriptor order, including thermal nodes.
+            call.constructor = ".osdi";
+            int count = input::descriptor_pins(in);
+            for (int i=0; i<count; ++i) pin("."+std::to_string(i),in.name());
+            call.args.push_back({".model",{K::ModelRef,"."+string(in.name()),at,{}},at});
+            Fields fields(in);
+            for (const auto& [key,value] : fields.items) field(key,value,"1");
         } else if (tag == 'm' || tag == 'd' || tag == 'q') {
             if (tag == 'm') {
                 call.constructor = "MOS";
@@ -195,6 +210,9 @@ struct Wrappers {
                 Fields fields(in);
                 for (auto& [key,value] : fields.items) {
                     if (key==string(1,tag)) field("value",value,part->second.second);
+                    else if (key=="tc" || key=="tc1r" || key=="tc1") field("tc1",value,"1[1/K]");
+                    else if (key=="tc2" || key=="tc2r") field("tc2",value,"1[1/K^2]");
+                    else if (key=="tce") field(key,value,"1[1/K]");
                     else field(key,value,key=="dtemp" ? "1K" : default_unit(key,source.scale));
                 }
             } else field("value",in.field_value(),part->second.second);

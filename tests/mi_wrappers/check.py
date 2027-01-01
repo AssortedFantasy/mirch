@@ -149,6 +149,49 @@ M1 p p n n mn w=1u l=1u
     run(checked,error="E_PARAM")
 
 
+def passive_coefficients(root):
+    lib = root / "passives.lib"
+    top = root / "passives.mi"
+    # Numeric node spellings remain distinct across a local resistor
+    # chain. Native instance TC1 overrides only TC1 of the shared card.
+    lib.write_text(""".model sheet r res=1000 tc1=-.002 tc2=10u tnom=25
+.subckt branch drive alpha=.001
+R1 drive 1 sheet tc1={alpha}
+R2 1 01 sheet
+R3 01 0 1k tce=.1 tnom=25
+.ends branch
+""")
+    top.write_text("""components fab from "passives.lib" spice
+net v
+drive = V(v,0,1V)
+dut = fab.branch(drive=v)
+dc = op(temperature=348.15K)
+flow = dc.i(drive)
+""")
+    for dt in (-65,0,50):
+        exp = 1.01**(.1*dt)
+        r = 1000*(2-.001*dt+2e-5*dt**2+exp)
+        for name,slope in (("dut.alpha",1000*dt),
+                           ("dut.R3.tce",1000*exp*dt*math.log1p(.01)),
+                           ("dut.R3.tnom",-100*exp*math.log1p(.01))):
+            row = run("sensitivity",top,"--json","--wrt",name,f"dc.temperature={dt+298.15}K")
+            result = row["results"]["flow"]
+            assert math.isclose(result["value"],-1/r,rel_tol=1e-12), (dt,result,r)
+            assert math.isclose(result["derivatives"][name],slope/r**2,rel_tol=1e-12), (dt,result,slope)
+    lib.write_text(lib.read_text().replace("tc1={alpha}","tce={alpha}"))
+    run(top,error="E_MODEL")
+    top.write_text("""net v
+drive = V(v,0,1V)
+load = R(v,0,2kOhm,tc1=.001[1/K],tc2=1e-5[1/K^2],tnom=298.15K)
+dc = op(temperature=348.15K)
+flow = dc.i(drive)
+""")
+    vals = run("sensitivity",top,"--json","--wrt","load.tc2")["results"]["flow"]
+    assert math.isclose(vals["derivatives"]["load.tc2"],50**2/(2000*1.075**2))
+    top.write_text(top.read_text().replace(".001[1/K]",".001"))
+    run(top,error="E_UNIT")
+
+
 def wrapper_sensitivity(root):
     lib = root / "resistance.lib"
     top = root / "resistance.mi"
@@ -321,6 +364,7 @@ with tempfile.TemporaryDirectory() as folder:
     unused(Path(folder))
     shadowed_function(Path(folder))
     wrapper_sensitivity(Path(folder))
+    passive_coefficients(Path(folder))
     if run("--version","--json")["models"]["bsim4"]:
         scaled_geometry(Path(folder))
         compact(Path(folder))
