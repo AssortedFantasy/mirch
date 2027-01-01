@@ -130,7 +130,9 @@ def source_cache(name, cache):
     return home/"mirch"/name
 
 
-def resolve(name, corner, cache, fetch=False, *, all_corners=False, ngspice47=False):
+def resolve(name, corner, cache, fetch=False, *, all_corners=False, ngspice47=False, junctions=False):
+    if junctions and name != "sky130":
+        raise ValueError("--junctions selects the SKY130 standalone diode cards")
     info = describe(name)
     if "compatibility" in info and not ngspice47:
         raise ValueError(f"{name} requires --ngspice47. {convert.MAPPING}")
@@ -148,6 +150,11 @@ def resolve(name, corner, cache, fetch=False, *, all_corners=False, ngspice47=Fa
         else:
             inputs = adapter.files(cache, fetch=fetch)
             libraries = {section: adapter.library(cache, section) for section in selection}
+            if junctions:
+                for section in selection:
+                    _, cards, extra = adapter.junctions(cache, section, fetch)
+                    inputs.update(extra)
+                    libraries[section] += cards
     except (ValueError, OSError) as e:
         hint = "" if fetch else " Use --cache DIR with verified inputs or init --fetch for missing files."
         raise ValueError(f"cannot verify {name} inputs in {cache}. {e}.{hint}") from e
@@ -171,6 +178,8 @@ def resolve(name, corner, cache, fetch=False, *, all_corners=False, ngspice47=Fa
     lock = dict(schema="mirch.pdk.v1", kit=name, corner=corner, engine=info["engine"],
                 sources=info["sources"], inputs_sha256=inputs,
                 library_sha256=hashlib.sha256(cards).hexdigest())
+    if junctions:
+        lock["junctions"] = True
     if reports:
         lock.update(compatibility=info["compatibility"], conversion=reports)
     if all_corners:
@@ -204,7 +213,7 @@ def init(args):
             models.require_compiler("pass --module FILE to pdk init")
     cache = source_cache(args.kit, args.cache)
     cards, lock = resolve(args.kit, corner, cache, args.fetch, all_corners=args.all_corners,
-                          ngspice47=args.ngspice47)
+                          ngspice47=args.ngspice47, junctions=args.junctions)
     if args.build_module:
         module = pdk_module.build(args.kit, cache, args.sources, args.fetch, local_build=args.local_build)
     if module is not None:
@@ -249,7 +258,8 @@ def verify(args):
     if other.exists() or other.is_symlink():
         raise ValueError(f"unexpected {other} for {dst}/process.json")
     cards, expected = resolve(name, lock.get("corner"), args.cache, all_corners=all_corners,
-                              ngspice47=lock.get("compatibility") == "ngspice47")
+                              ngspice47=lock.get("compatibility") == "ngspice47",
+                              junctions=lock.get("junctions") is True)
     module = dst/"process.osdi"
     if args.local_build or args.module_sha256 or "module_sha256" in lock or module.exists() or module.is_symlink():
         from tools import pdk_module
@@ -287,6 +297,8 @@ def main():
     make.add_argument("--corner", help="initial process corner (default first listed)")
     make.add_argument("--ngspice47", action="store_true",
                       help="interpret FreePDK45 and bulk PTM version 4.0 as BSIM4v5, keeping last repeats")
+    make.add_argument("--junctions", action="store_true",
+                      help="add eight SKY130 standalone diode models with SI area and perimeter")
     make.add_argument("--all-corners", action="store_true",
                       help="write every process corner as a named section in process.lib")
     make.add_argument("--fetch", action="store_true", help="allow downloading missing pinned files")
@@ -330,6 +342,8 @@ def main():
     for sub in (listing, make, check, cells):
         sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     args, rest = parser.parse_known_args()
+    if args.action == "init" and args.junctions and args.kit != "sky130":
+        parser.error("--junctions requires sky130")
     if args.action == "init" and args.module_sha256 and not args.module:
         parser.error("--module-sha256 requires --module FILE")
     if args.action == "init" and args.module and args.kit == "local":

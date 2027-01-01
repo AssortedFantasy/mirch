@@ -53,6 +53,10 @@ def _paths(devices, corners):
 
 def _verified(root, fetch, devices, corners):
     """Return only the checked bytes. Never reopen the cache during lowering."""
+    return _verified_paths(root, fetch, _paths(devices, corners))
+
+
+def _verified_paths(root, fetch, paths):
     pins = {}
     for manifest in (sky130.MANIFEST, MANIFEST):
         for line in manifest.read_text().splitlines():
@@ -86,7 +90,7 @@ def _verified(root, fetch, devices, corners):
         return relative, (actual, data)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        return dict(pool.map(verify, _paths(devices, corners)))
+        return dict(pool.map(verify, paths))
 
 
 def files(root, fetch=False, devices=DEVICES, corners=CORNERS):
@@ -178,3 +182,63 @@ def library(root, corner, devices=DEVICES):
             constants[tweak] = float(re.search(r'^\+ hv_dlc_rotweak = (\S+)', sources[ALL], re.M)[1])
         result.extend(_family(tag, sources[model], constants))
     return '\n'.join(result) + '\n'
+
+
+# The distributed standalone diode cards use a numeric AREA in square
+# microns and PJ in microns. Map the *whole law* to SI, including the knee,
+# breakdown current and the inverse area dependence of the series contact.
+JUNCTIONS = ("pw2nd_05v5", "pd2nw_05v5", "pd2nw_05v5_hvt", "pw2nd_11v0",
+             "pd2nw_11v0", "pw2nd_05v5_nvt", "pw2nd_05v5_lvt", "pd2nw_05v5_lvt")
+_SCALE = dict(area=1e-12, cj=1e12, cjsw=1e6, js=1e12, jsw=1e6, rs=1e-12,
+              ik=1e12, ikr=1e12, ibv=1e12)
+
+
+def junctions(root, corner, fetch=False):
+    """Return original and SI model libraries, plus the verified input digests."""
+    require(corner in CORNERS, f"unknown SKY130 junction corner {corner}")
+    cards = [f"pr/cells/diode_{name}/sky130_fd_pr__diode_{name}.model.spice" for name in JUNCTIONS]
+    nonfet = f"pr/models/corners/{corner}/nonfet.spice"
+    entries = [sky130.process_file(name, corner+".corner") for name in
+               ("nfet_05v0_nvt", "pfet_01v8", "nfet_g5v0d10v5", "pfet_g5v0d10v5",
+                "nfet_01v8_lvt", "pfet_01v8_lvt")]
+    checked = _verified_paths(root, fetch, [INDEX, ALL, *cards, nonfet, *entries])
+    sources = {path: data.decode() for path, (_, data) in checked.items()}
+    section = sources[INDEX].split(".lib "+corner+"\n", 1)[1].split(".endl", 1)[0]
+    require(f'.include "{nonfet.removeprefix("pr/models/")}"' in section and '.include "all.spice"' in section,
+            f"missing SKY130 {corner} corner files")
+    params = {}
+    for entry in [nonfet, *entries]:
+        if entry != nonfet:
+            require(f'.include "../{entry[3:]}"' in section, f"missing {entry}")
+        for name, value in re.findall(r'^\+ (\w+_mult) = (\S+)', sources[entry], re.M):
+            if name.endswith("junction_mult"):
+                require(name not in params and math.isfinite(float(value)), f"invalid {name}")
+                params[name] = value
+    original = []
+    si = [f"* SKY130 {REV} {corner} junctions converted to SI",
+          "* Copyright 2020 The SkyWater PDK Authors. Apache-2.0",
+          "* https://www.apache.org/licenses/LICENSE-2.0"]
+    for name, path in zip(JUNCTIONS, cards):
+        require(f'.include "../{path[3:]}"' in sources[ALL], f"missing {path}")
+        original.append(sources[path])
+        model = f".model sky130_fd_pr__diode_{name} d"
+        require(model in sources[path].splitlines(), f"unexpected model name in {path}")
+        si.append(model)
+        found = set()
+        for key, expr in re.findall(r'^\+ (\w+) = ([^$\n]+)', sources[path], re.M):
+            # Pinned forms are literals, quotients, and a product of two
+            # constants and a corner multiplier. No deck evaluation here.
+            terms = expr.strip().strip("'").split("*")
+            if len(terms) == 3 and terms[2] in params:
+                value = float(terms[0])*float(terms[1])*float(params[terms[2]])
+            else:
+                parts = terms[0].split("/")
+                require(len(terms) == 1 and len(parts) <= 2, f"unknown expression {expr}")
+                value = float(parts[0]) / (float(parts[1]) if len(parts)==2 else 1)
+            require(key not in found and math.isfinite(value), f"invalid {key}")
+            found.add(key)
+            si.append(f"+ {key}={value*_SCALE.get(key, 1)}")
+        require(set(_SCALE) <= found and len(found) == sources[path].count("\n+"),
+                f"incomplete SKY130 junction {path}")
+    raw = [f".param {k}={v}" for k, v in params.items()] + original
+    return "\n".join(raw)+"\n", "\n".join(si)+"\n", {k: v[0] for k, v in checked.items()}

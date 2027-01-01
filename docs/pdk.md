@@ -63,6 +63,39 @@ The wires and loads of your own design belong in your circuit.
   directory. Keep third-party inputs, generated cards and modules outside
   version control. A finished design runs offline without its source cache.
 
+## Add SKY130 junctions
+
+```sh
+out/mirch pdk init sky130 out/pads --junctions --all-corners --fetch
+out/mirch pdk verify out/pads
+```
+
+The optional `--junctions` adds eight [level 3 diode](../tests/diode/README.md#process-junctions)
+cards alongside the MOS bins. Each corner supplies its own bottom and edge
+capacitance factors. Save this as `out/pads/pad.mi` and run
+`out/mirch run out/pads/pad.mi process.section=ff`.
+
+```text
+models process from "process.lib" section tt
+net pad
+feed = V(pad, 0, 0.55V)
+part = D(pad, 0, model=process.sky130_fd_pr__diode_pw2nd_05v5, area=6[um^2], pj=10um)
+bias = op()
+current = bias.i(feed)
+```
+
+At TT and 27 °C the supply current is about −220.185 nA. Use explicit
+geometry. The upstream cards take numeric area and perimeter in µm² and
+µm. The adapter converts densities, contact resistance, knee and breakdown
+currents together. The equivalent native instance in a **generated** library
+uses `area=6p pj=10u`. Raw upstream cards take `area=6 pj=10`.
+
+[Replay the comparison](../tests/pdk/skyjunction.py) with
+`python3 tests/pdk/skyjunction.py out/mirch "$cache" --ngspice "$NGSPICE"`.
+It checks DC and complex AC at 0.55 V for all eight devices across five
+corners and three temperatures against the pinned raw cards. The 120
+points exercise forward bias. They do not characterize reverse breakdown.
+
 ## Bind GF180 resistors, capacitors and transistors
 
 Use the same pinned cache as `pdk init gf180`. Start with the
