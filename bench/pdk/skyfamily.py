@@ -193,10 +193,14 @@ _SCALE = dict(area=1e-12, cj=1e12, cjsw=1e6, js=1e12, jsw=1e6, rs=1e-12,
               ik=1e12, ikr=1e12, ibv=1e12)
 
 
-def junctions(root, corner, fetch=False):
+def junctions(root, corner, fetch=False, *, substrate=False):
     """Return original and SI model libraries, plus the verified input digests."""
     require(corner in CORNERS, f"unknown SKY130 junction corner {corner}")
     cards = [f"pr/cells/diode_{name}/sky130_fd_pr__diode_{name}.model.spice" for name in JUNCTIONS]
+    models = ["sky130_fd_pr__diode_"+name for name in JUNCTIONS]
+    if substrate:
+        models.append("sky130_fd_pr__model__parasitic__diode_ps2nw")
+        cards.append("pr/models/parasitics/"+models[-1]+".model.spice")
     nonfet = f"pr/models/corners/{corner}/nonfet.spice"
     entries = [sky130.process_file(name, corner+".corner") for name in
                ("nfet_05v0_nvt", "pfet_01v8", "nfet_g5v0d10v5", "pfet_g5v0d10v5",
@@ -218,10 +222,11 @@ def junctions(root, corner, fetch=False):
     si = [f"* SKY130 {REV} {corner} junctions converted to SI",
           "* Copyright 2020 The SkyWater PDK Authors. Apache-2.0",
           "* https://www.apache.org/licenses/LICENSE-2.0"]
-    for name, path in zip(JUNCTIONS, cards):
-        require(f'.include "../{path[3:]}"' in sources[ALL], f"missing {path}")
+    for name, path in zip(models, cards, strict=True):
+        relative = path.removeprefix("pr/models/") if path.startswith("pr/models/") else "../"+path[3:]
+        require(f'.include "{relative}"' in sources[ALL], f"missing {path}")
         original.append(sources[path])
-        model = f".model sky130_fd_pr__diode_{name} d"
+        model = f".model {name} d"
         require(model in sources[path].splitlines(), f"unexpected model name in {path}")
         si.append(model)
         found = set()

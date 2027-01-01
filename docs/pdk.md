@@ -63,6 +63,44 @@ The wires and loads of your own design belong in your circuit.
   directory. Keep third-party inputs, generated cards and modules outside
   version control. A finished design runs offline without its source cache.
 
+## Check a SKY130 wire and MIM load
+
+Will the far end reach 1.71 V within 500 ps of the input midpoint?
+Start with the [settling example](../bench/pdk/settle.mi). It uses a 50 Ω
+driver, 240 µm of metal 1 and a 20 × 18 µm MIM capacitor. The core build
+can fetch and run this project without any MOS models.
+
+```sh
+m=out/mirch
+cache=out/sky130-sources
+"$m" pdk init sky130 out/analog --analog-only --all-corners --fetch --cache "$cache"
+"$m" run out/analog/settle.mi
+"$m" run out/analog/settle.mi fab.section=hh width=285nm
+"$m" sensitivity out/analog/settle.mi fab.section=hh --wrt width --json
+"$m" pdk verify out/analog --cache "$cache"
+```
+
+The 240 nm wire reaches 1.73537 V at TT and only 1.65845 V at HH.
+At HH, 284 nm misses by 270 µV and 285 nm clears by 601 µV.
+[Check the poles, gradients and device comparisons](../bench/pdk/SKYFAMILY.md#wire-settling).
+This is a lumped design exercise. It does not establish layout legality
+or production margin.
+
+Use `--analog` instead of `--analog-only` to include the BSIM4 families
+and start with `inverter.mi`. Either option adds four foundry sections.
+In LL, HH, HL and LH the first letter selects resistance, the second
+selects capacitance, and the transistors use TT. TT, SS, FF, SF and FS
+use typical interconnect. Without `--all-corners`, select one section with
+`--corner hh` and use `components fab from "process.inc" spice`.
+
+The same `components` import exposes global model cards and subcircuits.
+Use `R` or `C` with a qualified `model=` for the interconnect cards.
+Call the MIM, diffusion and PNP wrappers by name to keep the plate
+resistance, end junctions and substrate connection. Use physical lengths
+such as `w=20um` in checked designs and `w=20u` in native decks. Generated
+libraries use SI geometry throughout. The source libraries' global micrometre
+scale does not apply.
+
 ## Add SKY130 junctions
 
 ```sh
@@ -563,7 +601,7 @@ cache was warm.
 
 | Kit | Process choices | Device scope and engine |
 |---|---|---|
-| `sky130` | tt, ss, ff, sf, fs | Eight [SkyWater families](../bench/pdk/SKYFAMILY.md), 807 BSIM4 cards per corner. Regular, low and high threshold options, high-voltage devices and a native device with discrete sizes. |
+| `sky130` | tt, ss, ff, sf, fs and [analog options](#check-a-sky130-wire-and-mim-load) ll, hh, hl, lh | Eight [SkyWater families](../bench/pdk/SKYFAMILY.md), 807 BSIM4 cards per corner. Regular, low and high threshold options, high-voltage devices and a native device with discrete sizes. |
 | `gf180` | typical, ff, ss, fs, sf | Five [GF180MCU families](../bench/gf180/README.md), including 3.3 V and 6 V, with 36 BSIM4 cards per corner. Use [pdk gf180](#bind-gf180-resistors-capacitors-and-transistors) for mixed passive and MOS decks. |
 | `asap7` | tt, ss, ff | [Four threshold options](../bench/asap7/README.md) of each polarity, BSIM-CMG 107. This is a [predictive research kit](https://asap.asu.edu/). Use fin counts. |
 | `sg13g2` | tt, ss, ff, sf, fs | [IHP PSP103VA](../bench/ihp/README.md) low-voltage pair. The card equations depend on geometry. Widths are fixed at 1 µm NMOS and 2 µm PMOS, both 130 nm long. Other sizes require regeneration. |

@@ -1,4 +1,4 @@
-"""Materialize pinned process cards and an editable, checked inverter.
+"""Materialize pinned process cards and an editable, checked circuit.
 
 No solver loads Python from the deck or a PDK directory. Only the explicit
 --fetch switch permits this command to download the public inputs.
@@ -130,10 +130,17 @@ def source_cache(name, cache):
     return home/"mirch"/name
 
 
-def resolve(name, corner, cache, fetch=False, *, all_corners=False, ngspice47=False, junctions=False):
+def resolve(name, corner, cache, fetch=False, *, all_corners=False, ngspice47=False, junctions=False,
+            analog=False, analog_only=False):
+    analog = analog or analog_only
     if junctions and name != "sky130":
         raise ValueError("--junctions selects the SKY130 standalone diode cards")
     info = describe(name)
+    if analog:
+        if name != "sky130":
+            raise ValueError("--analog requires sky130")
+        from bench.pdk import skyanalog
+        info["corners"] = list(skyanalog.CORNERS)
     if "compatibility" in info and not ngspice47:
         raise ValueError(f"{name} requires --ngspice47. {convert.MAPPING}")
     if "compatibility" not in info and ngspice47:
@@ -148,13 +155,22 @@ def resolve(name, corner, cache, fetch=False, *, all_corners=False, ngspice47=Fa
         if ngspice47:
             libraries, inputs, reports = adapter.read(cache, selection, fetch)
         else:
-            inputs = adapter.files(cache, fetch=fetch)
-            libraries = {section: adapter.library(cache, section) for section in selection}
-            if junctions:
-                for section in selection:
+            inputs = {} if analog_only else adapter.files(cache, fetch=fetch)
+            libraries = {}
+            devices = {}
+            for section in selection:
+                active = skyanalog.transistor_corner(section) if analog else section
+                if active not in devices:
+                    devices[active] = "" if analog_only else adapter.library(cache, active)
+                libraries[section] = devices[active]
+                if analog:
+                    cards, extra = skyanalog.library(cache, section, fetch)
+                elif junctions:
                     _, cards, extra = adapter.junctions(cache, section, fetch)
-                    inputs.update(extra)
-                    libraries[section] += cards
+                else:
+                    continue
+                inputs.update(extra)
+                libraries[section] += cards
     except (ValueError, OSError) as e:
         hint = "" if fetch else " Use --cache DIR with verified inputs or init --fetch for missing files."
         raise ValueError(f"cannot verify {name} inputs in {cache}. {e}.{hint}") from e
@@ -178,7 +194,11 @@ def resolve(name, corner, cache, fetch=False, *, all_corners=False, ngspice47=Fa
     lock = dict(schema="mirch.pdk.v1", kit=name, corner=corner, engine=info["engine"],
                 sources=info["sources"], inputs_sha256=inputs,
                 library_sha256=hashlib.sha256(cards).hexdigest())
-    if junctions:
+    if analog_only:
+        lock.update(analog_only=True, engine="core")
+    elif analog:
+        lock["analog"] = True
+    elif junctions:
         lock["junctions"] = True
     if reports:
         lock.update(compatibility=info["compatibility"], conversion=reports)
@@ -189,6 +209,10 @@ def resolve(name, corner, cache, fetch=False, *, all_corners=False, ngspice47=Fa
 
 def library_name(lock):
     return "process.lib" if "sections" in lock else "process.inc"
+
+
+def starter(lock):
+    return "settle.mi" if lock.get("analog_only") else "inverter.mi"
 
 
 def init(args):
@@ -213,7 +237,8 @@ def init(args):
             models.require_compiler("pass --module FILE to pdk init")
     cache = source_cache(args.kit, args.cache)
     cards, lock = resolve(args.kit, corner, cache, args.fetch, all_corners=args.all_corners,
-                          ngspice47=args.ngspice47, junctions=args.junctions)
+                          ngspice47=args.ngspice47, junctions=args.junctions, analog=args.analog,
+                          analog_only=args.analog_only)
     if args.build_module:
         module = pdk_module.build(args.kit, cache, args.sources, args.fetch, local_build=args.local_build)
     if module is not None:
@@ -224,8 +249,12 @@ def init(args):
     if module is not None:
         with (dst/"process.osdi").open("xb") as output:
             output.write(module)
-    design = example(KITS[args.kit], corner if args.all_corners else None)
-    for name, data in ((library_name(lock), cards), ("inverter.mi", design.encode()),
+    if args.analog_only:
+        from bench.pdk import skyanalog
+        design = skyanalog.starter(corner if args.all_corners else None)
+    else:
+        design = example(KITS[args.kit], corner if args.all_corners else None)
+    for name, data in ((library_name(lock), cards), (starter(lock), design.encode()),
                        ("process.json", (json.dumps(lock, indent=2, sort_keys=True)+"\n").encode())):
         with (dst/name).open("xb") as output:
             output.write(data)
@@ -259,7 +288,8 @@ def verify(args):
         raise ValueError(f"unexpected {other} for {dst}/process.json")
     cards, expected = resolve(name, lock.get("corner"), args.cache, all_corners=all_corners,
                               ngspice47=lock.get("compatibility") == "ngspice47",
-                              junctions=lock.get("junctions") is True)
+                              junctions=lock.get("junctions") is True, analog=lock.get("analog") is True,
+                              analog_only=lock.get("analog_only") is True)
     module = dst/"process.osdi"
     if args.local_build or args.module_sha256 or "module_sha256" in lock or module.exists() or module.is_symlink():
         from tools import pdk_module
@@ -290,13 +320,19 @@ def main():
     parser.add_argument("--osdi-solver", help=argparse.SUPPRESS)
     commands = parser.add_subparsers(dest="action", required=True)
     listing = commands.add_parser("list", help="show supported adapters and required engines", allow_abbrev=False)
-    make = commands.add_parser("init", help="write process cards, process.json and inverter.mi", allow_abbrev=False)
+    make = commands.add_parser("init", help="write process cards, process.json and a checked example", allow_abbrev=False)
     make.add_argument("kit", metavar="KIT", choices=[*KITS, "local"],
                       help="see mirch pdk list for adapters, or use local with --profile FILE")
     make.add_argument("directory", type=Path, help="new design directory")
     make.add_argument("--corner", help="initial process corner (default first listed)")
     make.add_argument("--ngspice47", action="store_true",
                       help="interpret FreePDK45 and bulk PTM version 4.0 as BSIM4v5, keeping last repeats")
+    devices = make.add_mutually_exclusive_group()
+    devices.add_argument("--analog-only", action="store_true",
+                         help="only SKY130 analog devices and settle.mi, no MOS catalog or BSIM4 needed")
+    devices.add_argument("--analog", action="store_true",
+                         help="add SKY130 junctions, PNP, sheet and contact resistors, "
+                              "interconnect and MIM capacitors and LL/HH/HL/LH corners")
     make.add_argument("--junctions", action="store_true",
                       help="add eight SKY130 standalone diode models with SI area and perimeter")
     make.add_argument("--all-corners", action="store_true",
@@ -342,6 +378,10 @@ def main():
     for sub in (listing, make, check, cells):
         sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     args, rest = parser.parse_known_args()
+    if args.action == "init" and args.analog_only and args.kit != "sky130":
+        parser.error("--analog-only requires sky130")
+    if args.action == "init" and args.analog and args.kit != "sky130":
+        parser.error("--analog requires sky130")
     if args.action == "init" and args.junctions and args.kit != "sky130":
         parser.error("--junctions requires sky130")
     if args.action == "init" and args.module_sha256 and not args.module:
@@ -369,6 +409,8 @@ def main():
     if args.action == "cells":
         from tools import pdk_cells
         process = verify(args)
+        if process.get("analog_only"):
+            raise ValueError("Standard cells require MOS cards. Use pdk init sky130 --analog.")
         kit = process["kit"]
         return pdk_cells.run(args, process, source_cache(kit, args.cache), KITS[kit].layout)
     if args.action == "list":
@@ -400,7 +442,7 @@ def main():
             import shlex
             osdi = args.kit in ("asap7", "sg13g2")
             solver = args.osdi_solver if osdi else args.bsim4_solver
-            if args.kit == "local":
+            if args.kit == "local" or args.analog_only:
                 solver = str(args.mirch)
             words = [solver or "mirch"]
             if "sampling" in lock:
@@ -413,7 +455,7 @@ def main():
                 print(f"Use a build with {lock['engine']}.")
             elif osdi and not (args.build_module or args.module):
                 print(f"Supply a trusted {lock['engine']} module or prepare a new design with --module or --build-module.")
-            words.extend(["run", str(args.directory/"inverter.mi")])
+            words.extend(["run", str(args.directory/starter(lock))])
             if os.name == "nt":
                 # PowerShell needs its call operator for a quoted executable.
                 print("& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in words))

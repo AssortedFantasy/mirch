@@ -1,0 +1,13 @@
+# A 240 um M1 wire with half its field capacitance at each end.
+components fab from "process.lib" section tt
+param length = 240um
+param width = 240nm
+net drive, near, far
+stim = V(drive, 0, pulse(0V, 1.8V, 500ps, 50ps, 50ps, 2ns, 5ns))
+source = R(drive, near, 50Ohm)
+wire = R(near, far, model=fab.sky130_fd_pr__res_generic_m1, l=length, w=width)
+head = C(near, 0, model=fab.mcm1f, l=length, w=width, scale=.5)
+tail = C(far, 0, model=fab.mcm1f, l=length, w=width, scale=.5)
+hold = fab.sky130_fd_pr__cap_mim_m3_1(c0=far,c1=0,w=20um,l=18um)
+step = tran(stop=1.5ns, maxstep=2ps, start=dc, temperature=298.15K)
+sample = at(step.v(far), 1025ps)

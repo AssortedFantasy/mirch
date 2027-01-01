@@ -47,6 +47,39 @@ To add standalone junctions, see [SKY130 junctions](../../docs/pdk.md#add-sky130
 The full five-corner extension adds 18 pinned inputs to the 87 used for MOS.
 A MOS-only initialization still reads the same files as before.
 
+## Wire settling
+
+The [analog project](../../docs/pdk.md#check-a-sky130-wire-and-mim-load)
+includes 21 sheet and contact resistor cards, 43 geometry capacitors,
+two diffusion wrappers with a bulk connection, a poly sheet, both
+`sky130_fd_pr__cap_mim_m3_*` cells, the four-terminal
+`sky130_fd_pr__pnp_05v5_W0p68L0p68` and nine level 3 junctions.
+The adapter checks the pinned include paths, resolves the deterministic
+coefficients and preserves the MIM metal and via resistances separately.
+It covers single cells without mismatch, optional additive resistance
+or wrapper multipliers. For poly, the source wrapper starts its resistor
+line with `S`. The generated cell implements the sheet equation, which
+the replay checks independently.
+
+```sh
+python3 tests/pdk/skyanalog.py out/mirch "$cache" --ngspice "$NGSPICE"
+```
+
+Use the all-corner source cache from the analog project. Add `--mos`
+to check an all-corner `--analog` cache with BSIM4. Without `--ngspice`
+the check still rebuilds offline, compares single and mixed sections,
+and computes the far-end voltage from the three RC poles averaged over
+the 50 ps input ramp. Across the five RC choices, the default transient
+agreed within 2 µV at 1.025 ns. At HH and 240 nm the width slope was
++1.52503 mV/nm and the MIM width slope was −17.0948 mV/µm. Each agreed
+within 3 ppm with a centered perturbation of the pole calculation.
+
+The ngspice 47 comparison covers 69 branches at two aspect ratios and
+−40, 27 and 125 °C across nine sections. The 3,726 DC and complex AC
+comparisons against the original library had a maximum relative error
+below 0.25 ppm, with zero capacitor DC current checked separately.
+This grid tests the selected biases. It does not bound errors elsewhere.
+
 ## Available geometry
 
 The five deterministic sections are `tt`, `ss`, `ff`, `sf` and `fs`.

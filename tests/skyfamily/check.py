@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from bench.pdk import ota, skyfamily as sky
+from bench.pdk import ota, skyanalog, skyfamily as sky
 
 
 def rejects(message, call, *args, **kwargs):
@@ -32,7 +32,11 @@ def test_manifest():
                     for corner in sky.CORNERS)
     optional.update(f'pr/cells/diode_{d}/sky130_fd_pr__diode_{d}.model.spice' for d in sky.JUNCTIONS)
     assert len(paths) == 87 and len(optional) == 18 and optional.isdisjoint(paths)
-    assert sorted(paths + list(optional)) == sorted(path for _, path in pins if path.startswith('pr/'))
+    analog = {path for corner in skyanalog.CORNERS for path in skyanalog.paths(corner)}
+    analog.add('pr/models/parasitics/sky130_fd_pr__model__parasitic__diode_ps2nw.model.spice')
+    analog -= set(paths) | optional
+    assert len(analog)==24 and len(skyanalog.CORNERS)==9
+    assert sorted(paths + list(optional | analog)) == sorted(path for _, path in pins if path.startswith('pr/'))
     assert sky.LOD not in sky._paths(sky.sky130.MODELS, ('tt',))
     rejects('corner', sky._paths, sky.DEVICES, ('fs', 'fs'))
     rejects('corner', sky._paths, sky.DEVICES, ('absent',))

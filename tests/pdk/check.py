@@ -83,6 +83,9 @@ with tempfile.TemporaryDirectory(prefix="pdk µ ") as tmp:
     # Abbreviations of the only network-enabled flag are forbidden.
     pdk("init", "gf180", "example", "--fet", "--cache", root, error="unrecognized arguments")
     pdk("init", "gf180", "example", "--junctions", error="requires sky130")
+    pdk("init", "gf180", "example", "--analog", error="requires sky130")
+    pdk("init", "local", "example", "--analog-only", error="requires sky130")
+    pdk("init", "sky130", "example", "--analog", "--analog-only", error="not allowed")
     pdk("init", "gf180", "example", "--build-module", "--cache", root, error="BSIM4")
     pdk("init", "asap7", "example", "--sources", root, error="requires --build-module")
     pdk("init", "asap7", "example", "--local-build", error="requires --build-module")

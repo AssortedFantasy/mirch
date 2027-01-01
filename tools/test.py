@@ -387,7 +387,7 @@ INPUTS = expand({
     "bench/noise/hidden.cir": "stability",
     "bench/sta/timing.py": "bench/sta",
     "bench/noise/filter.cir bench/noise/skew.cir": "noise noise_samples stability noise_reference",
-    "bench/pdk/skyhd.py bench/pdk/skyfamily.py": "pdk skyfamily",
+    "bench/pdk/skyhd.py bench/pdk/skyfamily.py bench/pdk/skyanalog.py": "pdk skyfamily",
     "bench/ports/rc_bus.py": "ports",
     "bench/rc/worker.py bench/rc/waveform.py": "bench/rc",
     "bench/session/study.py": "python session study paired",
