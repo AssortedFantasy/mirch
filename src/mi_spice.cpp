@@ -138,6 +138,14 @@ struct Wrappers {
             } else {
                 call.constructor = "BJT";
                 for (auto key : {"c","b","e"}) pin(key,in.name());
+                Cursor rest = in;
+                auto next = rest.name();
+                if (input::bipolar_substrate(rest,[&](const string& model) {
+                        return local_cards[def.name].contains(model) || source.library->contains(model);
+                    })) {
+                    pin("s",next);
+                    in = rest;
+                }
             }
             // A leading dot is private to the binder and denotes this
             // component library's own cards, including local shadowing.
@@ -154,7 +162,7 @@ struct Wrappers {
                 }
                 field(key,value,unit);
             };
-            if (tag=='d' && input::positional_area(in)) property("area",in.field_value());
+            if ((tag=='d' || tag=='q') && input::positional_area(in)) property("area",in.field_value());
             Fields fields(in);
             for (const auto& [key,value] : fields.items) property(key,value);
         } else {

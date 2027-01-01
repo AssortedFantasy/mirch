@@ -304,7 +304,7 @@ both the component path and model section, and reuses the same
   multiplies micrometres by `1u` itself, use `units(w=1um,l=1um)` with
   the default device scale.
 - Supported bodies use checked identifiers, local parameters and model
-  cards, MOS, D, three-terminal Q, simple R/C/L, DC V/I, linear E/G,
+  cards, MOS, D, three- or four-terminal Q, simple R/C/L, DC V/I, linear E/G,
   and X calls to other top-level definitions in the same library. A
   subcircuit declared inside another subcircuit cannot be called here.
   File-scope `.func` bodies see their library’s parameters, even when

@@ -203,6 +203,29 @@ R1 p 0 {{r}}
     assert math.isclose(row["results"]["i"]["derivatives"]["dut.w"], 250, rel_tol=1e-13), row
 
 
+def substrate(root):
+    # Only the four-terminal transistor sees the substrate AC drive.
+    # The third transistor has a positional area, not a substrate.
+    (root / "junctions.inc").write_text(""".model cell npn cjs=2p
+.subckt test c b e body n=3
+Q1 c b e body cell {n}
+Q2 c b e cell 2
+Q3 c b e cell area=4
+.ends
+""")
+    deck = root / "junction.mi"
+    deck.write_text("""components fab from "junctions.inc" spice
+net sub
+drive = V(sub,0,0V,ac=1V)
+part = fab.test(c=0,b=0,e=0,body=sub)
+ac1 = ac(freq=1MHz)
+coupling = mag(ac1.i(drive.p))
+""")
+    for args, area in [((),3), (("part.n=5",),5)]:
+        value = run(deck,*args)["results"]["coupling"]["value"]
+        assert math.isclose(value,math.tau*1e6*area*2e-12,rel_tol=1e-10), value
+
+
 def scaled_geometry(root):
     # The drain uses explicit physical fields, the source computes the same
     # diffusion from a 200 nm extension. A DC current alone can miss bad areas.
@@ -294,6 +317,7 @@ M1 d g 0 0 direct w={width_nm}n l=180n m={fingers}
 
 with tempfile.TemporaryDirectory() as folder:
     core(Path(folder))
+    substrate(Path(folder))
     unused(Path(folder))
     shadowed_function(Path(folder))
     wrapper_sensitivity(Path(folder))
