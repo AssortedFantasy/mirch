@@ -323,7 +323,7 @@ def main():
     gf.add_argument("input", type=Path, help="native deck with a literal .temp and GF180 X or D calls")
     from bench.gf180 import passives
     gf.add_argument("--mos", choices=passives.gf180.CORNERS, default="typical")
-    for key in ("res", "mim", "diode"):
+    for key in ("res", "mim", "moscap", "diode"):
         gf.add_argument("--"+key, choices=passives.CORNERS, default="typical")
     for sub in (make, check, cells, gf):
         sub.add_argument("--cache", type=Path, help="source directory (default $XDG_CACHE_HOME/mirch/KIT)")
@@ -363,7 +363,8 @@ def main():
         if args.json:
             parser.error("pdk gf180 emits a circuit and does not support --json")
         reader = passives.Passives(source_cache("gf180", args.cache))
-        print(reader.circuit(args.input.read_text(), mos=args.mos, res=args.res, mim=args.mim, diode=args.diode), end="")
+        print(reader.circuit(args.input.read_text(), mos=args.mos, res=args.res,
+                             mim=args.mim, moscap=args.moscap, diode=args.diode), end="")
         return
     if args.action == "cells":
         from tools import pdk_cells

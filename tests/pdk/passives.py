@@ -149,6 +149,28 @@ Dlocal a 0 nwp_3p3
         assert native.count('.model nwp_3p3') == 1
         close(json.loads(run('-', source=native))['results']['current']['value'], currents[0])
 
+        # The tanh part of C(v) is odd about the knee. Injecting
+        # area * corner * mean_C * (2*knee) must land at twice the
+        # knee even when the return plate moves by a volt.
+        for family, corner, scale, mean, target in (
+                ('nmoscap_3p3', 'ff', .9, .002003, 1.26),
+                ('pmoscap_3p3', 'ss', 1.1, .001998, -1.58)):
+            charge = 20e-6*5e-6*scale*mean*target
+            path.write_text(f""".temp 85
+Vref lo 0 pwl(0 2 1u 3)
+Xc hi lo {family} c_length=20u c_width=5u
+I1 lo hi pwl(0 0 1u {2*charge/1e-6})
+.tran to=1u init=given maxstep=5n rtol=1e-7 atol=1e-10
+.measure final v(hi,lo) at=1u
+.measure total i(Xc.C_moscap) integral
+.end
+""")
+            native = run('pdk', 'gf180', path, '--cache', cache, '--moscap', corner, '--mim', 'typical')
+            for method in ('bdf', 'trap', 'sdirk2'):
+                result = json.loads(run('-', 'tran.method='+method, source=native))['results']
+                assert abs(result['final']['value']-target) < 2e-7, (method, result)
+                assert math.isclose(result['total']['value'], charge, rel_tol=5e-7), (method, result)
+
         base = """.temp 85
 Vlo lo 0 2
 Xc hi lo mim_1p5fF c_length=20u c_width=20u

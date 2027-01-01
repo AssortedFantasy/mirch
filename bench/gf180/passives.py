@@ -14,6 +14,8 @@ POLY = ('ppolyf_u_1k', 'ppolyf_u_2k', 'ppolyf_u_1k_6p0', 'ppolyf_u_2k_6p0',
 DIFFUSION = ('nplus_u', 'pplus_u', 'nplus_s', 'pplus_s', 'nwell')
 METAL = ('rm1', 'rm2', 'rm3', 'tm6k', 'tm9k', 'tm11k', 'tm30k')
 MIM = ('mim_1p5ff', 'mim_1p0ff', 'mim_2p0ff')
+MOSCAP = tuple(f'{polarity}moscap_{rail}{body}' for polarity in 'np'
+               for rail in ('3p3', '6p0') for body in ('', '_b'))
 
 
 def section(lines, dependencies, params):
@@ -149,6 +151,28 @@ def capacitor(lines, p, family, bias_v, native):
     return result
 
 
+def mos_capacitor(lines, p, family, bias_v, native):
+    head, *params, device = wrapper(lines, family)
+    require(assignments(head, f'.subckt {family} 1 2') ==
+            dict(c_length='l', c_width='w', dtemp='0'), 'MOS capacitor defaults')
+    section(params, [], p)
+    factor = family + '_corner'
+    law = f"'{factor}*c_length*c_width*(cvar1+cvar2*tanh(cvar3*v(1,2)+cvar4))'"
+    require(assignments(device, 'c_moscap 1 2') == dict(c=law, dtemp='dtemp'), 'MOS capacitor law')
+    scale = p[factor] * p['c_length'] * p['c_width']
+    a, b, k, shift = (p[f'cvar{i}'] for i in range(1, 5))
+    require(a > abs(b) and k != 0, 'invalid MOS capacitor slope')
+    # dQ/dV = scale*(a + b*tanh(k*V + shift)). Integrating from 0
+    # avoids V*C(V)'s spurious V*dC/dV term. Softplus keeps both
+    # tails finite even on Newton trial voltages far outside the rails.
+    floor, step = scale*(a-b), scale*b/k
+    q = (f'{floor}*x+({step})*(softplus(({2*k})*x+({2*shift}))'
+         f'-softplus({2*shift}))')
+    native.append(f'C_moscap a b Q={{{q}}}')
+    return dict(family=family, length_m=p['c_length'], width_m=p['c_width'],
+                total_F=scale*(a+b*math.tanh(k*bias_v+shift)))
+
+
 def dimension(token):
     scale = {'m': 1e-3, 'u': 1e-6, 'n': 1e-9, 'p': 1e-12}
     if token[-1] in scale:
@@ -214,13 +238,19 @@ class Passives:
     def device(self, family, corner, length_m, width_m, *, temp_c=25, bias_v=0, substrate='0', into=None):
         native = [] if into is None else into
         family = family.lower()
-        require(family in POLY + DIFFUSION + METAL + MIM, f'unknown GF180 passive {family}')
+        require(family in POLY + DIFFUSION + METAL + MIM + MOSCAP, f'unknown GF180 passive {family}')
         require(corner in CORNERS, f'choose passive corner from {CORNERS}')
         require(all(math.isfinite(x) and x > 0 for x in (length_m, width_m)), 'invalid passive dimensions')
         require(math.isfinite(temp_c) and temp_c > -273.15 and math.isfinite(bias_v), 'invalid conditions')
         p = dict(temper=temp_c, dtemp=0, s=1, sw_stat_global=0, sw_stat_mismatch=0,
                  res_mc_skew=float(self.defaults['res_mc_skew']))
-        if family in MIM:
+        if family in MOSCAP:
+            name = 'moscap_' + corner
+            section(self.sections[name], ['moscap'], p)
+            p.update(c_length=length_m, c_width=width_m)
+            result = mos_capacitor(self.sections['moscap'], p, family, bias_v, native)
+            values = [result['total_F']]
+        elif family in MIM:
             name = 'mimcap_' + corner
             section(self.sections[name], ['mim_cap'], p)
             p.update(c_length=length_m, c_width=width_m)
@@ -244,9 +274,10 @@ class Passives:
         c = self.device('mim_1p5ff', mim, c_length_m, c_width_m, temp_c=temp_c, bias_v=bias_v)
         return dict(analysis=analysis, temp_c=temp_c, bias_V=bias_v, resistor=r, capacitor=c)
 
-    def circuit(self, source, *, mos='typical', res='typical', mim='typical', diode='typical'):
+    def circuit(self, source, *, mos='typical', res='typical', mim='typical', diode='typical',
+                moscap='typical'):
         """Resolve literal GF180 X calls. Preserve external pins, hierarchy and user analyses."""
-        require(mos in gf180.CORNERS and {res,mim,diode} <= set(CORNERS), 'unknown corner')
+        require(mos in gf180.CORNERS and {res,mim,diode,moscap} <= set(CORNERS), 'unknown corner')
         lines = source.splitlines()
         temperatures = [i for i, s in enumerate(lines) if s.lower().split()[:1] == ['.temp']]
         require(len(temperatures) == 1, 'supply one literal .temp in C')
@@ -254,7 +285,7 @@ class Passives:
         _, literal = lines[index].split()
         temp = float(literal)
         require(math.isfinite(temp) and temp > -273.15, 'invalid .temp')
-        headers = [f'* GF180MCU {gf180.REVISION} res_{res} mimcap_{mim} diode_{diode} at {temp} C']
+        headers = [f'* GF180MCU {gf180.REVISION} res_{res} mimcap_{mim} moscap_{moscap} diode_{diode} at {temp} C']
         selected = set()
         visible = declarations(lines)
         used_mos = other_thermal = False
@@ -276,12 +307,12 @@ class Passives:
             parts = re.split(r'\s+(?=\w+\s*=)', line.strip(), maxsplit=1)
             name, *pins, family = parts[0].split()
             family = family.lower()
-            if (family not in POLY + DIFFUSION + METAL + MIM + gf180.DEVICES
+            if (family not in POLY + DIFFUSION + METAL + MIM + MOSCAP + gf180.DEVICES
                     or any(('.subckt', family) in scope for scope in visible[i])):
                 other_thermal = True
                 continue
             args = fields(parts[1].lower()) if len(parts) == 2 else {}
-            prefix = 'c_' if family in MIM else 'r_'
+            prefix = 'c_' if family in MIM + MOSCAP else 'r_'
             fet = family in gf180.DEVICES
             w, l = ('w', 'l') if fet else (prefix+'width', prefix+'length')
             require(set(args) == {w, l}, f'{name} requires only literal {w} and {l}')
@@ -296,16 +327,16 @@ class Passives:
                 layout = ' '.join(f'{k}={v}' for k, v in gf180.LAYOUT.items())
                 headers.append(f'M0 {ports} {family} w={width} l={length} {layout}')
             else:
-                v = self.device(family, mim if family in MIM else res, length, width,
-                                temp_c=temp, into=headers)
-                other_thermal |= family not in MIM or 'leak_nominal_ohm' in v
+                corner = moscap if family in MOSCAP else mim if family in MIM else res
+                v = self.device(family, corner, length, width, temp_c=temp, into=headers)
+                other_thermal |= family not in MIM + MOSCAP or 'leak_nominal_ohm' in v
             headers.append(f'.ends {cell}')
             lines[i] = ' '.join([name, *pins, cell])
         require(len(headers) > 1, 'no GF180 X devices or D models found')
         if used_mos:
             headers.append(gf180.library(self.root, mos))
         elif not other_thermal:
-            # A pure nonlinear MIM has already consumed .temp.
+            # Pure capacitive wrappers have already consumed .temp.
             # Leave ambient intact whenever an R or junction remains.
             lines[index] = '* evaluated ' + lines[index]
         return '\n'.join(headers + lines) + '\n'

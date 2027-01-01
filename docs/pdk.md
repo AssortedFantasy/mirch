@@ -119,12 +119,13 @@ and sf. Passives and `--diode` allow ff and ss.
 Xwire in mid rm1 r_length=2000u r_width=.5u
 Xpoly mid rc bulk ppolyf_u_1k r_length=20u r_width=1u
 Xcap rc ref mim_1p5fF c_length=30u c_width=40u
+Xtune rc ref nmoscap_3p3 c_length=20u c_width=5u
 Xn out rc 0 0 nmos_3p3 w=1.2u l=280n
 ```
 
 Select junctions by their model name, for example
 `D1 pad vss np_3p3 area=6p pj=10u`. Use `--diode ss` independently
-of `--res`, `--mim` and `--mos`. The [device grid](../bench/gf180/README.md#device-grid)
+of `--res`, `--mim`, `--moscap` and `--mos`. The [device grid](../bench/gf180/README.md#device-grid)
 covers these families alongside the five BSIM4 MOS families below.
 
 | Device | Supported names |
@@ -133,7 +134,13 @@ covers these families alongside the five BSIM4 MOS families below.
 | Three-terminal diffusion and well | `nplus_u`, `pplus_u`, `nplus_s`, `pplus_s`, `nwell` |
 | Metal | `rm1`, `rm2`, `rm3`, `tm6k`, `tm9k`, `tm11k`, `tm30k` |
 | MIM | `mim_1p0fF`, `mim_1p5fF`, `mim_2p0fF` |
+| MOS capacitor | `nmoscap_3p3`, `pmoscap_3p3`, `nmoscap_6p0`, `pmoscap_6p0` and their `_b` variants |
 | Level 3 junction | `np_3p3`, `pn_3p3`, `np_6p0`, `pn_6p0`, `nwp_6p0`, `dnwpw`, `dnwps`, `sc_diode` |
+
+MOS capacitor voltage is the first plate relative to the second. Mirch integrates
+the instantaneous capacitance from 0 V to obtain [stored charge](devices.md#nonlinear-charge-and-flux).
+Select `--moscap ff` for 0.9× or `--moscap ss` for 1.1× nominal capacitance.
+These two-terminal wrappers work with the core binary.
 
 The third terminal retains the substrate capacitance or junctions. Separate
 contacts keep their own temperature response. The MIM uses

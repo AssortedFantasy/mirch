@@ -11,22 +11,22 @@ from tempfile import TemporaryDirectory
 
 import gf180
 from gf180 import require
-from passives import Passives, CORNERS, POLY, DIFFUSION, METAL, MIM
+from passives import Passives, CORNERS, POLY, DIFFUSION, METAL, MIM, MOSCAP
 
 DIODES = ('np_3p3', 'pn_3p3', 'np_6p0', 'pn_6p0', 'nwp_6p0', 'dnwpw', 'dnwps', 'sc_diode')
-FAMILIES = POLY + DIFFUSION + METAL + MIM + DIODES
+FAMILIES = POLY + DIFFUSION + METAL + MIM + MOSCAP + DIODES
 CASES = [(.52, 5, 5), (.60, 10, 3), (-.5, 12, 12), (-1.5, 1, 3)]
 
 
 def circuit(temp, voltage, length, width):
     rows = [f'.temp {temp}']
     for i, family in enumerate(FAMILIES):
-        rows.append(f'V{i} n{i} 0 {voltage if family in DIODES else .15} ac 1')
+        rows.append(f'V{i} n{i} 0 {voltage if family in DIODES + MOSCAP else .15} ac 1')
         if family in DIODES:
             rows.append(f'D{i} n{i} 0 {family} area=6p pj=10u')
         else:
             sub = '0 ' if family in POLY+DIFFUSION else ''
-            size = f'c_length={length}u c_width={width}u' if family in MIM else 'r_length=20u r_width=1u'
+            size = f'c_length={length}u c_width={width}u' if family in MIM + MOSCAP else 'r_length=20u r_width=1u'
             rows.append(f'X{i} n{i} 0 {sub}{family} {size}')
     return '\n'.join(rows)+'\n'
 
@@ -52,6 +52,7 @@ def reference(work, exe, source, corner):
 .param sw_stat_global=0 sw_stat_mismatch=0
 .lib 'sm141064.ngspice' res_{corner}
 .lib 'sm141064.ngspice' mimcap_{corner}
+.lib 'sm141064.ngspice' moscap_{corner}
 .lib 'sm141064.ngspice' diode_{corner}
 {source}
 .options gmin=1e-24 abstol=1e-21 vntol=1e-11 reltol=1e-9
@@ -157,6 +158,12 @@ def check(reader, family, corner, temp, case, measured, ref):
         reference_i, reference_y = junction(card,temp,v,cubic=True)
         match(ref[0],reference_i,3e-5,2e-17)
         match(abs(complex(*ref[1:])-reference_y),0,0,3e-5*abs(reference_y))
+    elif family in MOSCAP:
+        cv = reader.device(family, corner, l*1e-6, w*1e-6, bias_v=v, temp_c=temp)
+        match(measured[0], 0, 0)
+        match(measured[1], 0, 0)
+        match(measured[2], -math.tau*1e6*cv['total_F'], 1e-12)
+        match(measured[2], ref[2], 1e-9)
     elif family in MIM:
         # The reference adds an artificial conductance. Check the
         # capacitor's quadrature and independently bound physical leakage.
@@ -196,7 +203,7 @@ def sweep(args, work):
         for temp in (-40,25,125):
             for case in CASES:
                 source = circuit(temp,*case)
-                measured = simulate(args.mirch,reader.circuit(source,res=corner,mim=corner,diode=corner))
+                measured = simulate(args.mirch,reader.circuit(source,res=corner,mim=corner,moscap=corner,diode=corner))
                 library.write_bytes(raw)
                 original = reference(work,args.ngspice,source,corner)
                 library.write_bytes(reordered)
@@ -208,7 +215,7 @@ def sweep(args, work):
                                         mirch=measured[i],unmodified=original[i],reordered=control[i]))
     return dict(files=gf180.DIGESTS,reordered_sha256=sha256(reordered).hexdigest(),
                 binaries={key:sha256(getattr(args,key).read_bytes()).hexdigest() for key in ('mirch','ngspice')},
-                stimulus=['diode_V','mim_length_um','mim_width_um'],columns=['dc_A','real_S','imag_S'],rows=records)
+                stimulus=['diode_moscap_V','cap_length_um','cap_width_um'],columns=['dc_A','real_S','imag_S'],rows=records)
 
 
 if __name__=='__main__':

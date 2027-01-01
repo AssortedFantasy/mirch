@@ -1,4 +1,4 @@
-# GF180MCU MOS families, resistors and MIM capacitors
+# GF180MCU transistors, junctions, resistors and capacitors
 
 Start with a [biased transient receiver](#does-the-receiver-switch-by-17-ns) or
 [screen the filter at independent MOS and passive corners](FILTER.md).
@@ -91,9 +91,9 @@ python3 bench/gf180/devices.py "$cache" --mirch out/mirch \
     --ngspice "$NGSPICE" --report out/gf180-devices.json
 ```
 
-All 1,152 operating points passed the checks in [devices.py](devices.py).
-Each of 32 device families runs at typical, FF and SS at −40, 25 and 125 °C
-with four bias and MIM dimension combinations. The report retains DC and
+All 1,440 operating points passed the checks in [devices.py](devices.py).
+Each of 40 device families runs at typical, FF and SS at −40, 25 and 125 °C
+with four bias and capacitor dimension combinations. The report retains DC and
 complex AC source currents for both simulators, including disagreements.
 
 * At 25 °C typical, the 20 × 1 µm `ppolyf_u_1k` should have about twenty
@@ -106,6 +106,13 @@ complex AC source currents for both simulators, including disagreements.
   differential admittance predict each result separately. Mirch retains
   the exponential law. The reference uses a cubic reverse continuation
   and different thermal constants.
+* For all eight MOS capacitors, compare AC susceptance with the original
+  wrapper and the slope of the charge law. [The transient test](../../tests/pdk/passives.py)
+  checks a separate prediction. A sweep from zero to twice the knee voltage
+  integrates the odd part of the capacitance curve to zero. On a 20 × 5 µm
+  `nmoscap_3p3` at FF, injecting 227.1402 fC should give 1.26 V across
+  the plates even when the return moves by 1 V. BDF, trap and SDIRK2
+  reached that endpoint and the opposite-polarity PMOS target within 0.2 µV.
 * For MIM, compare the quadrature current to the original wrapper.
   Check DC leakage and the real admittance independently of the
   reference's extra numerical conductance.
