@@ -182,16 +182,25 @@ base_im = imag(small.i(Vb))
 sub_im = imag(small.i(Vs))
 """
 fields = "is=200aA, bf=145, rb=31Ohm, re=1Ohm, rc=4Ohm, cjs=2pF, tf=10ps, xtb=1.2"
-reference = json.loads(subprocess.check_output([sys.argv[1], "-"], input=native, text=True))["results"]
-with TemporaryDirectory() as tmp:
-    card = Path(tmp) / "cards.cir"
-    card.write_text(next(s for s in native.splitlines() if s.startswith(".model")) + "\n")
-    for text in (f"gain = NPN({fields})\n" + device,
-                 device.replace("BJT(", "NPN(").replace("model=gain", fields),
-                 f'models kit from "{card}"\n' + device.replace("model=gain", "model=kit.gain")):
-        result = run(text)
-        for name, entry in reference.items():
-            close(result[name], entry["value"])
+for suffix, typed in [
+    ("", ""),
+    (" rbm=3 irb=1u tbf1=0 tre1=.002 trm2=1e-6",
+     ", rbm=3Ohm, irb=1uA, tbf1=0[1/K], tre1=.002[1/K], trm2=1e-6[1/K^2]"),
+]:
+    raw = native.replace("xtb=1.2)", "xtb=1.2"+suffix+")")
+    checked = fields+typed
+    reference = json.loads(subprocess.check_output([sys.argv[1], "-"], input=raw, text=True))["results"]
+    with TemporaryDirectory() as tmp:
+        card = Path(tmp) / "cards.cir"
+        card.write_text(next(s for s in raw.splitlines() if s.startswith(".model")) + "\n")
+        for text in (f"gain = NPN({checked})\n" + device,
+                     device.replace("BJT(", "NPN(").replace("model=gain", checked),
+                     f'models kit from "{card}"\n' + device.replace("model=gain", "model=kit.gain")):
+            result = run(text)
+            for name, entry in reference.items():
+                close(result[name], entry["value"])
+for bad in ("rbm=1A", "irb=1Ohm", "tbf1=1K", "tnf2=1[1/K]", "tvjc=1V"):
+    run(diode_pair.replace("br=5",bad), error="E_UNIT")
 
 
 # AC side analyses have the same checked bindings as ordinary solves.

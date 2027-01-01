@@ -2,6 +2,7 @@
 #include "vswitch.hpp"
 #include "stamp.hpp"
 #include "bipolar_input.hpp"
+#include "bipolar.hpp"
 #include "cascade_input.hpp"
 #include "compiled_plan.hpp"
 #include "physics_models.hpp"
@@ -1971,6 +1972,7 @@ struct Binding : CardBinding {
             d.model = card->second;
             d.value = instance_area(in,key);
             has_bipolar = true;
+            has_physics |= d.model.bipolar->variable_base();
             break;
         }
         case 'd': case 'm': {

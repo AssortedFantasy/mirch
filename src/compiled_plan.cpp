@@ -6,7 +6,7 @@
 #include "dc.hpp"
 #include "dc_balance.hpp"
 #include "magnetics.hpp"
-#include "bipolar.hpp"
+#include "bipolar_base.hpp"
 #include "diode.hpp"
 #include "device_plan.hpp"
 #include "private_nodes.hpp"
@@ -1541,6 +1541,9 @@ void stamp_physics_device(const Device& d, double temp_c, const Vec& x, double t
         int port = kernel.live_var_to_port[lv];
         double v = get(x,pins[port]);
         if (parent >= 0 && pins[port] == parent) v = x[d.physics_start];
+        // A base contact senses both junctions relative to the same
+        // intrinsic base. Shift the whole device to that reference.
+        else if (wide && spreading_contact(d)) v = wide->drop(pins[port],pins[1]);
         // Each V(a,b) occupies its own consecutive port pair. Take
         // differences before rounding. Preserve branch current inputs.
         else if (wide && &model != &thermal_case_model() && !model.ports[port].is_branch &&
@@ -1563,10 +1566,10 @@ void stamp_physics_device(const Device& d, double temp_c, const Vec& x, double t
     for (const auto& o : kernel.out_f) {
         int r = pins[o.row];
         double v = read_out(o);
-        // Both forms of BehaviorLaw stamp a single branch on ports
-        // 0 and 1. Keep that flow paired so a current internal to a
+        // A behavioral law or a base contact stamps a single branch
+        // on ports 0 and 1. Keep that flow paired so a current internal to a
         // contact group never enters its external sum or scale.
-        if (s.balance && data->behavior && o.row < 2) {
+        if (s.balance && (data->behavior || spreading_contact(d)) && o.row < 2) {
             if (o.row == 0) flow_current(s.f,currents,s.balance,pins[0],pins[1],v);
             continue;
         }

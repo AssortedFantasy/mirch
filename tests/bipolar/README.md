@@ -107,14 +107,14 @@ same terminal currents, charges and derivatives. Use `init=op` or
 | --- | --- |
 | Transport, leakage and gain | IS, BF, BR, NF, NR, ISE, NE, ISC, NC |
 | Early effect and high injection | VAF, VAR, IKF, IKR, NKF |
-| Constant series resistances | RC, RB, RE |
+| Series resistances and base spreading | RC, RB, RE, RBM, IRB |
 | Depletion charge | CJE, VJE, MJE, CJC, VJC, MJC, FC |
 | Diffusion charge | TF, XTF, VTF, ITF, TR |
 | Substrate | SUBS, ISS, NS, CJS, VJS, MJS |
 | [Base flicker noise](../../bench/noise/README.md#semiconductor-sources) | KF, AF |
 | Temperature | TNOM (alias TREF), EG, XTI, XTB, TLEV and deck `.temp` in °C |
 | Linear junction temperature shifts | TLEVC=1, CTE, CTC, CTS, TVJE, TVJC, TVJS |
-| First and second order coefficients | TBF, TBR, TNF, TNR, TNE, TNC, TNS, TVAF, TVAR, TIKF, TIKR, TRB, TRE, TRC, TTF, TTR, TITF, TMJE, TMJC, TMJS with suffix `1` or `2` |
+| First and second order coefficients | TBF, TBR, TNF, TNR, TNE, TNC, TNS, TVAF, TVAR, TIKF, TIKR, TRB, TRM, TIRB, TRE, TRC, TTF, TTR, TITF, TMJE, TMJC, TMJS with suffix `1` or `2` |
 
 For ΔT in kelvin from TNOM, `tre1=.002 tre2=1e-6` multiplies RE by
 `1 + .002 ΔT + 1e−6 ΔT²`. Use inverse kelvin and inverse kelvin squared in
@@ -127,7 +127,7 @@ TLEVC=1 scales each zero-bias capacitance by `1 + CT* ΔT` and subtracts
 from the original card, including the contact network.
 
 [The card](../../src/bipolar.hpp) lists defaults. [Binding](../../src/bipolar_input.cpp)
-creates ordinary resistor branches at intrinsic terminals and applies
+creates contact branches at intrinsic terminals and applies
 temperature corrections. Vertical substrate (`subs=1`) connects to the
 internal collector and lateral (`subs=-1`) to the internal base. These
 are the defaults for NPN and PNP respectively. A device area multiplier
@@ -136,6 +136,27 @@ series resistances. In particular, doubling area models two identical
 parallel devices even in reverse operation. ngspice 47's default shared
 IS path can scale the reverse saturation current twice for nonunit area.
 The cross-simulator fixtures therefore use area one.
+
+RB alone gives a fixed base resistance. With RBM below RB, the excess
+resistance above RBM scales with inverse normalized base charge. Positive
+IRB selects the distributed current-crowding law instead. Its argument is
+the intrinsic base current per unit area divided by IRB. TRB, TRM and TIRB
+adjust the three quantities independently. If both RBM and TRM are omitted,
+the minimum tracks RB. Mirch rejects RBM above RB at the applied temperature.
+
+The [contact](../../src/bipolar_base.cpp) senses both intrinsic junctions.
+AC includes the resulting change in resistance with bias. Freezing resistance
+at the DC point can give a different gain. Johnson noise uses the conductance
+at fixed intrinsic bias and honors `--kelvin` and `--mute-noise 'r(Q1.b)'`.
+[Terminal checks](spreading.py) compare the voltage, differential resistance,
+thermal noise and small-signal gain derivatives against independent predictions.
+
+A current source driving a cold base through a contact can have almost
+zero initial junction conductance. After a failed start, the DC solver
+estimates the forward voltage from the net injected current and translates
+the free voltage-source tree. It preserves the imposed voltage differences.
+Only the full device equations decide acceptance. At −40 °C the [quarter-area
+test](spreading.py) with 1.25 mA base current predicts 1.097157969 V.
 
 For extreme temperatures, the [storage tests](check.py) include a synthetic
 range check from Zepto Z3-11. At −258 °C and TNOM=27 °C the IS multiplier
@@ -147,7 +168,7 @@ checks arithmetic only. The model has no cryogenic calibration.
 
 [The evaluator](../../src/bipolar.cpp) uses a continuous cubic reverse tail
 below −3 emission voltages and the thermal constants of ngspice 47.
-Excess phase, current-dependent base resistance, split external-base
+Excess phase, split external-base
 capacitance, quasi-saturation extensions and breakdown
 are unsupported. Unrecognized model options are errors. See the
 [ngspice model description](https://ngspice.sourceforge.io/docs/ngspice-html-manual/manual.xhtml#magicparlabel-9009)

@@ -585,6 +585,10 @@ Use lowercase [native field names](../tests/bipolar/README.md#what-the-device-su
 on checked cards. Leakage and knee currents take A, junction and Early
 voltages take V, series resistances take Ohm, capacitances take F, and
 transit times take s. Use V for `eg` as for a diode, and K for `tnom`.
+Use A for `irb` and Ohm for `rbm`. The linear junction terms `cte`,
+`ctc` and `cts` take `[1/K]` and `tvje`, `tvjc` and `tvjs` take `[V/K]`.
+First and second order temperature coefficients such as `tbf1` and
+`tbf2` take `[1/K]` and `[1/K^2]` respectively.
 Remaining fields are dimensionless. `gain.rb=40Ohm` edits the shared
 card. `q.area=1` edits just one device. Probe external terminals with
 `dc.v(q.b, q.e)`. Sense collector current with a series 0 V source.

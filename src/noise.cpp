@@ -1,3 +1,4 @@
+#include "bipolar_base.hpp"
 #include "noise.hpp"
 #include "noise_devices.hpp"
 #include "junction_diode.hpp"
@@ -183,24 +184,31 @@ struct Sources {
             case Kind::C: case Kind::L: case Kind::G: case Kind::E:
             case Kind::F: case Kind::H: case Kind::K:
                 break; // ideal storage and noiseless controlled sources
+            case Kind::Physics:
+                if (!spreading_contact(d)) {
+                    modeled.push_back(&d);
+                    break;
+                }
+                [[fallthrough]];
             case Kind::R: {
                 if (!mute.empty() && mute.erase(req.key(d.name))) break;
                 if (d.model.noiseless) break;
                 if (!(d.value > 0 && std::isfinite(d.value)))
                     throw Error("E_NOISE", d.name + " needs positive finite resistance");
-                if (!source_key.empty() && req.key(d.name)==source_key) {
+                if (d.kind==Kind::R && !source_key.empty() && req.key(d.name)==source_key) {
                     source=&d;
                     source_index=thermal.size();
                 }
                 if (d.model.basic().noise.kf) modeled.push_back(&d);
                 double kelvin = req.resistor_kelvin.value_or(d.model.basic().passive.celsius(c.opt.temp_c)+273.15);
                 if (kelvin != report.resistor_kelvin) report.local_kelvin.emplace_back(d.name, kelvin);
-                thermal.push_back({&d, 4*1.380649e-23L*kelvin/d.value});
+                // A spreading contact's conductance is known only at bias.
+                thermal.push_back({&d, 4*1.380649e-23L*kelvin/(d.kind==Kind::R ? d.value : 1.)});
                 report.sources.push_back(d.name);
                 break;
             }
             case Kind::D: case Kind::NMOS: case Kind::PMOS: case Kind::NPN: case Kind::PNP:
-            case Kind::OSDI: case Kind::Physics:
+            case Kind::OSDI:
                 modeled.push_back(&d);
                 break;
             default:
@@ -235,6 +243,10 @@ struct Sources {
         extra = req.injections;
         report.device_kelvin = c.opt.temp_c + 273.15;
         std::set<string> laws;
+        for (auto& t : thermal) if (spreading_contact(*t.device)) {
+            t.psd *= spreading_conductance(*t.device,bias,wide);
+            laws.insert("bjt_base_thermal");
+        }
         std::unordered_set<const Device*> observed;
         for (const auto& q : req.observations.empty() ? c.queries : req.observations)
             if (q.device_current >= 0) observed.insert(&c.devices[q.device_current]);

@@ -1,3 +1,4 @@
+#include "bipolar_base.hpp"
 #include "shooting_noise.hpp"
 #include "shooting_krylov.hpp"
 
@@ -183,7 +184,8 @@ public:
                 if (d.model.level==1) break;
                 [[fallthrough]];
             default:
-                if (junction_diode(d) || continuous_switch(d) || (d.physics && d.physics->model==&jfet_model())) break;
+                if (junction_diode(d) || continuous_switch(d) || spreading_contact(d) ||
+                    (d.physics && d.physics->model==&jfet_model())) break;
                 if (voltage_cap(d) || (d.physics && d.physics->behavior)) continue;
                 throw Error("E_PSS", d.name + " has no supported periodic noise law.");
             }

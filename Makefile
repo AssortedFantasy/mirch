@@ -235,14 +235,14 @@ check-models: out/mirch-models out/check-model-cards
 	@python3 tests/prebias/compact.py $< "$(OSDI)" "$(NGSPICE)"
 out/check-osdi: models/osdi/device.cpp out/osdi/osdi.o
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(SINGLE_DEPS) -UNDEBUG -DMIRCH_OSDI -pthread -I"$(NGSOURCE)/src/osdi" $(filter %.cpp %.o %.a,$^) $(LDFLAGS) $(LDLIBS) -o $@
-out/osdi-plan-test: models/osdi/plan_test.cpp out/osdi/osdi.o out/osdi/source.o out/osdi/device.o out/osdi/bipolar.o out/osdi/junction_diode.o out/osdi/compiled_plan.o out/osdi/physics_ir.o out/osdi/physics_models.o out/osdi/vswitch.o out/osdi/physics_simd.o
+out/osdi-plan-test: models/osdi/plan_test.cpp out/osdi/osdi.o out/osdi/source.o out/osdi/device.o out/osdi/bipolar.o out/osdi/bipolar_base.o out/osdi/junction_diode.o out/osdi/compiled_plan.o out/osdi/physics_ir.o out/osdi/physics_models.o out/osdi/vswitch.o out/osdi/physics_simd.o
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(SINGLE_DEPS) -pthread -UNDEBUG -DMIRCH_OSDI $(LDFLAGS) $(filter %.cpp %.o %.a,$^) $(LDLIBS) -o $@
 check-osdi: out/mirch-osdi out/check-osdi out/osdi-plan-test
 	@out/check-osdi "$(OSDI)"
 	@out/osdi-plan-test "$(OSDI)"
 	@python3 models/osdi/plan.py $< "$(OSDI)"
 	@python3 models/osdi/check.py $< "$(OSDI)" "$(NGSPICE)" "$(XYCE)"
-out/bsim-plan-test: models/bsim4/plan_test.cpp out/bsim/bsim.o out/bsim/source.o out/bsim/device.o out/bsim/bipolar.o out/bsim/junction_diode.o out/bsim/compiled_plan.o out/bsim/physics_ir.o out/bsim/physics_models.o out/bsim/vswitch.o out/bsim/physics_simd.o out/bsim4.a
+out/bsim-plan-test: models/bsim4/plan_test.cpp out/bsim/bsim.o out/bsim/source.o out/bsim/device.o out/bsim/bipolar.o out/bsim/bipolar_base.o out/bsim/junction_diode.o out/bsim/compiled_plan.o out/bsim/physics_ir.o out/bsim/physics_models.o out/bsim/vswitch.o out/bsim/physics_simd.o out/bsim4.a
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(SINGLE_DEPS) -pthread -UNDEBUG -DMIRCH_BSIM4 $(LDFLAGS) $(filter %.cpp %.o %.a,$^) $(LDLIBS) -lm -o $@
 check-bsim4: out/mirch-bsim4 out/bsim-plan-test
 	@out/bsim-plan-test

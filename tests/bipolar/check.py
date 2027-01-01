@@ -6,6 +6,8 @@ import math
 from pathlib import Path
 import subprocess
 
+import spreading
+
 
 # Both base junctions see v. Between the high and low crossings the pull
 # current is fixed, so the pulse edge and initial history disappear.
@@ -228,6 +230,7 @@ Q1 c b 0 sub cell area=3
 
 def main(exe, report):
     temperature_laws(exe)
+    spreading.check(exe)
     area_scale(exe)
     check_transit_range(exe)
     check_temperature_range(exe)

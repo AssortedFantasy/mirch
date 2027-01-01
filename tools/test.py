@@ -171,7 +171,7 @@ COMPONENTS = {
     "parameter_arithmetic": "calculator parser hierarchy session model_scope",
     "behavior_events": "behavior switch corner transient",
     "bias bias_cli": "bias drain prebias cli/gradients/ac",
-    "bipolar bipolar_input": "bipolar prebias cli/gradients/ac",
+    "bipolar bipolar_base bipolar_input": "bipolar prebias cli/gradients/ac",
     "bipolar_drive": "bipolar bdf transient pss",
     "behavioral_rc": "behavior bdf transient",
     "driven_overdrive": "switch magnetics bdf",

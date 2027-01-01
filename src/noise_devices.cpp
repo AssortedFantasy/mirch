@@ -1,7 +1,7 @@
 #include "junction_diode.hpp"
 #include "noise_devices.hpp"
 #include "compact_noise.hpp"
-#include "bipolar.hpp"
+#include "bipolar_base.hpp"
 #include "diode.hpp"
 #include "level1_bias.hpp"
 #include "physics_models.hpp"
@@ -105,6 +105,20 @@ struct Generator {
 };
 } // namespace
 
+double spreading_conductance(const Device& d, const Vec& bias, const DCNodes* wide) {
+    // Hold the intrinsic bias fixed. The derivative with respect to
+    // the external base alone is the dissipative conductance.
+    Vec x, gradient;
+    int b = d.pin[1];
+    for (int pin : d.pin)
+        x.push_back(wide ? wide->drop(pin,b) : get(bias,pin)-get(bias,b));
+    cached_adjoint_kernel(*d.physics->model).evaluate(x,0,d.physics->params,
+        {1,0,0,0},{0,0,0,0},&gradient,nullptr,nullptr,nullptr);
+    if (!(gradient[0] > 0 && std::isfinite(gradient[0])))
+        throw Error("E_NOISE_MODEL", d.name+" invalid base conductance");
+    return gradient[0];
+}
+
 vector<CurrentNoise> device_noise(const Device& d, const Vec& bias, const DCNodes* wide,
                                   double temp_c, [[maybe_unused]] double first_hz, string& law,
                                   JunctionShot shot) {
@@ -138,6 +152,9 @@ vector<CurrentNoise> device_noise(const Device& d, const Vec& bias, const DCNode
         long double drop = wide ? wide->drop(a,b) : get(bias,a)-get(bias,b);
         long double area = static_cast<long double>(d.w)*d.l;
         gen.flicker(a,b,drop/d.value,d.model.basic().passive.mult,area);
+    } else if (spreading_contact(d)) {
+        law = "bjt_base_thermal";
+        gen.add(a,b,".thermal",4*k*(temp_c+273.15)*spreading_conductance(d,bias,wide));
     } else if (continuous_switch(d)) {
         // The control port is lossless. Only the channel conductance
         // dissipates power, including between the two plateaus.

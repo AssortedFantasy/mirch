@@ -4,7 +4,7 @@
 #include "analysis.hpp"
 #include "stamp.hpp"
 #include "ac_ports.hpp"
-#include "bipolar.hpp"
+#include "bipolar_base.hpp"
 #include "compiled_plan.hpp"
 #include "compact_ac.hpp"
 #include "dc.hpp"
@@ -282,7 +282,7 @@ struct PhysicsAc {
     int rth_param = -1;
     int rth_adj_col = -1;
     bool two_elec_pins = false;
-    bool four_elec_mos = false;
+    int common = -1;
     Vec values, uf, vf, uq, vq, hxf, hxq, hpf, hpq, df;
 
     PhysicsAc(const Device& d, const PhysicsDeviceData& data, double temp_c,
@@ -303,8 +303,9 @@ struct PhysicsAc {
         two_elec_pins = (model != &thermal_case_model() &&
                          (thermal_sink_pin(d) >= 0 || law.num_external_ports() == 2) &&
                          pins.size() >= 2);
-        four_elec_mos = (model == &ekv_mos_model() || model == &level1_mos_model()) &&
-                        pins.size() >= 4;
+        if ((model == &ekv_mos_model() || model == &level1_mos_model()) && pins.size() >= 4)
+            common = 2;
+        else if (spreading_contact(d)) common = 1;
         auto bind_fields = [&](const vector<int>& diff_params, vector<size_t>& out) {
             for (const auto& [name, index] : data.exposed_params) {
                 auto it = std::find(diff_params.begin(), diff_params.end(), index);
@@ -337,6 +338,7 @@ struct PhysicsAc {
         for (size_t i = 0; i < pins.size(); ++i) {
             double v = get(x_dc, pins[i]);
             if (parent >= 0 && pins[i] == parent) v = x_dc[device->physics_start];
+            else if (wide && common >= 0 && i < 4) v = wide->drop(pins[i],pins[common]);
             else if (wide && model != &thermal_case_model() && i < 2)
                 v = i ? 0.0 : wide->drop(pins[0], pins[1]);
             values[i] = v;
@@ -351,8 +353,8 @@ struct PhysicsAc {
         auto read_pin = [&](const Vec& v, const Vec& tail, size_t i, int part) -> double {
             if (two_elec_pins && i < 2)
                 return i == 0 ? static_cast<double>(comp_diff(v, tail, pins[0], pins[1], part)) : 0.0;
-            if (four_elec_mos && i < 4)
-                return i == 2 ? 0.0 : static_cast<double>(comp_diff(v, tail, pins[i], pins[2], part));
+            if (common >= 0 && i < 4)
+                return static_cast<double>(comp_diff(v, tail, pins[i], pins[common], part));
             return static_cast<double>(comp_val(v, tail, pins[i], part));
         };
         auto pass = [&](bool imag_pass) {
@@ -398,8 +400,8 @@ struct PhysicsAc {
         for (size_t i = 0; i < pins.size(); ++i) {
             if (two_elec_pins && i < 2)
                 uf[i] = i == 0 ? -static_cast<double>(comp_dc_diff(lam_dc, lam_dc_tail, pins[0], pins[1])) : 0.0;
-            else if (four_elec_mos && i < 4)
-                uf[i] = i == 2 ? 0.0 : -static_cast<double>(comp_dc_diff(lam_dc, lam_dc_tail, pins[i], pins[2]));
+            else if (common >= 0 && i < 4)
+                uf[i] = -static_cast<double>(comp_dc_diff(lam_dc, lam_dc_tail, pins[i], pins[common]));
             else
                 uf[i] = -static_cast<double>(comp_dc_val(lam_dc, lam_dc_tail, pins[i]));
             uq[i] = 0.0;

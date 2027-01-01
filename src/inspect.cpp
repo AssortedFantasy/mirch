@@ -7,7 +7,7 @@
 #include "deck_source.hpp"
 #include "diagnose.hpp"
 #include "mi.hpp"
-#include "bipolar.hpp"
+#include "bipolar_base.hpp"
 #include "magnetics.hpp"
 #include "storage.hpp"
 #include "stamp.hpp"
@@ -495,7 +495,7 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
         bool jfet = d.physics && d.physics->model == &jfet_model();
         bool behavior = d.physics && d.physics->behavior;
         int pins = behavior ? d.physics->model->num_external_ports() :
-            package ? 0 : jfet ? 3 : mos || control || bipolar ? 4 : 2;
+            package ? 0 : jfet ? 3 : mos || control || bipolar || spreading_contact(d) ? 4 : 2;
         for (int i=0; i<pins; ++i)
             out << (i ? "," : "") << json(node(behavior ? d.physics->resolved_pins.at(i) : d.pin[i]));
         out << ']';

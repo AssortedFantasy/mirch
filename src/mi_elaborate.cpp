@@ -158,10 +158,10 @@ struct Card {
 
 Dimension bipolar_unit(std::string_view key) {
     if (key == "is" || key == "ikf" || key == "ise" || key == "ikr" ||
-        key == "isc" || key == "itf" || key == "iss") return current_dim;
+        key == "isc" || key == "itf" || key == "iss" || key == "irb") return current_dim;
     if (key == "vaf" || key == "var" || key == "vje" || key == "vtf" ||
         key == "vjc" || key == "vjs" || key == "eg") return voltage_dim;
-    if (key == "rc" || key == "rb" || key == "re") return resistance_dim;
+    if (key == "rc" || key == "rb" || key == "rbm" || key == "re") return resistance_dim;
     if (key == "cje" || key == "cjc" || key == "cjs") return capacitance_dim;
     if (key == "tf" || key == "tr") return time_dim;
     if (key == "tnom") return temperature_dim;
@@ -458,6 +458,7 @@ struct Elaboration {
             const string name(key);
             auto arg = args.take(name);
             if (!arg) continue;
+            if (key == "rbm") card->rbm_given = true;
             card.get()->*field = property(scope, args.path + "." + name, *arg, bipolar_unit(key),
                                           key == "tnom" ? Kelvin : Any);
             if (key == "subs" && std::abs(card->subs) != 1)

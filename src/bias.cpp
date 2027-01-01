@@ -1,3 +1,4 @@
+#include "bipolar_base.hpp"
 #include "junction_diode.hpp"
 #include "vswitch.hpp"
 #include "bias.hpp"
@@ -58,6 +59,7 @@ Layout layout(const Device& d) {
     case Kind::Physics: {
         if (!d.physics || !d.physics->model) unsupported(d);
         const auto& law = *d.physics->model;
+        if (spreading_contact(d)) return {law.id.c_str(),{"external","base","collector","emitter"}};
         if (continuous_switch(d)) return {"s",{"p","n","cp","cn"}};
         if (junction_diode(d)) return {"d",{"p","n"}};
         if (d.physics->constitutive) return {d.branch >= 0 ? "flux_inductor" : "charge_cap",{"p","n"}};
@@ -177,7 +179,7 @@ void transistor(const Device& d, const Vec& v, const System& s, BiasPoint& resul
 
 bool bipolar_contact(const Device& d) {
     // expand_bipolar reserves parentheses outside the input grammar.
-    return d.kind == Kind::R && d.name.starts_with("r(");
+    return (d.kind == Kind::R && d.name.starts_with("r(")) || spreading_contact(d);
 }
 
 BiasSolution::BiasSolution(const Circuit& c) : circuit(c), thermal(c.nodes), contact(c.nodes) {
@@ -269,6 +271,14 @@ TerminalRows::TerminalRows(const Circuit& circuit, const Device& original, const
         auto& r = local.devices.emplace_back(*contact[node]);
         r.pin[0] = j;
         r.pin[1] = d.pin[j] = append(node);
+    }
+    // The spreading contact senses intrinsic collector and emitter.
+    // Their rows are known only after both fixed contacts are attached.
+    if (bjt) for (auto& r : local.devices) if (spreading_contact(r)) {
+        r.pin[2] = d.pin[0];
+        r.pin[3] = d.pin[2];
+        r.physics = std::make_shared<PhysicsDeviceData>(*r.physics);
+        resolve_physics_pins(r,r.physics->resolved_pins);
     }
     auto remap = [&](int& start, int count) {
         int old = start;

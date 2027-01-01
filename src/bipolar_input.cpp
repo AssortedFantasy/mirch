@@ -1,5 +1,6 @@
 #include "bipolar_input.hpp"
 #include "bipolar.hpp"
+#include "bipolar_base.hpp"
 #include "deck_source.hpp"
 #include <algorithm>
 #include <functional>
@@ -23,6 +24,8 @@ void validate_bipolar(const Bipolar& m) {
     for (const auto& tc : m.temperature)
         if (!std::isfinite(tc.first) || !std::isfinite(tc.second))
             fail(string(tc.prefix)+" temperature coefficient out of range", "E_RANGE");
+    if (m.rbm > m.rb) fail("RBM exceeds RB", "E_RANGE");
+    if (m.irb && !m.rb) fail("IRB requires positive RB", "E_MODEL");
     positive(m.is,"is");
     positive(m.bf,"bf"); positive(m.br,"br");
     positive(m.nf,"nf"); positive(m.nr,"nr"); positive(m.ne,"ne"); positive(m.nc,"nc");
@@ -60,6 +63,7 @@ Bipolar adjust(const Bipolar& card, double temp, Kind kind) {
     if (m.subs == 0) m.subs = kind == Kind::NPN ? 1 : -1;
     double tn = card.tnom + 273.15, t = temp + 273.15;
     m.vt = kq*t;
+    if (!m.rbm_given) m.rbm = m.rb;
     if (t == tn) return m;
     double ratio = t/tn;
     double log_is = (ratio-1)*m.eg/m.vt + m.xti*std::log(ratio);
@@ -106,6 +110,7 @@ Bipolar adjust(const Bipolar& card, double temp, Kind kind) {
         junction(m.vjc,m.cjc,m.mjc,tn,t);
         junction(m.vjs,m.cjs,m.mjs,tn,t);
     }
+    if (!m.rbm_given) m.rbm = m.rb;
     validate_bipolar(m);
     return m;
 }
@@ -122,6 +127,7 @@ void parse_bipolar(Model& model, Fields& fields, const std::function<double(View
         auto text = fields.take(name);
         if (text.empty()) continue;
         if (name == "tnom" && !tref.empty()) fail("tref duplicates tnom", "E_DUPLICATE");
+        if (name == "rbm") m->rbm_given = true;
         m.get()->*field = value(text);
         if (name == "subs" && std::abs(m->subs) != 1)
             fail("subs requires 1 (vertical) or -1 (lateral)", "E_RANGE");
@@ -131,6 +137,13 @@ void parse_bipolar(Model& model, Fields& fields, const std::function<double(View
         if (text.empty()) return {};
         return value(text);
     });
+    // These are the level-1 defaults on several foundry cards. Reject
+    // active variants until the associated branches are represented.
+    for (auto key : {"xcjc","ptf","cbcp","cbep","ccsp"}) {
+        auto text = fields.take(key);
+        if (!text.empty() && value(text) != (View(key) == "xcjc" ? 1 : 0))
+            fail(string("unsupported nondefault bipolar ") + key, "E_MODEL");
+    }
     validate_bipolar(*m);
     model.bipolar = std::move(m);
 }
@@ -153,7 +166,7 @@ vector<BipolarGroup> bipolar_terminals(Circuit& c) {
         auto series = [&](int terminal, const char* suffix, double Bipolar::*field) {
             double r = (*card).*field;
             if (!r) return;
-            if (!card->temperature.empty())
+            if (!card->temperature.empty() || (terminal == 1 && card->variable_base()))
                 groups[it->second].contacts.push_back({c.devices.size()+resistors.size(),i,field});
             auto& part = resistors.emplace_back();
             part.value = r / d.value;
@@ -166,8 +179,11 @@ vector<BipolarGroup> bipolar_terminals(Circuit& c) {
             part.pin[1] = d.pin[terminal] = c.nodes++;
         };
         series(0, "c", &Bipolar::rc);
+        size_t base = resistors.size();
         series(1, "b", &Bipolar::rb);
         series(2, "e", &Bipolar::re);
+        if (card->variable_base())
+            bind_base_contact(resistors[base],d,adjust(*card,card->tnom,d.kind));
     }
     for (auto& r : resistors) c.devices.push_back(std::move(r));
     return groups;
@@ -191,8 +207,11 @@ void bipolar_temperature(Circuit& c, const vector<BipolarGroup>& groups, double 
     }
     for (size_t i = 0; i < groups.size(); ++i) {
         for (auto j : groups[i].devices) c.devices[j].model.bipolar = adjusted[i];
-        for (auto [resistor,owner,field] : groups[i].contacts)
-            c.devices[resistor].value = ((*adjusted[i]).*field)/c.devices[owner].value;
+        for (auto [resistor,owner,field] : groups[i].contacts) {
+            auto& r = c.devices[resistor];
+            r.value = ((*adjusted[i]).*field)/c.devices[owner].value;
+            if (r.physics) bind_base_contact(r,c.devices[owner],*adjusted[i]);
+        }
     }
 }
 

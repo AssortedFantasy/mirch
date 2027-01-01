@@ -15,7 +15,7 @@
 #include "dc_balance.hpp"
 #include "device_plan.hpp"
 #include "initial_tangent.hpp"
-#include "bipolar.hpp"
+#include "bipolar_base.hpp"
 #include "nodal_linear.hpp"
 #include "diagnose.hpp"
 #include "dc_failure.hpp"
@@ -501,18 +501,56 @@ struct Problem {
         }
     }
 
+    // With cold or tiny junctions the zero-bias conductance can round
+    // away next to a contact. Translate each free, current-driven tree
+    // to the first forward junction that could carry its net injection.
+    // This preserves the source constraints even on a high common mode.
+    void seed_bases(Forest& network, Vec& state) const {
+        auto root = [&](int node) { return network.find(node+1).root; };
+        Vec current(c.nodes+1), shift(c.nodes+1,infinity);
+        for (const auto& d : c.devices) if (d.kind == Kind::I) {
+            double amps = d.source.at(0,d.value);
+            current[root(d.pin[0])] -= amps;
+            current[root(d.pin[1])] += amps;
+        }
+        int ground = root(-1);
+        for (auto d : bipolars) {
+            auto [col,b,e,sub] = d->pin;
+            int tree = root(b);
+            double sign = d->kind == Kind::NPN ? 1 : -1;
+            double amps = sign*current[tree];
+            if (tree == ground || !(amps > 0)) continue;
+            const auto& m = *d->model.bipolar;
+            auto junction = [&](int pin, double is, double emission, double gain) {
+                if (!is || root(pin) != ground) return;
+                double v = emission*m.vt*std::log1p((amps/d->value)*(gain/is));
+                double move = sign*(get(state,pin)-get(state,b))+v;
+                if (std::isfinite(move)) shift[tree] = std::min(shift[tree],move);
+            };
+            junction(e,m.is,m.nf,m.bf);
+            junction(e,m.ise,m.ne,1);
+            junction(col,m.is,m.nr,m.br);
+            junction(col,m.isc,m.nc,1);
+        }
+        for (int i=0; i<c.nodes; ++i) {
+            int tree = root(i);
+            if (std::isfinite(shift[tree])) state[i] += current[tree] > 0 ? shift[tree] : -shift[tree];
+        }
+    }
+
     // A drain behind a wire may start hundreds of volts away from its
     // rail. After an unsuccessful solve, try the zero-load voltage of a
     // minimum-resistance forest. Preserve all ideal voltage constraints.
     // These extra joins affect only the guess and carry no current.
     bool contact_seed(Vec& state) const {
-        if (given || (mos.empty() && bipolars.empty()) || !std::isfinite(rmin)) return false;
+        const bool base = current_drive && !bipolars.empty();
+        if (given || (mos.empty() && bipolars.empty()) || (!base && !std::isfinite(rmin))) return false;
         Forest network(c,false);
         vector<const Device*> wires;
         for (const auto& d : c.devices) {
             if (d.kind == Kind::V) network.join(d,d.source.at(0,d.value));
             if (d.kind == Kind::L) network.join(d,0);
-            if (d.kind == Kind::R) wires.push_back(&d);
+            if (d.kind == Kind::R || spreading_contact(d)) wires.push_back(&d);
         }
         std::stable_sort(wires.begin(),wires.end(),[](auto a,auto b) { return a->value < b->value; });
         for (auto wire : wires)
@@ -520,6 +558,7 @@ struct Problem {
                 network.join(*wire,0);
         state = seed;
         seed_voltages(network,state);
+        if (base) seed_bases(network,state);
         return state != seed;
     }
 
@@ -2271,7 +2310,7 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
     DCNodes preview;
     if (std::all_of(p.physics_devs.begin(), p.physics_devs.end(), [](auto d){
             return thermal_sink_pin(*d) >= 0 || d->physics->behavior ||
-                   continuous_switch(*d) || junction_diode(*d);
+                   continuous_switch(*d) || junction_diode(*d) || spreading_contact(*d);
         }) &&
         std::all_of(p.mos.begin(), p.mos.end(), [](auto d){
             return d->model.level == 1 || d->model.level == 54 || d->model.uses_osdi();
