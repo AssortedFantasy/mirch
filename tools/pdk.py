@@ -317,13 +317,13 @@ def main():
     mode = cells.add_mutually_exclusive_group()
     mode.add_argument("--fetch", action="store_true", help="download missing pinned cell sources")
     mode.add_argument("--verify", action="store_true", help="regenerate both views offline and compare")
-    gf = commands.add_parser("gf180", help="resolve GF180 passive and MOS X calls and diode cards to a native deck on stdout",
+    gf = commands.add_parser("gf180", help="resolve GF180 passive, bipolar and MOS X calls and diode cards to a native deck on stdout",
                              allow_abbrev=False)
     gf.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     gf.add_argument("input", type=Path, help="native deck with a literal .temp and GF180 X or D calls")
     from bench.gf180 import passives
     gf.add_argument("--mos", choices=passives.gf180.CORNERS, default="typical")
-    for key in ("res", "mim", "moscap", "diode"):
+    for key in ("res", "mim", "moscap", "diode", "bjt"):
         gf.add_argument("--"+key, choices=passives.CORNERS, default="typical")
     for sub in (make, check, cells, gf):
         sub.add_argument("--cache", type=Path, help="source directory (default $XDG_CACHE_HOME/mirch/KIT)")
@@ -364,7 +364,7 @@ def main():
             parser.error("pdk gf180 emits a circuit and does not support --json")
         reader = passives.Passives(source_cache("gf180", args.cache))
         print(reader.circuit(args.input.read_text(), mos=args.mos, res=args.res,
-                             mim=args.mim, moscap=args.moscap, diode=args.diode), end="")
+                             mim=args.mim, moscap=args.moscap, diode=args.diode, bjt=args.bjt), end="")
         return
     if args.action == "cells":
         from tools import pdk_cells

@@ -1,0 +1,17 @@
+* Equal emitter currents, 8:1 emitter count. Measure the terminal voltage difference.
+.temp 25
+Ihi 0 hi 10u
+Ilo 0 lo 10u
+Xhi 0 0 hi vpnp_0p42x10
+Xlo0 0 0 lo vpnp_0p42x10
+Xlo1 0 0 lo vpnp_0p42x10
+Xlo2 0 0 lo vpnp_0p42x10
+Xlo3 0 0 lo vpnp_0p42x10
+Xlo4 0 0 lo vpnp_0p42x10
+Xlo5 0 0 lo vpnp_0p42x10
+Xlo6 0 0 lo vpnp_0p42x10
+Xlo7 0 0 lo vpnp_0p42x10
+.op
+.measure veb v(hi)
+.measure delta v(hi,lo)
+.end

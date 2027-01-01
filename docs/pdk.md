@@ -111,9 +111,10 @@ m=out/mirch-bsim4
 ```
 
 Supply one literal `.temp` in Celsius. Write each call on one line
-with both drawn dimensions in metres, optionally using m, u, n or p.
-Each corner defaults independently to `typical`. MOS allows ff, ss, fs
-and sf. Passives and `--diode` allow ff and ss.
+with drawn dimensions in metres, optionally using m, u, n or p.
+Bipolar cells have a fixed layout. Each corner defaults independently
+to `typical`. MOS allows ff, ss, fs and sf. Passives, `--diode` and
+`--bjt` allow ff and ss.
 
 ```text
 Xwire in mid rm1 r_length=2000u r_width=.5u
@@ -121,6 +122,8 @@ Xpoly mid rc bulk ppolyf_u_1k r_length=20u r_width=1u
 Xcap rc ref mim_1p5fF c_length=30u c_width=40u
 Xtune rc ref nmoscap_3p3 c_length=20u c_width=5u
 Xn out rc 0 0 nmos_3p3 w=1.2u l=280n
+Xnpn out bias 0 sub vnpn_10x10
+Xpnp 0 0 sense vpnp_0p42x10
 ```
 
 Select junctions by their model name, for example
@@ -136,6 +139,14 @@ covers these families alongside the five BSIM4 MOS families below.
 | MIM | `mim_1p0fF`, `mim_1p5fF`, `mim_2p0fF` |
 | MOS capacitor | `nmoscap_3p3`, `pmoscap_3p3`, `nmoscap_6p0`, `pmoscap_6p0` and their `_b` variants |
 | Level 3 junction | `np_3p3`, `pn_3p3`, `np_6p0`, `pn_6p0`, `nwp_6p0`, `dnwpw`, `dnwps`, `sc_diode` |
+| Vertical PNP, C B E | `vpnp_0p42x10`, `vpnp_0p42x5`, `vpnp_10x10`, `vpnp_5x5` |
+| Vertical NPN, C B E S | `vnpn_10x10`, `vnpn_5x5`, `vnpn_0p54x16`, `vnpn_0p54x8`, `vnpn_0p54x4`, `vnpn_0p54x2` |
+
+Try [two emitter current densities](../bench/gf180/README.md#bipolar-devices)
+with `mirch pdk gf180 bench/gf180/ptat.cir --cache "$cache" --bjt ss`.
+Use one call per physical device. The pinned bipolar wrapper's `par`
+enters the statistics and does not multiply the collector current. The
+deterministic adapter accepts `par=1 dtemp=0`.
 
 MOS capacitor voltage is the first plate relative to the second. Mirch integrates
 the instantaneous capacitance from 0 V to obtain [stored charge](devices.md#nonlinear-charge-and-flux).

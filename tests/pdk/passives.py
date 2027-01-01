@@ -9,7 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from bench.gf180.passives import Passives
+from bench.gf180.passives import CORNERS, NPN, PNP, Passives
 
 
 def close(a, b):
@@ -73,6 +73,9 @@ def check(cache):
                     dict(c_width_m=0), dict(r_length_m=1e-12), dict(r_width_m=1e-9),
                     dict(c_width_m=math.inf), dict(c_length_m=math.nan)]:
         reject(**invalid)
+    for family in PNP+NPN:
+        assert len({reader.bipolar(family,c) for c in CORNERS}) == 3, family
+
     # Never edit the cache. Reorder equivalent assignments only in memory.
     lines = reader.sections['res']
     index, = (i for i, line in enumerate(lines[:lines.index('.ends ppolyf_u_1k')])
@@ -148,6 +151,41 @@ Dlocal a 0 nwp_3p3
         native = run('pdk', 'gf180', path, '--cache', cache)
         assert native.count('.model nwp_3p3') == 1
         close(json.loads(run('-', source=native))['results']['current']['value'], currents[0])
+
+        # Nine emitters share a single local card. Changing a different
+        # process family must not move the two junction voltages.
+        ptat = Path(__file__).resolve().parents[2]/'bench/gf180/ptat.cir'
+        for corner, expected in [('typical',.053781280202),('ff',.053750172021),('ss',.053825658381)]:
+            native = run('pdk','gf180',ptat,'--cache',cache,'--bjt',corner,'--diode','ss')
+            assert native.count('.model vpnp_0p42x10 ') == 1
+            result = json.loads(run('-',source=native))['results']
+            assert abs(result['delta']['value']-expected) < 1e-9
+            assert .75 < result['veb']['value'] < .77
+
+        # Preserve a forward-declared subcircuit even when another
+        # fixed-layout family is selected in the same caller.
+        source = """.temp 25
+Vbias b 0 .68
+Vcc c 0 1.8
+Xn c b 0 0 vnpn_10x10
+Xp b 0 vpnp_5x5
+.subckt vpnp_5x5 a b
+R1 a b 2k
+.ends
+.op
+.measure ic i(Vcc)
+.measure ib i(Vbias)
+"""
+        path.write_text(source)
+        native = run('pdk','gf180',path,'--cache',cache)
+        assert 'Xp b 0 vpnp_5x5' in native and 'bjt_typical' in native
+        values = json.loads(run('-',source=native))['results']
+        assert values['ic']['value'] < -1e-6 and values['ib']['value'] < -.68/2000
+        for invalid in ('vnpn_10x10 par=2','vnpn_10x10 dtemp=10','vpnp_10x10'):
+            path.write_text(source.replace('vnpn_10x10',invalid))
+            failed = subprocess.run([exe,'pdk','gf180',path,'--cache',cache],
+                                    capture_output=True,text=True,timeout=20)
+            assert failed.returncode and not failed.stdout, failed
 
         # The tanh part of C(v) is odd about the knee. Injecting
         # area * corner * mean_C * (2*knee) must land at twice the

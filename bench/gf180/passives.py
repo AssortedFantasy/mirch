@@ -1,4 +1,4 @@
-"""Bind deterministic GF180MCU junctions, passive networks and MOS wrappers."""
+"""Bind deterministic GF180MCU junction, bipolar, passive and MOS devices."""
 import math
 import re
 
@@ -14,6 +14,8 @@ POLY = ('ppolyf_u_1k', 'ppolyf_u_2k', 'ppolyf_u_1k_6p0', 'ppolyf_u_2k_6p0',
 DIFFUSION = ('nplus_u', 'pplus_u', 'nplus_s', 'pplus_s', 'nwell')
 METAL = ('rm1', 'rm2', 'rm3', 'tm6k', 'tm9k', 'tm11k', 'tm30k')
 MIM = ('mim_1p5ff', 'mim_1p0ff', 'mim_2p0ff')
+PNP = ('vpnp_0p42x10', 'vpnp_0p42x5', 'vpnp_10x10', 'vpnp_5x5')
+NPN = ('vnpn_10x10', 'vnpn_5x5', 'vnpn_0p54x16', 'vnpn_0p54x8', 'vnpn_0p54x4', 'vnpn_0p54x2')
 MOSCAP = tuple(f'{polarity}moscap_{rail}{body}' for polarity in 'np'
                for rail in ('3p3', '6p0') for body in ('', '_b'))
 
@@ -235,6 +237,29 @@ class Passives:
                 values[field] = 0
         return '\n'.join([*notes, model(name, 'd', values)])
 
+    def bipolar(self, family, corner):
+        """Resolve a fixed-layout wrapper at zero mismatch and zero global skew."""
+        require(family in PNP + NPN and corner in CORNERS, 'unknown GF180 bipolar or corner')
+        p = dict(sw_stat_global=0, sw_stat_mismatch=0, par=1)
+        section(self.sections['bjt_'+corner], ['bjt_mc'], p)
+        head, *params, device, definition = wrapper(self.sections['bjt_mc'], family)
+        kind, ports = ('pnp', 'c b e') if family in PNP else ('npn', 'c b e s')
+        require(assignments(head, f'.subckt {family} {ports}') == dict(par='1', dtemp='0'),
+                f'{family} bipolar defaults')
+        require(device == f'q0 {ports} {family} dtemp=dtemp', f'{family} unexpected terminals')
+        for line in params:
+            for name, expr in assignments(line, '.param').items():
+                # Only the two zero-mean mismatch draws in the pinned
+                # PNP wrappers. Evaluate every expression that uses them.
+                if name in ('mis_is_'+family, 'mis_bf_'+family):
+                    require(re.fullmatch(r'agauss\(0,[0-9.]+,1\)', expr), 'unexpected mismatch law')
+                    p[name] = 0
+                else:
+                    p[name] = number(expr,p)
+        name, values = card(definition, kind, p)
+        require(name == family and values['level'] == 1, 'unexpected bipolar model')
+        return model(name,kind,values)
+
     def device(self, family, corner, length_m, width_m, *, temp_c=25, bias_v=0, substrate='0', into=None):
         native = [] if into is None else into
         family = family.lower()
@@ -275,9 +300,9 @@ class Passives:
         return dict(analysis=analysis, temp_c=temp_c, bias_V=bias_v, resistor=r, capacitor=c)
 
     def circuit(self, source, *, mos='typical', res='typical', mim='typical', diode='typical',
-                moscap='typical'):
+                moscap='typical', bjt='typical'):
         """Resolve literal GF180 X calls. Preserve external pins, hierarchy and user analyses."""
-        require(mos in gf180.CORNERS and {res,mim,diode,moscap} <= set(CORNERS), 'unknown corner')
+        require(mos in gf180.CORNERS and {res,mim,diode,moscap,bjt} <= set(CORNERS), 'unknown corner')
         lines = source.splitlines()
         temperatures = [i for i, s in enumerate(lines) if s.lower().split()[:1] == ['.temp']]
         require(len(temperatures) == 1, 'supply one literal .temp in C')
@@ -285,7 +310,7 @@ class Passives:
         _, literal = lines[index].split()
         temp = float(literal)
         require(math.isfinite(temp) and temp > -273.15, 'invalid .temp')
-        headers = [f'* GF180MCU {gf180.REVISION} res_{res} mimcap_{mim} moscap_{moscap} diode_{diode} at {temp} C']
+        headers = [f'* GF180MCU {gf180.REVISION} res_{res} mimcap_{mim} moscap_{moscap} diode_{diode} bjt_{bjt} at {temp} C']
         selected = set()
         visible = declarations(lines)
         used_mos = other_thermal = False
@@ -307,11 +332,27 @@ class Passives:
             parts = re.split(r'\s+(?=\w+\s*=)', line.strip(), maxsplit=1)
             name, *pins, family = parts[0].split()
             family = family.lower()
-            if (family not in POLY + DIFFUSION + METAL + MIM + MOSCAP + gf180.DEVICES
+            if (family not in POLY + DIFFUSION + METAL + MIM + MOSCAP + PNP + NPN + gf180.DEVICES
                     or any(('.subckt', family) in scope for scope in visible[i])):
                 other_thermal = True
                 continue
             args = fields(parts[1].lower()) if len(parts) == 2 else {}
+            if family in PNP + NPN:
+                ports = 'c b e' if family in PNP else 'c b e s'
+                require(len(pins) == len(ports.split()), f'{name} needs {ports}')
+                require(set(args) <= {'par','dtemp'} and float(args.get('par',1)) == 1
+                        and float(args.get('dtemp',0)) == 0,
+                        f'{name} is fixed geometry, use wrapper defaults par=1 dtemp=0')
+                # Repeated instances share a local card without exporting
+                # it to the caller's namespace.
+                cell = f'gf180_{family}_{bjt}'
+                if family not in selected:
+                    headers.extend([f'.subckt {cell} {ports}', self.bipolar(family,bjt),
+                                    f'Q0 {ports} {family}', f'.ends {cell}'])
+                    selected.add(family)
+                lines[i] = ' '.join([name, *pins, cell])
+                other_thermal = True
+                continue
             prefix = 'c_' if family in MIM + MOSCAP else 'r_'
             fet = family in gf180.DEVICES
             w, l = ('w', 'l') if fet else (prefix+'width', prefix+'length')

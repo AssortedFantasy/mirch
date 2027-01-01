@@ -120,6 +120,46 @@ complex AC source currents for both simulators, including disagreements.
 This grid checks device equations and binding. The receiver below adds
 an electrical decision with interacting MOS and passive corners.
 
+## Bipolar devices
+
+In the [temperature sensor](ptat.cir), one PNP and eight in parallel each
+take **10 µA per branch**. The ideal junction prediction is ΔVEB = (kT/q) ln 8.
+At 25 °C that gives 53.43 mV. The typical model gives 53.78 mV. Can a
+single 54 mV threshold separate room temperature from a hot die?
+
+```sh
+out/mirch pdk gf180 bench/gf180/ptat.cir --cache "$cache" --bjt ss > out/ptat.cir
+out/mirch run out/ptat.cir
+python3 bench/gf180/bipolar.py "$cache" --mirch out/mirch \
+    --ngspice "$NGSPICE" --report out/gf180-bipolar.json
+```
+
+| Ambient | FF | Typical | SS |
+|---|---:|---:|---:|
+| −40 °C | 42.026 mV | 42.072 mV | 42.132 mV |
+| 25 °C | 53.750 mV | 53.781 mV | 53.826 mV |
+| 125 °C | 71.965 mV | 71.971 mV | 71.986 mV |
+
+All three corners clear that threshold at 125 °C and stay below it at
+25 °C. The smallest room-temperature margin is just 174 µV. Mismatch,
+readout offset and silicon calibration are outside this deterministic test.
+The original wrappers in ngspice 47 agreed within 7 pV on these nine points.
+
+The [bipolar grid](bipolar.py) checks all ten fixed layouts at these
+temperatures and corners, with four bias pairs including saturation.
+At 360 operating points the collector and base source currents matched
+ngspice 47 within 3 × 10⁻⁸ relative. At 1 Hz the real response matched
+a five-point slope of the reference DC currents within 1.7 × 10⁻⁶.
+The reference warns about CBCP, CBEP and CCSP. The script verifies that
+all three are zero on the supplied cards.
+
+At 10 MHz the real collector response differed by 14.63% on `vnpn_10x10`
+at SS, −40 °C, VCE = 1.2 V and VBE = 1.0005 V. The reference holds base
+resistance at its DC value. Mirch [differentiates the contact](../../tests/bipolar/README.md#what-the-device-supports).
+Replacing the contact with the reference bias resistance in a separate
+control brought complex collector, base and substrate responses within
+2 × 10⁻⁷ relative over the grid. The report keeps both comparisons.
+
 ## Does the receiver switch by 1.7 ns?
 
 Use [pdk gf180](../../docs/pdk.md#bind-gf180-resistors-capacitors-and-transistors)

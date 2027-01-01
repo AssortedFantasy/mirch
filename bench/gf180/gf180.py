@@ -52,6 +52,9 @@ def number(text, params):
             return float(node.value)
         if isinstance(node, ast.Name) and node.id in params:
             return params[node.id]
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'sqrt'
+                and len(node.args) == 1 and not node.keywords):
+            return math.sqrt(read(node.args[0]))
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
             return -read(node.operand)
         if isinstance(node, ast.BinOp):
