@@ -290,6 +290,20 @@ struct Tangent {
     Tangent operator*(Tangent b) const { return {x*b.x,dx*b.x+x*b.dx}; }
     Tangent operator/(Tangent b) const { return {x/b.x,(dx-(x/b.x)*b.dx)/b.x}; }
 
+    static Tangent builtin(const string& name, const vector<Tangent>& args) {
+        // The scalar pass already checked arity and domains. At a tie
+        // only the winning arguments need to have the same slope.
+        if (name == "ln" || name == "log")
+            return Tangent{std::log(args[0].x),args[0].dx/args[0].x}.checked();
+        auto winner = args.front();
+        for (auto a : args)
+            if (name == "min" ? a.x < winner.x : a.x > winner.x) winner = a;
+        for (auto a : args)
+            if (a.x == winner.x && a.dx != winner.dx)
+                fail("unequal slopes at a " + name + " tie", "E_SENSITIVITY");
+        return winner.checked();
+    }
+
     Tangent power(Tangent b) const {
         // SPICE ^ and ** both evaluate |x|^b. At x=0 this has a
         // two-sided derivative of zero for b>1, but a cusp at b=1.
@@ -304,9 +318,27 @@ struct Tangent {
     }
 };
 
+struct Direction {
+    const ModelLibrary& library;
+    const ScalarLookup& lookup;
+    const std::map<string,long double>& active;
+
+    Tangent operator()(const string& name) const {
+        auto key = lower(name);
+        auto it = active.find(key);
+        return {lookup(key),it == active.end() ? 0 : it->second};
+    }
+
+    void require_builtin(const string& name) const {
+        if ((name != "min" && name != "max" && name != "ln" && name != "log") ||
+            library.defines_function(name))
+            fail("unsupported SPICE derivative for function " + name, "E_SENSITIVITY");
+    }
+};
+
 } // namespace
 
-long double spice_derivative(const Expr& e, const ScalarLookup& lookup,
+long double spice_derivative(const Expr& e, const ModelLibrary& library, const ScalarLookup& lookup,
                              const std::map<string,long double>& active) try {
     // The library has already validated the full expression. Reuse only
     // its scalar grammar so no unsupported call or branch is differentiated.
@@ -314,16 +346,12 @@ long double spice_derivative(const Expr& e, const ScalarLookup& lookup,
     input::FunctionScope scope{empty, {}};
     input::ParameterArithmetic::Evaluation eval{false, 0};
     input::ParameterArithmetic parser{{e.text}, scope, eval};
-    auto result = parser.sum(0, [&](const string& name) {
-        auto key = lower(name);
-        auto it = active.find(key);
-        return Tangent{lookup(key),it == active.end() ? 0 : it->second};
-    });
+    auto result = parser.sum(0, Direction{library,lookup,active});
     parser.in.finish();
     return result.checked().dx;
 } catch (const Error& ex) {
     if (ex.code != "E_SENSITIVITY")
-        throw Error("E_SENSITIVITY", "SPICE derivatives support only +, -, *, /, ^ and **");
+        throw Error("E_SENSITIVITY", "SPICE derivatives support +, -, *, /, ^, **, min, max, ln and log");
     throw;
 }
 

@@ -2506,6 +2506,10 @@ ModelLibrary::ModelLibrary(const ModelLibrary& snapshot, const string& section)
 ModelLibrary::ModelLibrary(std::unique_ptr<const Data> ptr) : data(std::move(ptr)) {}
 const vector<input::Line>& ModelLibrary::definitions() const { return data->binding.elements.devices; }
 
+bool ModelLibrary::defines_function(const string& name) const {
+    return data->source.functions.contains(name);
+}
+
 double ModelLibrary::scalar(std::string_view expr,
                             const std::function<double(const string&)>& lookup, int depth) const {
     auto name = [](input::View token) { return input::lower(token.substr(1,token.size()-2)); };

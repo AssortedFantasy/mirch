@@ -332,8 +332,8 @@ struct ParameterArithmetic {
 
     // Checked wrapper sensitivities replay just this arithmetic grammar
     // with dual numbers. Keep the SPICE literal rules and power grouping
-    // identical. Never replay functions (including random draws) or
-    // evaluate either arm of a conditional in this pass.
+    // identical. The tangent reader admits a few pure built-ins. Never
+    // replay a user function, random draw or conditional in this pass.
     template<class Read>
     using Result = std::invoke_result_t<const Read&, const string&>;
     template<class Read>
@@ -366,7 +366,15 @@ struct ParameterArithmetic {
             Cursor peek = in;
             if (!peek.empty() && peek.text.front() == '(') {
                 if constexpr (scalar<Read>) return function(lower(name), depth);
-                else fail("unsupported SPICE derivative for function " + name, "E_SENSITIVITY");
+                else {
+                    auto key = lower(name);
+                    read.require_builtin(key);
+                    in.require('(');
+                    vector<Result<Read>> args;
+                    do { args.push_back(sum(depth + 1, read)); } while (in.eat(','));
+                    in.require(')');
+                    return Result<Read>::builtin(key, args);
+                }
             }
             return read(name);
         }

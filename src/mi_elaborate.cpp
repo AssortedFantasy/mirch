@@ -331,14 +331,15 @@ struct Elaboration {
             return static_cast<double>(value.wide / factor.wide);
         };
         const auto factor = unit(e);
-        double raw = scope.file().wrappers->library->scalar(e.text,lookup);
+        const auto& library = *scope.file().wrappers->library;
+        double raw = library.scalar(e.text,lookup);
         long double wide = raw * factor.wide;
         if (!std::isfinite(double(wide)) || (!double(wide) && raw))
             fail(e.source, "SPICE quantity outside floating-point range","E_RANGE");
         b.value = {double(wide),factor.dim,wide};
         if (!active.empty()) {
             auto refs = b.dependencies.size();
-            b.derivative = spice_derivative(e,lookup,active) * factor.wide;
+            b.derivative = spice_derivative(e,library,lookup,active) * factor.wide;
             b.dependencies.resize(refs);
         }
         return b;

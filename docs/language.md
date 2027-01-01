@@ -322,7 +322,9 @@ both the component path and model section, and reuses the same
   inside the wrapper. Powers use the absolute value of the base and group
   left to right. A zero base requires an exponent above one for a supported
   slope. Mirch rejects derivatives through an underflowing power.
-  Edits through local cards, discrete finger counts, scalar functions,
+  The built-ins `min`, `max`, `log` and `ln` also propagate slopes.
+  Tied extrema require equal slopes at the winning arguments.
+  Edits through local cards, discrete finger counts, other functions,
   conditionals, comparisons, logical operators or remainders return
   `E_SENSITIVITY` when their derivative is needed.
 

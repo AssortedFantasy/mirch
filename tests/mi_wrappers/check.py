@@ -252,6 +252,9 @@ R1 p 0 {{r}}
         ("(x-4)^3", 8, -12), ("x**-2", .25, -.25),
         ("2**x", 4, 4*math.log(2)), ("x**x", 4, 4*(1+math.log(2))),
         ("1+(x-2)^2+x/2", 2, .5),
+        ("max(2,x,3*x)",6,3), ("min(x,2*x,2*x-2+2)",2,1),
+        ("min(max(x,1),x,4)",2,1), ("ln(x)+log(x)",2*math.log(2),1),
+        ("1+MAX(0,x-3)+x",3,1),
     ]:
         model(expr)
         row = run(*args)
@@ -262,11 +265,17 @@ R1 p 0 {{r}}
         assert math.isclose(current["derivatives"]["dut.x"], 1e-3*slope/r**2,
                             rel_tol=1e-13), (expr, row)
     for expr in ("x>1?x:1/0", "if(x,1,x)", "1+x%2", "1+(x-2)**1", "1+!x",
-                 "1+(x*1e-200)**2"):
+                 "1+(x*1e-200)**2", "max(2,x)", "min(2*x,6-x)"):
         model(expr)
         run(top)
         error = run(*args, error="E_SENSITIVITY")["error"]
         assert f"{lib}:2:" in error["message"] and expr in error["message"], error
+    # A same-named .func shadows the builtin even when its formula
+    # happens to agree at the evaluation point.
+    model("max(x,1)")
+    lib.write_text(".func max(a,b) {2*b}\n"+lib.read_text())
+    run(top)
+    run(*args,error="E_SENSITIVITY")
     # Ordinary evaluation errors still take precedence over derivatives.
     model("x**")
     run(*args, error="E_PARAM")

@@ -34,6 +34,7 @@ public:
     // Borrowed definitions retain the actual included file and line.
     const vector<input::Line>& definitions() const;
     double constant(const string& name) const;
+    bool defines_function(const string& name) const;
     void check_local(const string& name, std::string_view expr) const;
     // Device expressions use the occurrence's arguments. A library
     // function normally resolves free names in its defining environment.
