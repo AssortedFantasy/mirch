@@ -439,7 +439,7 @@ struct Expression {
         // A saturating function can make a bad operand look finite
         // (e.g. atan(1/0)). Keep the original domain error visible.
         static const Map<IrOp> functions{
-            {"sqrt",IrOp::Sqrt}, {"exp",IrOp::Exp}, {"expm1",IrOp::Expm1},
+            {"sqrt",IrOp::Sqrt}, {"exp",IrOp::Exp}, {"expm1",IrOp::Expm1}, {"softplus",IrOp::Softplus},
             {"log",IrOp::Log}, {"ln",IrOp::Log}, {"log10",IrOp::Log10}, {"log1p",IrOp::Log1p},
             {"sin",IrOp::Sin}, {"cos",IrOp::Cos}, {"tan",IrOp::Tan},
             {"asin",IrOp::Asin}, {"acos",IrOp::Acos}, {"atan",IrOp::Atan},

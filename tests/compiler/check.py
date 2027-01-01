@@ -119,6 +119,17 @@ L1 a 0 FLUX={2u*(x+100*x**3)}
             close(row['results']['vphi']['value'], 2*math.pi*1e6*8e-6)
         result = run('sensitivity',p,'--wrt','scale','--json')['results']
         close(result['iq']['derivatives']['scale'], -2*math.pi*1e6*4)
+    # Integrate a step in differential capacitance. Direct exp(1000)
+    # overflows. Check both tails and the slope at the knee.
+    for v, slope in [(-1, 1), (0, 2), (1, 3)]:
+        knee = f"""Vtest p 0 {v} ac 1
+Cstep p 0 Q={{1p*(x+0.002*softplus(1000*x))}}
+.ac freq=1Meg
+.measure iq i(Vtest) imag
+"""
+        close(run('-', stdin=knee)['results']['iq']['value'], -math.tau*1e6*1e-12*slope)
+        point = run('bias', '-', '--json', stdin=knee)['devices']['Cstep']
+        close(point['terminals']['p']['q'], 1e-12*{-1:-1, 0:0.002*math.log(2), 1:3}[v])
     # Absolute storage is a user convention. Retain it in bias readout.
     # A constant *inside* a nonlinear expression affects the slope too.
     bias = """Vdrive p 0 1

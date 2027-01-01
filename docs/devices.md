@@ -458,7 +458,7 @@ A declared parameter named `pi` overrides the built-in constant.
 | Arithmetic | `+ - * /`, parentheses, `abs`, `min`, `max`, `sqrt`, `sqr` |
 | Real powers | `x^y`, `x**y`, `pow(x,y)` |
 | Magnitude and signed powers | `pwr(x,y)` gives `abs(x)^y`. `pwrs(x,y)` multiplies that by `sgn(x)`. |
-| Logs and exponentials | `exp`, `expm1`, `ln` or `log` (natural), `log10`, `log1p` |
+| Logs and exponentials | `exp`, `expm1`, `ln` or `log` (natural), `log10`, `log1p`, `softplus(x)` (overflow-safe ln(1 + exp(x))) |
 | Angles in radians | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y,x)` |
 | Hyperbolic | `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` |
 | Magnitude | `hypot(x,y)` uses a zero slope at the origin |
