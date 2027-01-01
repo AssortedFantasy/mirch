@@ -14,7 +14,7 @@
    the installed build with its predecessor. Keep the run ID and hashes.
    If main moves, qualify the new revision before publishing.
 3. On the tested revision of main, run Release with the exact version
-   (e.g. `0.3.0`, without the v) and the successful dry run's numeric
+   (e.g. `0.4.0`, without the v) and the successful dry run's numeric
    **qualified_run** ID. The workflow checks the origin and revision,
    downloads and retests each artifact pair, stages a draft with SHA256SUMS,
    sends those wheels to PyPI through Trusted Publishing, then publishes

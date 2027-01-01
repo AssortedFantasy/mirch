@@ -1,6 +1,6 @@
 """Ask a running Mirch simulator about one frozen circuit at a time."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 from contextlib import contextmanager
 from dataclasses import dataclass, replace

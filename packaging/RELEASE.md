@@ -1,43 +1,26 @@
-A receiver crosses 0.5 V at **79.82 ps** when the next wire rises with it. Reverse the neighbor and the crossing moves to **149.13 ps**. Mirch 0.3.0 can read the [distributed RC network](https://github.com/AssortedFantasy/mirch/blob/v0.3.0/docs/spef.md) from SPEF and measure both cases. Mirch remains experimental.
+A 240 µm metal wire has 500 ps to charge a MIM capacitor to 1.71 V. At the high-resistance, high-capacitance corner, **284 nm misses by 270 µV. 285 nm clears by 601 µV.** Mirch 0.4.0 includes the [SKY130 example](https://github.com/AssortedFantasy/mirch/blob/v0.4.0/bench/pdk/SKYFAMILY.md#wire-settling) and a native Windows x64 build.
 
 ```sh
-uvx mirch@0.3.0 run circuit.cir
-python -m pip install mirch==0.3.0
+python -m pip install mirch==0.4.0
+mirch pdk init sky130 wire --analog-only --all-corners --fetch
+mirch run wire/settle.mi fab.section=hh width=284nm
+mirch run wire/settle.mi fab.section=hh width=285nm
+mirch sensitivity wire/settle.mi fab.section=hh --wrt width --json
 ```
 
-For the standalone build, extract the matching archive and keep its directory together. Try these commands from its root.
+Use `uvx mirch@0.4.0` in place of `mirch` for a one-off command. The first PDK command fetches verified public inputs. The generated design runs offline.
 
-```sh
-bin/mirch spef examples/pair.spef --emit pair
-bin/mirch run examples/pair.cir
-bin/mirch pss examples/track_hold.cir --period 100n --probe out \
-    --pnoise @all 10k 1024 --sample-at 90n
-```
+## Device models and process corners
 
-## Routed circuits
+- [SKY130](https://github.com/AssortedFantasy/mirch/blob/v0.4.0/docs/pdk.md#check-a-sky130-wire-and-mim-load) adds resistors, contact and interconnect models, MIM, PNP and junction devices. Select RC and transistor corners independently.
+- [GF180MCU](https://github.com/AssortedFantasy/mirch/blob/v0.4.0/docs/pdk.md#bind-gf180-resistors-capacitors-and-transistors) adds poly, metal, diffusion and well resistors, MIM, charge-based MOS capacitors, eight junction devices and ten bipolar layouts.
+- [IHP SG13G2](https://github.com/AssortedFantasy/mirch/blob/v0.4.0/bench/ihp/analog.md) adds a Schottky detector, MIM and RF MIM, antenna diodes, PNP and an optional R3_CMC electrothermal divider. Use the Schottky below substrate breakdown. Its export treats the 1 fA avalanche target as additive to leakage.
+- Level 3 junctions include area and sidewall currents, stored charge and temperature scaling. Bipolar devices support temperature-dependent contacts and bias-dependent base spreading resistance. Checked wrapper sensitivities follow active min, max and log expressions.
 
-- Inspect a net, index a large extraction, choose a corner, keep coupling to aggressors and bind the wires to transistor pins from the CLI or [Python](https://github.com/AssortedFantasy/mirch/blob/v0.3.0/docs/spef.md#bind-by-pin-name-in-python). [Connect dies through an interposer](https://github.com/AssortedFantasy/mirch/blob/v0.3.0/docs/spef-assembly.md) with explicit pin joints.
-- Find [which quiet receiver sees the largest glitch](https://github.com/AssortedFantasy/mirch/blob/v0.3.0/bench/spef/snapshot.md). Trace charge, current and wire loss at the same instant. Export sampled RC traces to CSV or NumPy.
-- The importer supports line-oriented distributed RC. Supply device models, drivers and loads separately. Check the extractor’s pin capacitance policy before adding loads.
+## Install
 
-## Other changes
+Wheels and standalone archives cover Linux x86-64 and ARM64 (glibc 2.28+, OpenSSL 3), Apple Silicon (macOS 15+) and [Windows x64](https://github.com/AssortedFantasy/mirch/blob/v0.4.0/docs/platforms.md#windows-x64). Extract the whole archive and run `bin/mirch run examples/mirror.cir` or `.\bin\mirch.exe run examples\mirror.cir` in PowerShell. Windows binaries are unsigned.
 
-- [Sample periodic noise](https://github.com/AssortedFantasy/mirch/blob/v0.3.0/docs/shooting.md) at a clock phase. Continuous `VSWITCH` channels contribute thermal noise. Driven PNoise without frozen compact noise accepts up to 4,096 sidebands per side. The default remains a continuous observation.
-- Behavioral voltage controls participate in noise residual checks. Source-current sensitivities integrate both stages on prescribed compact terminals. Transmission lines preserve distinct arrivals when the time grid permits.
-- Choose [per-use statistical draws](https://github.com/AssortedFantasy/mirch/blob/v0.3.0/docs/native.md#choosing-the-sampling-scope) with `--sampling ngspice47`. Native sampling remains the default. Feedback replay flags a changing maximum step. `disturb` reports the absolute threshold, starting voltage and extremum alongside excursion.
+BSIM4 is built in. Python 3.10+ runs the API and helper commands. Process libraries and native OSDI modules are separate. Load only trusted modules for the target platform.
 
-## Downloads
-
-Each wheel and its matching archive use the same solver build. SHA256SUMS covers all six files.
-
-| Target | Artifact suffix |
-|---|---|
-| Linux x86-64, glibc 2.28+ | manylinux_2_28_x86_64 |
-| Linux ARM64, glibc 2.28+ | manylinux_2_28_aarch64 |
-| Apple Silicon, macOS 15+ | macosx_15_0_arm64 |
-
-Python 3.10+ is required for Python and the CLI helpers. Linux uses the OpenSSL 3 runtime for hashes including version and record requests. macOS binaries are ad hoc signed and have no Apple notarization. PDKs, external OSDI modules and Python libraries for scientific computing are separate.
-
-See the [release checks](https://github.com/AssortedFantasy/mirch/tree/v0.3.0/bench/qualification) for electrical controls and known refusals.
-
-Mirch acknowledges the UC Berkeley BSIM Research Group for developing BSIM4. See the included notices for third-party components.
+Mirch remains experimental. These comparisons cover selected electrical models and design examples. Use the [PDK guide](https://github.com/AssortedFantasy/mirch/blob/v0.4.0/docs/pdk.md) for supported families, parameter mappings and limits.

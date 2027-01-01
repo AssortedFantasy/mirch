@@ -30,10 +30,10 @@ EOF
 For the CLI and Python API, run `python -m pip install mirch` in a Python
 3.10+ environment. Use `mirch` wherever the examples say `out/mirch`.
 The [wheels](https://pypi.org/project/mirch/) and [standalone archives](https://github.com/AssortedFantasy/mirch/releases/latest)
-include BSIM4 on Linux (glibc 2.28+, x86-64 and ARM64) and Apple Silicon
-(macOS 15+). Linux uses OpenSSL 3 for hashes. Bring your own [PDKs](docs/pdk.md)
+include BSIM4 on Linux (glibc 2.28+, x86-64 and ARM64), Apple Silicon
+(macOS 15+) and [Windows x64](docs/platforms.md#windows-x64).
+Linux uses OpenSSL 3 for hashes. Bring your own [PDKs](docs/pdk.md)
 and [OSDI modules](docs/models.md).
-[Windows x64 preview builds](docs/platforms.md#windows-x64) include BSIM4 and load Windows OSDI modules.
 
 ## Build and run
 

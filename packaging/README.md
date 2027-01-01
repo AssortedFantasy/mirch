@@ -39,6 +39,12 @@ For [routed wires](https://github.com/AssortedFantasy/mirch/blob/main/docs/spef.
 archive includes a pair of lines and a sampled-noise example. From its root,
 try `bin/mirch run examples/pair.cir` for the 149.13 ps crossing.
 
+Try a [process corner](https://github.com/AssortedFantasy/mirch/blob/v0.4.0/docs/pdk.md)
+with `mirch pdk init sky130 wire --analog-only --all-corners --fetch`.
+Then run `mirch run wire/settle.mi fab.section=hh width=285nm`.
+Expect 1.71060 V at the far end of the wire. The first command fetches
+the pinned public inputs. The finished design runs offline.
+
 The command and shared library include BSIM4. On Windows x64 use
 `bin\\mirch.exe` from the ZIP or the Python wheel. The archive looks for
 `python.exe` on PATH for helper commands. Set `MIRCH_PYTHON` to an absolute

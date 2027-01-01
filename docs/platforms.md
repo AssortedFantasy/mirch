@@ -81,23 +81,19 @@ cannot establish how well that approximation represents a switching device.
 
 ## Windows x64
 
-Download the ``mirch-windows-x64`` artifact from a successful
-[Windows packages run](https://github.com/AssortedFantasy/mirch/actions/workflows/windows.yml)
-while signed in to GitHub. These previews carry the checkout's version.
-The published 0.3.0 wheels predate Windows support.
-
-Extract the artifact. It contains a wheel and a standalone ZIP. To use the
-wheel, open PowerShell in that directory with 64-bit Python 3.10+ and run
+From 0.4.0, the wheel and standalone ZIP include a native Windows
+executable, BSIM4 and `libmirch.dll`. In PowerShell with 64-bit
+Python 3.10+ run
 
 ```powershell
 py -m venv .venv
-$wheel = (Get-ChildItem .\mirch-*-win_amd64.whl).FullName
-.\.venv\Scripts\python.exe -m pip install $wheel
+.\.venv\Scripts\python.exe -m pip install mirch
 .\.venv\Scripts\mirch.exe --version
 ```
 
-For the standalone program, extract the inner ZIP too. Keep the folders
-together. From its root run ``.\bin\mirch.exe run examples\mirror.cir``.
+For a standalone install, extract the `win_amd64.zip` from
+[GitHub Releases](https://github.com/AssortedFantasy/mirch/releases).
+Keep the folders together. From its root run `.\bin\mirch.exe run examples\mirror.cir`.
 Expect −95.856 µA at the drain. The solver, BSIM4 and binary traces work
 without Python. Helper commands such as ``spef`` and ``pdk`` use Python on PATH
 or an absolute ``MIRCH_PYTHON`` path. The wheel supplies its own launcher.
