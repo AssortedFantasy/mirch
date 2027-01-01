@@ -911,7 +911,8 @@ struct CardBinding {
             DiodeCard diode;
             diode.is = positive(field(fields, "is", diode.is), "is");
             diode.n = positive(field(fields, "n", diode.n), "n");
-            diode.eg = field(fields, "eg", diode.eg);
+            auto eg = fields.take("eg");
+            if (!eg.empty()) diode.eg = value(eg);
             diode.xti = field(fields, "xti", diode.xti);
             diode.tnom = field(fields, "tnom", nominal_temp);
             if (diode.eg < 0) fail("eg must be nonnegative", "E_RANGE");
@@ -939,7 +940,6 @@ struct CardBinding {
                 pd->exposed_params = {{"is", 0}, {"rth", 4}, {"cth", 5}};
                 m.physics_model = std::move(pd);
             } else {
-                m.set_diode(diode);
                 auto level = field(fields,"level",1);
                 if (level!=1 && level!=3)
                     fail("supported diode levels are 1 and 3", "E_MODEL");
@@ -952,13 +952,17 @@ struct CardBinding {
                 vector<std::pair<string,double>> extra;
                 for (auto key : {"cjo","vj","m","fc","tt","rs","bv","ibv","nbv",
                                  "trs","trs2","ttt1","ttt2","tcv","area","pj",
-                                 "jsw","ns","cjsw","php","mjsw","fcs","tlev","tlevc",
+                                 "jsw","ns","cjsw","php","mjsw","fcs","tlev","tlevc","tm1","tm2","gap1","gap2",
                                  "cta","ctp","tpb","tphp","ikf","ikr","ikp",
                                  "jtun","jtunsw","ntun","xtitun","keg","xw",
                                  "lm","wm","lp","wp","xom","xoi","xm","xp"}) {
                     auto token = fields.take(key);
-                    if (!token.empty()) extra.emplace_back(key,value(token));
+                    if (token.empty()) continue;
+                    double x = value(token);
+                    if (View(key) == "tlev" && x == 2 && eg.empty()) diode.eg = 1.16;
+                    extra.emplace_back(key,x);
                 }
+                m.set_diode(diode);
                 bind_junction(m,extra);
             }
         } else if (type == "res" || type == "r" || type == "cap" || type == "c") {

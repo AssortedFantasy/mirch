@@ -11,7 +11,7 @@ enum Field {
     Is, N, Eg, Xti, Tnom, Cjo, Vj, M, Fc, Tt, Rs, Bv, Ibv, Nbv,
     Trs, Trs2, Ttt1, Ttt2, Tcv, BaseEnd,
     Jsw = BaseEnd, Ns, Cjsw, Php, Mjsw, Fcs, Tlev, Tlevc, Cta, Ctp, Tpb, Tphp,
-    Ikf, Ikr, Ikp, Jtun, Jtunsw, Ntun, Xtitun, Keg, Xw, Density,
+    Ikf, Ikr, Ikp, Jtun, Jtunsw, Ntun, Xtitun, Keg, Xw, Density, Tm1, Tm2, Gap1, Gap2,
     Xom, Xoi, Xm, Xp, Lm, Wm, Lp, Wp, Area, Pj, Mult, Dtemp, FixedC, W, L, LayoutEnd
 };
 
@@ -21,17 +21,36 @@ struct Junction {
     T phi0, phi, cap, series, transit, breakdown;
 };
 
+template<class T>
+T choose(auto test, T a, T b) {
+    if constexpr (std::is_same_v<T,double>) return test ? a : b;
+    else return ir_select(test,a,b);
+}
+
+// For TLEV=2, E(T)=EG-GAP1*T^2/(T+GAP2). Factor
+// E(T0)/T0-E(T)/T as A*(1/T0-1/T) to preserve tiny changes near TNOM.
+// diode_data already uses the stable temperature difference.
+template<class Read, class T>
+T activation(Read p, T temp) {
+    T nominal = p(Tnom)+273.15;
+    T addition = p(Gap1)*(p(Gap2)/(temp+p(Gap2)))*temp*(nominal/(nominal+p(Gap2)));
+    return choose(p(Tlev)>1.,p(Eg)+addition,p(Eg));
+}
+
 // Level 1 silicon junction-potential correction. Keep this inside the
 // staged graph so dQ/d(TNOM), dQ/d(VJ) and dQ/dM include the correction.
-template<class T, class Read>
+template<bool process = false, class T, class Read>
 Junction<T> adjust(Read p, T temp) {
     T nominal = p(Tnom) + 273.15;
-    auto offset = [](T t) {
+    auto offset = [&](T t) {
         T ratio = t / 300.15;
         T log_ratio;
         if constexpr (std::is_same_v<T,double>) log_ratio = std::log(ratio);
         else log_ratio = ir_log(ratio);
-        return 1.16 - 7.02e-4*t*t/(t+1108.) - 1.1150877*ratio
+        T gap = 1.16 - 7.02e-4*t*t/(t+1108.);
+        if constexpr (process)
+            gap = choose(p(Tlev)>1.,p(Eg)-p(Gap1)*t*(t/(t+p(Gap2))),gap);
+        return gap - 1.1150877*ratio
                - (3.*1.380649e-23/1.602176634e-19)*t*log_ratio;
     };
     T phi0 = (p(Vj)-offset(nominal)) * (300.15/nominal);
@@ -41,7 +60,9 @@ Junction<T> adjust(Read p, T temp) {
     };
     T cap = p(Cjo)*(factor(temp,phi)/factor(nominal,p(Vj)));
     T dt = temp-nominal;
-    return {diode_data(p(Is),p(N),p(Eg),p(Xti),p(Tnom),temp),
+    T eg = p(Eg);
+    if constexpr (process) eg = activation(p,temp);
+    return {diode_data(p(Is),p(N),eg,p(Xti),p(Tnom),temp),
             phi0, phi, cap, p(Rs)*(1.+dt*(p(Trs)+dt*p(Trs2))),
             p(Tt)*(1.+dt*(p(Ttt1)+dt*p(Ttt2))), p(Bv)-p(Tcv)*dt};
 }
@@ -98,15 +119,9 @@ T stored_charge(const Junction<T>& j, T v, T fc, T grade, T current) {
 // geometry and temperature scaling in the IR, including sensitivity paths.
 // Scalar evaluation below shares this law with charge accounting and noise.
 template<class T>
-T choose(auto test, T a, T b) {
-    if constexpr (std::is_same_v<T,double>) return test ? a : b;
-    else return ir_select(test,a,b);
-}
-
-template<class T>
 struct Layout {
     Junction<T> bottom, edge;
-    T temp, area, perimeter, ibv, tunnel, tunnel_edge, overlap;
+    T temp, area, perimeter, ibv, tunnel, tunnel_edge, overlap, grade;
 };
 
 template<class Read, class T>
@@ -117,8 +132,10 @@ Layout<T> layout(Read p, T ambient) {
     T area = choose(p(W)>0.,w*l,p(Area))*p(Mult);
     T perimeter = choose(p(W)>0.,2.*(w+l),p(Pj))*p(Mult);
     T dt = temp - 300.15; // TLEVC=1 uses the SPICE reference, not TNOM.
-    auto bottom = adjust(p,temp);
-    auto edge = adjust([&](Field i) {
+    T delta = temp-(p(Tnom)+273.15);
+    T grade = p(M)*(1.+delta*(p(Tm1)+delta*p(Tm2)));
+    auto bottom = adjust<true>([&](Field i) { return i==M ? grade : p(i); },temp);
+    auto edge = adjust<true>([&](Field i) {
         switch (i) {
         case Vj: return p(Php);
         case Cjo: return p(Cjsw);
@@ -144,7 +161,7 @@ Layout<T> layout(Read p, T ambient) {
     bottom.breakdown = choose(p(Tlev)>0.,
         p(Bv)*(1.-p(Tcv)*(temp-273.15-p(Tnom))),bottom.breakdown);
     T ibv = p(Ibv)*choose(p(Density)>0.,area,p(Mult));
-    T tunnel = diode_data(one,p(Ntun),p(Eg)*p(Keg),p(Xtitun),p(Tnom),temp).is;
+    T tunnel = diode_data(one,p(Ntun),activation(p,temp)*p(Keg),p(Xtitun),p(Tnom),temp).is;
     // Oxide thicknesses use the card's Angstrom convention. Dimensions
     // and mask offsets use metres. Each plate exists only as a W,L pair.
     auto plate = [&](T length, T width, T offset, T thickness) {
@@ -154,7 +171,7 @@ Layout<T> layout(Read p, T ambient) {
     T overlap = (epsilon_oxide*1e10)*p(Mult)*
         (plate(p(Lm),p(Wm),p(Xm),p(Xom)) + plate(p(Lp),p(Wp),p(Xp),p(Xoi)));
     return {bottom,edge,temp,area,perimeter,ibv,tunnel*p(Jtun)*area,
-            tunnel*p(Jtunsw),overlap};
+            tunnel*p(Jtunsw),overlap,grade};
 }
 
 Layout<double> layout_at(const Vec& params, double ambient) {
@@ -214,7 +231,7 @@ T conduction(Read p, const Layout<T>& g, T v) {
 
 template<class Read, class T>
 T charge(Read p, const Layout<T>& g, T v, T i) {
-    return stored_charge(g.bottom,v,p(Fc),p(M),i)
+    return stored_charge(g.bottom,v,p(Fc),g.grade,i)
          + stored_charge(g.edge,v,p(Fcs),p(Mjsw),i*0.) + g.overlap*v;
 }
 
@@ -244,6 +261,8 @@ PhysicsModel make_junction_diode(bool geometry = false) {
         {"jtunsw",Stage::Model,0,false,true}, {"ntun",Stage::Model,30,true},
         {"xtitun",Stage::Model,3}, {"keg",Stage::Model,1,false,true},
         {"xw"}, {"__density",Stage::Model,0,false,true,false},
+        {"tm1"}, {"tm2"}, {"gap1",Stage::Model,7.02e-4,false,true},
+        {"gap2",Stage::Model,1108.,false,true},
         {"xom",Stage::Model,1e4,true}, {"xoi",Stage::Model,1e4,true},
         {"xm"}, {"xp"}, {"lm",Stage::Instance,0,false,true}, {"wm",Stage::Instance,0,false,true},
         {"lp",Stage::Instance,0,false,true}, {"wp",Stage::Instance,0,false,true},
@@ -337,7 +356,7 @@ void bind_junction(Model& model, const vector<std::pair<string,double>>& fields)
         if (!std::isfinite(x) || ((desc.positive || key == Bv || key == Nbv) && x <= 0) ||
             (desc.nonnegative && x < 0) || ((key == Fc || key == M) && x > .95))
             throw Error("E_RANGE", "invalid diode " + name + (key == Fc || key == M ? " (expected 0 to .95)" : ""));
-        if (((key==Tlev || key==Tlevc) && x!=0 && x!=1) ||
+        if ((key==Tlev && x!=0 && x!=1 && x!=2) || (key==Tlevc && x!=0 && x!=1) ||
             ((key==Fcs || key==Mjsw) && x>.95) || (key==Ns && x==0))
             throw Error("E_RANGE","invalid diode " + name);
         if ((key==Xw || (key>=Xom && key<=Wp)) && model.level!=3)
@@ -441,7 +460,7 @@ bool valid_junction(const Vec& p, double temp) {
             (!p[W] || (positive(p[W]+p[Xw]) && positive(p[L]+p[Xw]))) &&
             valid_diode(b.forward) && positive(e.forward.scale) && positive(1/e.forward.scale) &&
             scaled(e.forward.is*g.perimeter,p[Jsw] && g.perimeter) &&
-            p[M]<=.95 && p[Fc]<=.95 && p[Mjsw]<=.95 && p[Fcs]<=.95 &&
+            p[M]<=.95 && g.grade>=0 && g.grade<=.95 && p[Fc]<=.95 && p[Mjsw]<=.95 && p[Fcs]<=.95 &&
             positive(b.phi0) && positive(b.phi) && positive(e.phi0) && positive(e.phi) &&
             scaled(b.cap,p[Cjo]) && scaled(e.cap,p[Cjsw] && g.perimeter) &&
             scaled(b.series,p[Rs]) && scaled(b.transit,p[Tt]) &&

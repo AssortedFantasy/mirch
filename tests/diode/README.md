@@ -85,15 +85,22 @@ coefficient of a geometry-aware diode.
   M copies contribute M independent flicker powers at current I/M each.
   The noise report lists local temperature overrides under
   `local_device_kelvin`.
-- TLEV 0 and 1 use additive and fractional TCV respectively. Level 3 IBV
-  gives the opposing breakdown current per m² at −BV, before knee
+- TLEV 0 uses additive TCV. TLEV 1 and 2 use fractional TCV. With
+  TLEV 2 the activation energy is E(T) = EG − GAP1 T² / (T + GAP2)
+  with defaults 1.16 V, 7.02e−4 V/K and 1108 K. The current exponent
+  uses E(T₀)/T₀ − E(T)/T, including for the separate edge and tunneling
+  contributions. GAP1 and GAP2 are inactive at TLEV 0 or 1.
+  TM1 and TM2 scale the bottom grading coefficient by
+  1 + TM1 ΔT + TM2 ΔT², with ΔT measured from TNOM. The adjusted
+  coefficient must remain between 0 and 0.95.
+- Level 3 IBV gives the opposing breakdown current per m² at −BV, before knee
   correction. Ordinary leakage also flows there. A zero BV is rejected.
   TLEVC=1 replaces the silicon capacitance correction with linear CTA,
   CTP and potential shifts −TPB, −TPHP per degree from 27 °C.
   Set local temperature with TEMP (°C) or DTEMP (K above ambient).
 - WM/LM and WP/LP add constant oxide plate capacitances at the junction.
   XM and XP are mask offsets in metres. XOM and XOI are in ångströms.
-  Self-heating, a separate sidewall contact, and other temperature
+  Self-heating, a separate sidewall contact, and further temperature
   selectors are outside this model.
 
 [Electrical checks](layout.py) compare area and perimeter derivatives,

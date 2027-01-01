@@ -148,9 +148,42 @@ def imports(run):
         near(run(path,"part.w=4um")["results"]["i"]["value"],native*26/16)
 
 
+def temperature_laws(run):
+    # Evaluate the two absolute band gaps, independently of the
+    # cancellation-free factored form used in the model.
+    card = """.model pn d level=3 tlev=2 tref=30 js=2u n=1.3 gap1=.000473 gap2=1110
++ cj=.001 mj=.4 tm1=.001 tm2=2u tlevc=1 pb=.7
+D1 n 0 pn area=6p
+"""
+    for temp in (-40, 30, 125):
+        deck = card+f".temp {temp}\nVd n 0 .25 ac 1\n"
+        dc = deck+".op\n.measure i i(D1)\n"
+        ac = deck+".ac freq=7Meg\n.measure y i(D1) imag\n"
+        t0, t = 303.15, temp+273.15
+        def gap(x):
+            return 1.16-.000473*x*x/(x+1110)
+        shift = (gap(t0)/t0-gap(t)/t)/KQ + 3*math.log(t/t0)
+        current = 2e-6*AREA*math.exp(shift/1.3)*math.expm1(.25/(1.3*KQ*t))
+        near(run("-",text=dc)["results"]["i"]["value"],current)
+        dt = temp-30
+        grade = .4*(1+dt*(.001+2e-6*dt))
+        imag = math.tau*7e6*AREA*.001*(1-.25/.7)**-grade
+        near(run("-",text=ac)["results"]["y"]["value"],imag)
+        if dt:
+            for src, name, key, target in (
+                    (dc,"gap1","i",current*(t/(1110+t)-t0/(1110+t0))/(KQ*1.3)),
+                    (ac,"tm1","y",-imag*.4*dt*math.log1p(-.25/.7))):
+                field = "D1."+name
+                row = run("sensitivity","--json","-","--wrt",field,text=src)
+                near(row["results"][key]["derivatives"][field],target)
+    run("-",text=dc.replace("tm1=.001","tm1=1"),error="E_RANGE")
+    run("-",text=dc.replace("gap2=1110","gap2=-1"),error="E_RANGE")
+
+
 def check(run):
     bias(run)
     storage(run)
+    temperature_laws(run)
     noise(run)
     imports(run)
     # At 15 K the sidewall saturation can underflow while the bottom
@@ -158,7 +191,7 @@ def check(run):
     for field in ("jsw=1m ns=1", "jtun=1m ntun=1", "jtunsw=1m ntun=1"):
         src = ".model pn d level=3 is=1p n=2 "+field+"\n"+DC.format(shape=SHAPE+" temp=-258.15")
         run("-",text=src.replace(".5\n","1.07\n"),error="E_RANGE")
-    for field, shape, error in [("tlev=2",SHAPE,"E_RANGE"), ("cta=.1",SHAPE,"E_MODEL"),
+    for field, shape, error in [("tlev=3",SHAPE,"E_RANGE"), ("cta=.1",SHAPE,"E_MODEL"),
                                 ("bv=0",SHAPE,"E_RANGE"), ("pb=1 vj=1",SHAPE,"E_DUPLICATE"),
                                 ("","w=2u","E_MODEL"), ("","area=5p w=3u l=4u","E_MODEL"),
                                 ("","lm=2u","E_MODEL"), ("","m=0","E_RANGE"),
